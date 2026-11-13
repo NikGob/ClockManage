@@ -1,6 +1,7 @@
 //! "Журнал": the list of days with each day's facts and tables (blocks, pauses, emergency
 //! accesses, segments, the autolock), the week of journal hours by subject, and the export.
 
+pub(super) mod seg;
 mod table;
 
 use std::sync::Arc;
@@ -13,18 +14,28 @@ use clockmanage_core::config::DayKind;
 use clockmanage_core::i18n::tr;
 use clockmanage_core::stats::{DayStats, WeekStats};
 use clockmanage_core::tr;
-use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, CornerRadius, Layout, Margin, Rect, ScrollArea, Sense, Ui, Vec2};
-use nikgob_md3e::components::{tooltip, Button, IconButton, InputChip, LoadingIndicator, Size, Style};
-use nikgob_md3e::{with_opacity, Icon, Theme, TypeRole};
+use egui::text::LayoutJob;
+use egui::{Color32, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
+use nikgob_md3e::components::{anim, Button, IconButton, LoadingIndicator, Size, Style};
+use nikgob_md3e::{lerp_color, with_opacity, Icon, Theme, TypeRole, TypeStyle};
 
+use self::seg::{lay, segmented, state_layer, strong, text};
 use self::table::{Cell, Table};
 use super::Route;
 use crate::app::{Ctx, Loader};
 use crate::widgets;
 
-/// Below this width the list and a day's details take turns.
-const TWO_PANES: f32 = 760.0;
+/// From this width of the screen the list and a day's details stand side by side. (The web
+/// splits from 740, where the tables of a day spill out of the details; here they keep room.)
+const TWO_PANES: f32 = 900.0;
+/// The details get at least this much next to the list: the blocks table fits.
+const DETAIL_MIN: f32 = 560.0;
+/// The list of days is this wide next to the details (`minmax(260px, 360px)`).
+const LIST_W: f32 = 360.0;
+/// Between the panes, and under them.
+const GAP: f32 = 16.0;
+/// Between the parts of a day's details (`.detail { gap: 20px }`).
+const DETAIL_GAP: f32 = 20.0;
 /// Today's numbers refresh this often while the log is open.
 const REFRESH_MS: i64 = 30_000;
 
@@ -149,7 +160,7 @@ impl Log {
         self.pull(c);
 
         self.top_row(ui, c);
-        ui.add_space(16.0);
+        ui.add_space(GAP);
         match self.mode {
             Mode::Days => self.days_body(ui, c),
             Mode::Week => self.week_body(ui, c),
@@ -184,28 +195,18 @@ impl Log {
         }
     }
 
-    /// Days | Week, and the export on the right.
+    /// [✓ Days | Week], and the export on the right (the web has it in the top bar).
     fn top_row(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (mode, label, tip) in [(Mode::Days, tr("log_days"), None), (Mode::Week, tr("log_week"), Some(tr("log_journal_hours_by_subject_for_the")))] {
-                let sel = self.mode == mode;
-                let mut b = Button::new(label).style(Style::Tonal).size(Size::S).selected(sel).id_salt(("cm-log-tab", label));
-                if sel {
-                    b = b.icon(Icon::Check);
-                }
-                let mut r = ui.add(b);
-                if let Some(t) = tip {
-                    r = tooltip(r, t, None);
-                }
-                if r.clicked() && !sel {
-                    self.set_mode(mode);
-                }
+            let opts = [(tr("log_days"), None), (tr("log_week"), Some(tr("log_journal_hours_by_subject_for_the")))];
+            let sel = usize::from(self.mode == Mode::Week);
+            if let Some(i) = segmented(ui, "log-mode", &opts, sel) {
+                self.set_mode(if i == 0 { Mode::Days } else { Mode::Week });
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
                 for (label, format) in [("CSV", "csv"), ("JSON", "json")] {
-                    if ui.add(Button::new(label).icon(Icon::Download).style(Style::Text).size(Size::S)).clicked() {
+                    if ui.add(Button::new(label).icon(Icon::Download).style(Style::Text).size(Size::S).id_salt(("cm-log-export", format))).clicked() {
                         c.run_say(move |s| app::export_log(s, format.to_owned()).map(|path| format!("{}: {path}", tr("log_saved"))));
                     }
                 }
@@ -235,26 +236,29 @@ impl Log {
             Some(Ok(d)) => d.clone(),
         };
         if !days.iter().any(|d| d.started || d.actual_min > 0.0) {
-            empty(ui, c);
+            ScrollArea::vertical().id_salt("cm-log-empty").auto_shrink([false, false]).show(ui, |ui| empty(ui, c));
             return;
         }
         let w = ui.available_width();
-        let h = ui.available_height() - 16.0;
+        // The panes are as tall as what they hold, and scroll on their own past the window.
+        let max_h = (ui.available_height() - GAP).max(160.0);
         if w >= TWO_PANES {
-            let list_w = (w * 0.36).clamp(260.0, 360.0);
+            let list_w = (w - GAP - DETAIL_MIN).clamp(260.0, LIST_W);
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                pane(ui, "cm-log-days", Vec2::new(list_w, h), 8, |ui| self.list(ui, &days));
-                pane(ui, "cm-log-detail", Vec2::new(ui.available_width(), h), 24, |ui| self.detail(ui, false));
+                ui.spacing_mut().item_spacing.x = GAP;
+                pane(ui, "cm-log-days", list_w, max_h, 8.0, |ui| self.list(ui, &days));
+                let rest = ui.available_width();
+                pane(ui, "cm-log-detail", rest, max_h, 24.0, |ui| self.detail(ui, false));
             });
         } else if self.detail_open {
-            pane(ui, "cm-log-detail", Vec2::new(w, h), 24, |ui| self.detail(ui, true));
+            pane(ui, "cm-log-detail", w, max_h, 24.0, |ui| self.detail(ui, true));
         } else {
-            pane(ui, "cm-log-days", Vec2::new(w, h), 8, |ui| self.list(ui, &days));
+            pane(ui, "cm-log-days", w, max_h, 8.0, |ui| self.list(ui, &days));
         }
     }
 
     fn list(&mut self, ui: &mut Ui, days: &[Day]) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         for d in days {
             let sel = self.selected.as_deref() == Some(d.date.as_str());
             if day_row(ui, d, sel).clicked() {
@@ -266,9 +270,15 @@ impl Log {
 
     fn detail(&mut self, ui: &mut Ui, narrow: bool) {
         let s = Theme::get(ui.ctx()).scheme;
-        ui.spacing_mut().item_spacing.y = 8.0;
-        if narrow && ui.add(Button::new(tr("log_all_days")).icon(Icon::ArrowBack).style(Style::Text).size(Size::S)).clicked() {
-            self.detail_open = false;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if narrow {
+            ui.horizontal(|ui| {
+                // The web's "up" arrow: back up to the list.
+                if ui.add(Button::new(tr("log_all_days")).icon(Icon::Up).style(Style::Text).size(Size::S)).clicked() {
+                    self.detail_open = false;
+                }
+            });
+            ui.add_space(DETAIL_GAP - 8.0);
         }
         if self.selected.is_none() {
             widgets::text(ui, TypeRole::BodyLarge, tr("log_pick_a_day_on_the_left"), s.on_surface_variant);
@@ -296,36 +306,35 @@ impl Log {
         };
         let (w, tsv) = week;
         ScrollArea::vertical().id_salt("cm-log-week").auto_shrink([false, false]).show(ui, |ui| {
-            widgets::surface(ui, s.surface_container_low, |ui| {
+            egui::Frame::new().fill(s.surface_container_low).corner_radius(CornerRadius::same(28)).inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 16.0;
-                // ‹ 10 Nov – 16 Nov › [time off]          [Copy as a table]
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let mut shift = 0;
-                    if ui.add(IconButton::new(Icon::ChevronLeft).tooltip(tr("log_previous_week"))).clicked() {
+                // ← 10 Nov – 16 Nov → [time off] [Copy as a table]
+                let mut shift = 0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    if ui.add(IconButton::new(Icon::ArrowBack).tooltip(tr("log_previous_week")).id_salt("cm-log-prev")).clicked() {
                         shift = -7;
                     }
                     let range = format!("{} – {}", short_date(w.days.first().map_or("", |d| d.as_str())), short_date(w.days.last().map_or("", |d| d.as_str())));
                     ui.label(TypeRole::TitleLarge.style().rich(range, s.on_surface));
-                    if ui.add(IconButton::new(Icon::ChevronRight).tooltip(tr("log_next_week"))).clicked() {
+                    if ui.add(IconButton::new(Icon::ArrowForward).tooltip(tr("log_next_week")).id_salt("cm-log-next")).clicked() {
                         shift = 7;
                     }
                     if w.time_off.iter().any(|&o| o) {
-                        let _ = InputChip::new(tr("settings_time_off")).icon(Icon::Weekend).id_salt("cm-log-off").show(ui);
+                        chip(ui, Icon::Weekend, tr("settings_time_off"));
                     }
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b = Button::new(tr("log_copy_as_a_table")).icon(Icon::Copy).style(Style::Tonal).size(Size::S).enabled(!w.subjects.is_empty());
-                        if ui.add(b).clicked() {
-                            ui.ctx().copy_text(tsv.clone());
-                            c.say(tr("log_copied_paste_it_into_a_spreadsheet"));
-                        }
-                    });
-                    if shift != 0 {
-                        let from = self.week_of.clone().unwrap_or_else(|| today.clone());
-                        self.week_of = Some(shift_date(&from, shift));
-                        self.week_loader = Loader::default();
+                    let b = Button::new(tr("log_copy_as_a_table")).icon(Icon::Copy).style(Style::Tonal).size(Size::S).enabled(!w.subjects.is_empty());
+                    if ui.add(b).clicked() {
+                        ui.ctx().copy_text(tsv.clone());
+                        c.say(tr("log_copied_paste_it_into_a_spreadsheet"));
                     }
                 });
+                if shift != 0 {
+                    let from = self.week_of.clone().unwrap_or_else(|| today.clone());
+                    self.week_of = Some(shift_date(&from, shift));
+                    self.week_loader = Loader::default();
+                }
                 if w.subjects.is_empty() {
                     let t = if w.time_off.iter().all(|&o| o) { tr("log_time_off_no_study_and_no") } else { tr("log_no_study_hours_this_week") };
                     widgets::text(ui, TypeRole::BodyLarge, t, s.on_surface_variant);
@@ -340,13 +349,22 @@ impl Log {
     }
 }
 
-/// A rounded surface of a fixed size with its own scroll.
-fn pane(ui: &mut Ui, id: &str, size: Vec2, margin: i8, add: impl FnOnce(&mut Ui)) {
+/// A rounded surface `width` wide, as tall as its content up to `max_h`, scrolling past it.
+fn pane(ui: &mut Ui, id: &str, width: f32, max_h: f32, margin: f32, add: impl FnOnce(&mut Ui)) {
     let s = Theme::get(ui.ctx()).scheme;
-    ui.allocate_ui_with_layout(size, Layout::top_down(egui::Align::Min), |ui| {
-        egui::Frame::new().fill(s.surface_container_low).corner_radius(CornerRadius::same(28)).inner_margin(Margin::same(margin)).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, add);
+    let top_down = Layout::top_down(egui::Align::Min);
+    // Top to bottom inside, whatever the layout around (the panes stand in a row).
+    ui.allocate_ui_with_layout(Vec2::new(width, max_h), top_down, |ui| {
+        // The scroll bar runs in the right margin, not over the content.
+        let m = margin as i8;
+        egui::Frame::new().fill(s.surface_container_low).corner_radius(CornerRadius::same(28)).inner_margin(Margin { left: m, right: 0, top: m, bottom: m }).show(ui, |ui| {
+            ui.set_width(width - margin);
+            ScrollArea::vertical().id_salt(id).max_height(max_h - margin * 2.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.with_layout(top_down, |ui| {
+                    ui.set_width(width - margin * 2.0);
+                    add(ui);
+                });
+            });
         });
     });
 }
@@ -358,102 +376,129 @@ fn loading(ui: &mut Ui) {
     });
 }
 
-/// No day with any work yet: what will be here, and the way to the timer.
+/// No day with any work yet: what will be here, and the way to the timer (`.empty`).
 fn empty(ui: &mut Ui, c: &mut Ctx<'_>) {
     let s = Theme::get(ui.ctx()).scheme;
-    widgets::surface(ui, s.surface_container_low, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(24.0);
-            ui.add(Icon::History.widget(false, s.primary, 96.0));
-            ui.add_space(12.0);
-            ui.label(TypeRole::HeadlineSmall.style().rich(tr("log_the_log_is_empty_so_far"), s.on_surface));
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        ui.add_space(48.0);
+        // The web draws a book here; a soft disc with the log's icon stands in.
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(160.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 80.0, lerp_color(s.surface_container_high, s.primary, 0.14));
+        Icon::History.widget(false, s.primary, 80.0).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(80.0)));
+        ui.label(TypeRole::HeadlineSmall.style().rich(tr("log_the_log_is_empty_so_far"), s.on_surface));
+        ui.scope(|ui| {
+            ui.set_max_width(560.0);
             widgets::text(ui, TypeRole::BodyLarge, tr("log_the_actual_time_of_every_day"), s.on_surface_variant);
-            ui.add_space(16.0);
-            if ui.add(Button::new(tr("log_to_the_timer")).icon(Icon::Play).style(Style::Filled)).clicked() {
-                *c.navigate = Some(Route::Today);
-            }
-            ui.add_space(24.0);
         });
+        if ui.add(Button::new(tr("log_to_the_timer")).icon(Icon::Play).style(Style::Filled)).clicked() {
+            *c.navigate = Some(Route::Today);
+        }
+        ui.add_space(48.0);
     });
 }
 
-/// "13 November · Friday": the date and its weekday, the actual of the planned, a bar, the blocks.
-fn day_row(ui: &mut Ui, d: &Day, selected: bool) -> egui::Response {
+/// `.chip.input` without a remove button: an icon and a label in an outline.
+fn chip(ui: &mut Ui, icon: Icon, label: &str) {
     let s = Theme::get(ui.ctx()).scheme;
-    let (fg, muted) = if selected { (s.on_secondary_container, s.on_secondary_container) } else { (s.on_surface, s.on_surface_variant) };
+    let label = text(ui, strong(TypeRole::LabelLarge), label, s.on_surface, f32::INFINITY);
+    let size = Vec2::new(12.0 + 18.0 + 8.0 + label.size().x + 12.0, 32.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, s.outline_variant), egui::StrokeKind::Inside);
+    let ir = Rect::from_center_size(Pos2::new(rect.left() + 12.0 + 9.0, rect.center().y), Vec2::splat(18.0));
+    icon.widget(false, s.on_surface, 18.0).paint_at(ui, ir);
+    label.paint(ui.painter(), Pos2::new(ir.right() + 8.0, rect.center().y - label.size().y / 2.0), s.on_surface);
+}
+
+/// "13 November · Friday": the date and its weekday, the actual of the planned, a bar, the blocks
+/// (`.day-row`).
+fn day_row(ui: &mut Ui, d: &Day, selected: bool) -> egui::Response {
+    let theme = Theme::get(ui.ctx());
+    let s = theme.scheme;
+    let id = ui.id().with(("cm-log-day", &d.date));
+    // The chosen row fills in.
+    let on = anim::fraction(ui.ctx(), id.with("sel"), if selected { 1.0 } else { 0.0 }, theme.motion.default_effects).clamp(0.0, 1.0);
+    let fg = lerp_color(s.on_surface, s.on_secondary_container, on);
+    let muted = lerp_color(s.on_surface_variant, s.on_secondary_container, on);
     let width = ui.available_width();
     let pad = Vec2::new(16.0, 12.0);
     let inner = width - pad.x * 2.0;
-    let painter = ui.painter().clone();
-    let numbers = painter.layout_no_wrap(format!("{} / {}", fmt_min(d.actual_min), fmt_min(d.planned_min)), TypeRole::BodyMedium.font_id(), muted);
-    let date = painter.layout(date_label(&d.date), TypeRole::TitleMedium.font_id(), fg, (inner - numbers.size().x - 12.0).max(40.0));
+    let numbers = text(ui, TypeRole::BodyMedium.style(), format!("{} / {}", fmt_min(d.actual_min), fmt_min(d.planned_min)), muted, f32::INFINITY);
+    let date = text(ui, strong(TypeRole::TitleMedium), date_label(&d.date), fg, (inner - numbers.size().x - 12.0).max(40.0));
     // "3/4 blocks · light · emergency ×1 · pauses 2", the emergencies in red.
-    let font = TypeRole::BodySmall.font_id();
+    let small = TypeRole::BodySmall.style();
     let mut job = LayoutJob::default();
-    let add = |job: &mut LayoutJob, t: &str, color: Color32| job.append(t, 0.0, TextFormat::simple(font.clone(), color));
-    add(&mut job, &format!("{}/{} {}", d.blocks_done, d.blocks, tr("log_blocks")), muted);
+    let add = |job: &mut LayoutJob, t: &str, style: TypeStyle, color: Color32| job.append(t, 0.0, style.text_format(color));
+    add(&mut job, &format!("{}/{} {}", d.blocks_done, d.blocks, tr("log_blocks")), small, s.on_surface_variant);
     if d.kind != DayKind::Full {
-        add(&mut job, &format!(" · {}", d.kind.label().to_lowercase()), muted);
+        add(&mut job, &format!(" · {}", d.kind.label().to_lowercase()), small, s.on_surface_variant);
     }
     if d.emergencies > 0 {
-        add(&mut job, " · ", muted);
-        add(&mut job, &format!("{}{}", tr("log_emergency"), d.emergencies), s.error);
+        add(&mut job, " · ", small, s.on_surface_variant);
+        add(&mut job, &format!("{}{}", tr("log_emergency"), d.emergencies), TypeStyle { weight: 600, ..small }, s.error);
     }
     if d.pauses > 0 {
-        add(&mut job, &format!(" · {} {}", tr("log_pauses"), d.pauses), muted);
+        add(&mut job, &format!(" · {} {}", tr("log_pauses"), d.pauses), small, s.on_surface_variant);
     }
     job.wrap.max_width = inner;
-    let flags = painter.layout_job(job);
-    let bar_h = 4.0;
-    let h = pad.y * 2.0 + date.size().y.max(numbers.size().y) + 6.0 + bar_h + 6.0 + flags.size().y;
+    let flags = lay(ui, job, small);
+    let (row_gap, bar_h) = (6.0, 4.0);
+    let top_h = date.size().y.max(numbers.size().y);
+    let h = pad.y * 2.0 + top_h + row_gap + bar_h + row_gap + flags.size().y;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if selected {
-        s.secondary_container
-    } else if resp.hovered() {
-        with_opacity(s.on_surface, 0.08)
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(rect, CornerRadius::same(16), fill);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(16);
+    if on > 0.0 {
+        painter.rect_filled(rect, radius, with_opacity(s.secondary_container, on));
+    }
+    state_layer(ui, &resp, rect, radius, fg);
     let mut y = rect.top() + pad.y;
-    painter.galley(egui::pos2(rect.left() + pad.x, y), date.clone(), fg);
-    painter.galley(egui::pos2(rect.right() - pad.x - numbers.size().x, y + 2.0), numbers.clone(), muted);
-    y += date.size().y.max(numbers.size().y) + 6.0;
-    let track = Rect::from_min_size(egui::pos2(rect.left() + pad.x, y), Vec2::new(inner, bar_h));
+    date.paint(painter, Pos2::new(rect.left() + pad.x, y), fg);
+    // The numbers' line sits on the date's first line.
+    numbers.paint(painter, Pos2::new(rect.right() - pad.x - numbers.size().x, y + (date.line() - numbers.size().y) / 2.0), muted);
+    y += top_h + row_gap;
+    let track = Rect::from_min_size(Pos2::new(rect.left() + pad.x, y), Vec2::new(inner, bar_h));
     let frac = if d.planned_min > 0.0 { (d.actual_min / d.planned_min).min(1.0) as f32 } else { 0.0 };
+    // The bar fills from empty the first time it shows (`.linear` scales in).
+    let fid = id.with("bar");
+    anim::fraction_starts_at(ui.ctx(), fid, 0.0);
+    let frac = anim::fraction(ui.ctx(), fid, frac, theme.motion.slow_effects).clamp(0.0, 1.0);
     let rr = CornerRadius::same(2);
-    painter.rect_filled(track, rr, with_opacity(fg, 0.14));
+    painter.rect_filled(track, rr, lerp_color(s.surface_container_highest, s.primary, 0.16));
     if frac > 0.0 {
         painter.rect_filled(Rect::from_min_size(track.min, Vec2::new(inner * frac, bar_h)), rr, s.primary);
     }
-    y += bar_h + 6.0;
-    painter.galley(egui::pos2(rect.left() + pad.x, y), flags, muted);
+    y += bar_h + row_gap;
+    flags.paint(painter, Pos2::new(rect.left() + pad.x, y), s.on_surface_variant);
     resp
 }
 
-/// One day: the facts, then the tables of what happened.
+/// One day: the facts, then the tables of what happened (`.detail`).
 fn day_detail(ui: &mut Ui, st: &DayStats) {
     let s = Theme::get(ui.ctx()).scheme;
-    ui.label(TypeRole::HeadlineMedium.style().rich(date_label(&st.date), s.on_surface));
+    let gap = |ui: &mut Ui| ui.add_space(DETAIL_GAP);
+    widgets::text(ui, TypeRole::HeadlineMedium, &date_label(&st.date), s.on_surface);
+    // The kind of day hugs the date (`margin-top: -12px`).
+    ui.add_space(DETAIL_GAP - 12.0);
     let kind = format!("{} {}{}", st.kind.label(), tr("log_day"), if st.study_day { "" } else { tr("log_no_lock") });
     widgets::muted(ui, &kind);
-    ui.add_space(8.0);
+    gap(ui);
 
     // The facts: actual of planned, pauses, access on pause (older days only), emergencies.
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(24.0, 16.0);
-        fact(ui, fmt_min(st.actual_min), format!("{} {}", tr("log_actual_of"), fmt_min(f64::from(st.planned_min)).to_uppercase()), false);
-        fact(ui, st.pauses_count.to_string(), format!("{} {}", tr("log_fact_pauses"), fmt_min(st.pauses_min).to_uppercase()), false);
-        if st.pause_access_min > 0.0 {
-            let ext = if st.pause_access_extensions > 0 { format!(" · +{}", st.pause_access_extensions) } else { String::new() };
-            fact(ui, fmt_min(st.pause_access_min), format!("{}{ext}", tr("log_access_on_pause")), false);
-        }
-        fact(ui, st.emergency_count.to_string(), tr("log_emergency_accesses").to_owned(), st.emergency_count > 0);
-    });
-    ui.add_space(8.0);
+    let mut facts = vec![
+        (fmt_min(st.actual_min), format!("{} {}", tr("log_actual_of"), fmt_min(f64::from(st.planned_min)).to_uppercase()), false),
+        (st.pauses_count.to_string(), format!("{} {}", tr("log_fact_pauses"), fmt_min(st.pauses_min).to_uppercase()), false),
+    ];
+    if st.pause_access_min > 0.0 {
+        let ext = if st.pause_access_extensions > 0 { format!(" · +{}", st.pause_access_extensions) } else { String::new() };
+        facts.push((fmt_min(st.pause_access_min), format!("{}{ext}", tr("log_access_on_pause")), false));
+    }
+    facts.push((st.emergency_count.to_string(), tr("log_emergency_accesses").to_owned(), st.emergency_count > 0));
+    facts_grid(ui, &facts);
 
     if !st.blocks.is_empty() {
+        gap(ui);
         let head = vec![
             Cell::new(tr("day_block")),
             Cell::new(tr("main_plan")),
@@ -472,13 +517,13 @@ fn day_detail(ui: &mut Ui, st: &DayStats) {
         }
         t.foot(vec![Cell::new(tr("log_journal_total")), Cell::empty(), Cell::empty(), Cell::new(widgets::dec(st.journal_total, 2)).strong(), Cell::empty()]);
         t.show(ui);
-        ui.add_space(8.0);
     }
 
     if !st.pauses.is_empty() {
+        gap(ui);
         // Access on pause is gone since 0.5.0: its column shows up for older days only.
         let access = st.pauses.iter().any(|p| p.access_min > 0.0);
-        widgets::heading(ui, tr("log_pauses_title"));
+        sub_heading(ui, tr("log_pauses_title"));
         let mut head = vec![Cell::new(tr("log_time")), Cell::new(tr("log_where")), Cell::new(tr("log_lasted"))];
         let mut right = vec![false, false, true];
         if access {
@@ -504,22 +549,22 @@ fn day_detail(ui: &mut Ui, st: &DayStats) {
             t.row(row);
         }
         t.show(ui);
-        ui.add_space(8.0);
     }
 
     if !st.emergencies.is_empty() {
-        widgets::heading(ui, tr("log_emergency_accesses_title"));
+        gap(ui);
+        sub_heading(ui, tr("log_emergency_accesses_title"));
         let mut t = Table::new("cm-log-emergencies", vec![Cell::new(tr("log_time")), Cell::new(tr("log_duration"))], &[false, true]);
         for e in &st.emergencies {
             let lasted = format!("{}{}", fmt_min(e.minutes), if e.ended_early { tr("log_closed_early") } else { "" });
             t.row(vec![Cell::new(format!("{}–{}", hm_of(Some(&e.at)), hm_of(Some(&e.until)))), Cell::new(lasted)]);
         }
         t.show(ui);
-        ui.add_space(8.0);
     }
 
     if !st.breaks.is_empty() {
-        widgets::heading(ui, tr("log_segments"));
+        gap(ui);
+        sub_heading(ui, tr("log_segments"));
         let head = vec![Cell::new(tr("log_what")), Cell::new(tr("log_time")), Cell::new(tr("main_plan")), Cell::new(tr("log_actual")), Cell::new(tr("log_over"))];
         let mut t = Table::new("cm-log-segments", head, &[false, false, true, true, true]);
         for b in &st.breaks {
@@ -534,13 +579,14 @@ fn day_detail(ui: &mut Ui, st: &DayStats) {
             ]);
         }
         t.show(ui);
-        ui.add_space(8.0);
     }
 
     if st.single_timer_min > 0.0 {
+        gap(ui);
         line(ui, tr("log_single_timer"), &fmt_min(st.single_timer_min));
     }
     if let Some(a) = &st.autolock {
+        gap(ui);
         let delay = match a.start_delay_min {
             Some(min) => tr!("log_start_delay_min", min = min),
             None => tr("log_day_not_started").to_owned(),
@@ -548,6 +594,7 @@ fn day_detail(ui: &mut Ui, st: &DayStats) {
         line(ui, tr("log_autolock"), &format!("{} · {delay}", tr!("log_on_at", at = hm_of(Some(&a.at)))));
     }
     for ch in &st.autolock_changes {
+        gap(ui);
         let off = tr("dialog_autolock_off");
         let text = tr!(
             "log_autolock_change",
@@ -559,27 +606,58 @@ fn day_detail(ui: &mut Ui, st: &DayStats) {
         );
         line(ui, tr("log_autolock_later"), &text);
     }
+    gap(ui);
     let times = format!("{} {} {} {}", tr("log_started"), hm_of(st.started_at.as_deref()), tr("log_closed"), hm_of(st.completed_at.as_deref()));
     widgets::text(ui, TypeRole::BodySmall, &times, s.on_surface_variant);
 }
 
-/// A big number and its caption.
-fn fact(ui: &mut Ui, value: String, key: String, alert: bool) {
+/// The facts as `.facts`: columns at least 150 wide sharing the row, wrapping when narrow.
+fn facts_grid(ui: &mut Ui, facts: &[(String, String, bool)]) {
+    const MIN_W: f32 = 150.0;
+    const COL_GAP: f32 = 24.0;
+    const ROW_GAP: f32 = 16.0;
     let s = Theme::get(ui.ctx()).scheme;
-    ui.vertical(|ui| {
-        ui.set_width(150.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(TypeRole::HeadlineMedium.style().rich(value, if alert { s.error } else { s.on_surface }));
-        widgets::text(ui, TypeRole::LabelSmall, &key, s.on_surface_variant);
-    });
+    let w = ui.available_width();
+    let fit = (((w + COL_GAP) / (MIN_W + COL_GAP)).floor() as usize).max(1);
+    let cols = facts.len().min(fit).max(1);
+    let col_w = (w - COL_GAP * (cols - 1) as f32) / cols as f32;
+    for (r, chunk) in facts.chunks(cols).enumerate() {
+        if r > 0 {
+            ui.add_space(ROW_GAP);
+        }
+        let laid: Vec<_> = chunk
+            .iter()
+            .map(|(v, k, alert)| {
+                let value = text(ui, TypeRole::HeadlineMedium.style(), v.clone(), if *alert { s.error } else { s.on_surface }, f32::INFINITY);
+                let key = text(ui, strong(TypeRole::LabelMedium), k.clone(), s.on_surface_variant, col_w);
+                (value, key)
+            })
+            .collect();
+        let h = laid.iter().map(|(v, k)| v.size().y + k.size().y).fold(0.0, f32::max);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        for (i, (v, k)) in laid.into_iter().enumerate() {
+            let x = rect.left() + i as f32 * (col_w + COL_GAP);
+            let vh = v.size().y;
+            v.paint(ui.painter(), Pos2::new(x, rect.top()), Color32::PLACEHOLDER);
+            k.paint(ui.painter(), Pos2::new(x, rect.top() + vh), Color32::PLACEHOLDER);
+        }
+    }
+}
+
+/// A table's heading (`h3.title-m`, 8 px over the table).
+fn sub_heading(ui: &mut Ui, text: &str) {
+    let s = Theme::get(ui.ctx()).scheme;
+    ui.label(strong(TypeRole::TitleMedium).rich(text, s.on_surface));
+    ui.add_space(8.0);
 }
 
 /// "**Autolock:** on at 13:00 · …"
 fn line(ui: &mut Ui, label: &str, text: &str) {
     let s = Theme::get(ui.ctx()).scheme;
+    let body = TypeRole::BodyMedium.style();
     let mut job = LayoutJob::default();
-    job.append(label, 0.0, TextFormat::simple(TypeRole::TitleSmall.font_id(), s.on_surface));
-    job.append(text, 4.0, TextFormat::simple(TypeRole::BodyMedium.font_id(), s.on_surface));
+    job.append(label, 0.0, TypeStyle { weight: 700, ..body }.text_format(s.on_surface));
+    job.append(&format!(" {text}"), 0.0, body.text_format(s.on_surface));
     ui.add(egui::Label::new(job).wrap());
 }
 
@@ -593,7 +671,7 @@ fn week_table(ui: &mut Ui, w: &WeekStats, today: &str) {
         if d == today {
             cell = cell.color(s.primary);
         }
-        if w.time_off[i] {
+        if w.time_off.get(i).copied().unwrap_or(false) {
             cell = cell.icon(Icon::Weekend, s.on_surface_variant).tip(tr("settings_time_off"));
         }
         head.push(cell);
@@ -601,7 +679,8 @@ fn week_table(ui: &mut Ui, w: &WeekStats, today: &str) {
     head.push(Cell::new(tr("stats_tsv_total_row")));
     let mut right = vec![true; 9];
     right[0] = false;
-    let mut t = Table::new("cm-log-week-table", head, &right);
+    // Each day and the total take 9 % of the width, the subjects the rest (`.wk-t`).
+    let mut t = Table::new("cm-log-week-table", head, &right).share_rest(0.09);
     for sub in &w.subjects {
         let mut row = vec![Cell::new(&sub.name)];
         row.extend(sub.hours.iter().map(|&h| Cell::new(hours(h))));
@@ -613,15 +692,7 @@ fn week_table(ui: &mut Ui, w: &WeekStats, today: &str) {
     foot.push(Cell::new(hours(w.total)).strong());
     t.foot(foot);
     // Wider than the window: it scrolls sideways.
-    let need = t.natural_width(ui).max(560.0);
-    if need > ui.available_width() {
-        ScrollArea::horizontal().id_salt("cm-log-week-x").show(ui, |ui| {
-            ui.set_width(need);
-            t.show(ui);
-        });
-    } else {
-        t.show(ui);
-    }
+    t.show(ui);
 }
 
 /// Minutes as "1 h 5 min" in the interface language, rounded to a whole minute.

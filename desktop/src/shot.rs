@@ -15,7 +15,8 @@
 //!   `snap_card:path.png` save the mini timer's and the full-screen card's;
 //! - backend steps: `start_day`, `pause`, `resume`, `next`, `end_segment`, `back_start`,
 //!   `segment:Name[:minutes]`, `queue:Name[:minutes]`, `minutes:n` (the running segment's
-//!   length), `card:await|break|block|nope` (a preview of the card), `mini` (the mini timer on).
+//!   length), `card:await|break|block|nope` (a preview of the card), `mini` (the mini timer on),
+//!   `meals_wake` (the Meals thread on: it reads the picks saved in the folder's `meals.json`).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -277,6 +278,11 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
         "minutes" => app::set_segment_minutes(s, a.parse().unwrap_or(30)).map(|_| ()),
         "card" => {
             app::preview_overlay(s, a.to_owned());
+            Ok(())
+        }
+        // A preview starts without the Meals thread: this starts it, and it reads the saved picks.
+        "meals_wake" => {
+            clockmanage_backend::meals::wake(s);
             Ok(())
         }
         other => Err(format!("unknown step {other}")),
