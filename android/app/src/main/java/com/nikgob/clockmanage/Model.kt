@@ -25,7 +25,7 @@ class Entry(
 ) {
     val running get() = until != null && !paused
     val segment get() = kind == "segment"
-    /** Planned end of a segment (it then runs over until the user ends it). */
+    /** Planned end of a segment: a countdown ends there by itself, a nap rings until "Встал". */
     val segmentEnd get() = from + durMs
     /** A segment that reminds at [segmentEnd]: not a stopwatch. */
     val segmentTimed get() = segment && !stopwatch
@@ -49,6 +49,9 @@ class Entry(
         return if (kind == "work" && block == i) base + elapsed(now) else base
     }
 }
+
+/** A segment type the phone can start: its usual length and its limit. */
+class SegType(val name: String, val minutes: Int, val maxMin: Int, val access: Boolean, val alarm: Boolean)
 
 class Block(
     val name: String,
@@ -93,8 +96,20 @@ class Snapshot(
     val canStartNext: Boolean,
     val canEditPlan: Boolean,
     val canEndSegment: Boolean,
-    /** "Открыть доступ" until the running segment (a lunch) ends. */
-    val canSegmentAccess: Boolean,
+    /** Start a segment now, or queue one behind the running segment or work part. */
+    val canSegment: Boolean,
+    /** "−5" / "+10" on the running segment ([segMinutes] of [segMax]). */
+    val canSegmentMinutes: Boolean,
+    /** "Вернулся · начать": end the segment and start the next part. */
+    val canBackStart: Boolean,
+    /** "+10" for a segment that just ended by itself. */
+    val canExtendEnded: Boolean,
+    /** Emergency access with the phrase: something is blocked right now. */
+    val canEmergency: Boolean,
+    val segmentTypes: List<SegType>,
+    val segMinutes: Int,
+    val segMax: Int,
+    val emergencyMin: Int,
     val sites: List<String>,
     val apps: Set<String>,
 ) {
@@ -189,7 +204,20 @@ class Snapshot(
                 canStartNext = can.getBoolean("start_next"),
                 canEditPlan = can.getBoolean("edit_plan"),
                 canEndSegment = can.optBoolean("end_segment", false),
-                canSegmentAccess = can.optBoolean("segment_access", false),
+                canSegment = can.optBoolean("segment", false),
+                canSegmentMinutes = can.optBoolean("segment_minutes", false),
+                canBackStart = can.optBoolean("back_start", false),
+                canExtendEnded = can.optBoolean("extend_ended", false),
+                canEmergency = can.optBoolean("emergency", false),
+                segmentTypes = o.optJSONArray("segment_types")?.let { a ->
+                    (0 until a.length()).map { i ->
+                        val t = a.getJSONObject(i)
+                        SegType(t.getString("name"), t.getInt("minutes"), t.optInt("max_min", t.getInt("minutes")), t.optBoolean("access", false), t.optBoolean("alarm", false))
+                    }
+                } ?: emptyList(),
+                segMinutes = o.optJSONObject("segment")?.optInt("minutes", 0) ?: 0,
+                segMax = o.optJSONObject("segment")?.optInt("max_min", 0) ?: 0,
+                emergencyMin = o.optInt("emergency_min", 0),
                 sites = o.getJSONArray("sites").strings(),
                 apps = o.getJSONArray("apps").strings().toSet(),
             )

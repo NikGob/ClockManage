@@ -32,6 +32,27 @@ pub struct PhaseView {
     /// Segment: "без времени" — a stopwatch; `elapsed_ms` counts up, `remaining_ms` < 0 = over
     /// the usual length.
     pub stopwatch: bool,
+    /// Segment: its length and the longest it may run, in minutes ("−" / "+10").
+    pub minutes: u32,
+    pub max_min: u32,
+    /// Segment: everything is open while it runs (its type opens access, the first today).
+    pub access: bool,
+    /// When the running timer reaches zero (a work part, a break, a segment's countdown).
+    pub ends_at: Option<Ts>,
+    /// What is queued, in order, with its start and end if nothing changes (also during a work
+    /// part: it starts instead of the break after it).
+    pub queued: Vec<QueuedView>,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct QueuedView {
+    pub name: String,
+    pub minutes: u32,
+    pub stopwatch: bool,
+    pub starts_at: Ts,
+    pub ends_at: Ts,
+    /// Its type opens access and it would be the first of that type today.
+    pub access: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,8 +149,12 @@ pub struct Can {
     pub lay_down: bool,
     /// The running segment may switch between a countdown and a stopwatch.
     pub segment_mode: bool,
-    /// "Открыть доступ": open the block list until the running segment ends.
-    pub segment_access: bool,
+    /// The running segment's length may change ("−5" / "+10").
+    pub segment_minutes: bool,
+    /// "Вернулся · начать …": end the segment and start the next part in one press.
+    pub back_start: bool,
+    /// "+10" for a segment that just ended by itself.
+    pub extend_ended: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -178,12 +203,36 @@ pub struct View {
     pub can: Can,
 }
 
+/// The queue with the times it would run: behind the running segment, after the running work
+/// part, or from now.
+fn queued_views(d: &DayState, now: Ts) -> Vec<QueuedView> {
+    let mut at = match &d.phase {
+        Phase::Segment { .. } => d.segment().map(|r| if r.in_prep() { r.prep_end().max(now) + r.planned_ms() } else { r.planned_end().max(now) }).unwrap_or(now),
+        Phase::Work { dur_ms, .. } => now + (dur_ms - d.phase_elapsed(now)).max(0),
+        _ => now,
+    };
+    let mut used: Vec<String> = d.segments.iter().filter(|s| s.open_access).map(|s| s.name.to_lowercase()).collect();
+    d.segment_queue
+        .iter()
+        .map(|q| {
+            let starts_at = at;
+            at += q.total_ms();
+            let access = q.open_access && !used.contains(&q.name.to_lowercase());
+            if access {
+                used.push(q.name.to_lowercase());
+            }
+            QueuedView { name: q.name.clone(), minutes: q.minutes, stopwatch: q.open_ended, starts_at, ends_at: at, access }
+        })
+        .collect()
+}
+
 pub fn build(d: &DayState, cfg: &Config, now: Ts) -> View {
     let lock = d.lock_state(now, cfg);
     let current = d.current_block();
     let paused = d.pause.is_some();
     let elapsed = d.phase_elapsed(now);
-    let phase = match &d.phase {
+    let queued = queued_views(d, now);
+    let mut phase = match &d.phase {
         Phase::Idle => PhaseView {
             kind: "idle".into(),
             title: if d.started_at.is_some() { tr!("view_day_paused") } else { tr!("view_day_not_started") },
@@ -305,6 +354,11 @@ pub fn build(d: &DayState, cfg: &Config, now: Ts) -> View {
                 queue,
                 prep,
                 stopwatch: r.open_ended,
+                minutes: r.planned_min,
+                max_min: r.max(),
+                access: r.open_access,
+                ends_at: (!prep && !r.open_ended).then(|| r.planned_end()),
+                queued: vec![],
             }
         }
         Phase::Done => PhaseView {
@@ -321,6 +375,11 @@ pub fn build(d: &DayState, cfg: &Config, now: Ts) -> View {
             ..Default::default()
         },
     };
+
+    if phase.ends_at.is_none() && phase.running && !phase.paused && matches!(phase.kind.as_str(), "work" | "break" | "lunch_break") {
+        phase.ends_at = Some(now + phase.remaining_ms);
+    }
+    phase.queued = queued;
 
     let blocks: Vec<BlockView> = d
         .plan
@@ -355,7 +414,9 @@ pub fn build(d: &DayState, cfg: &Config, now: Ts) -> View {
         end_segment: matches!(d.phase, Phase::Segment { .. }),
         lay_down: d.segment().is_some_and(|r| r.in_prep()),
         segment_mode: d.segment().is_some_and(|r| !r.in_prep() && !r.alarm),
-        segment_access: d.can_open_segment_access(now, cfg),
+        segment_minutes: d.segment().is_some_and(|r| !r.open_ended),
+        back_start: d.can_end_segment_and_start(),
+        extend_ended: d.ended_segment().is_some(),
         pause: running && !lunch_break,
         resume: paused,
         start_next: matches!(d.phase, Phase::Await { .. } | Phase::Break { .. } | Phase::Lunch { .. }),

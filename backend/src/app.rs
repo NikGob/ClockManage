@@ -38,6 +38,7 @@ pub struct Inner {
     pub day: DayState,
     pub force_emit: bool,
     pub last_emit_sec: i64,
+    pub last_access_sec: i64,
     pub last_save: Ts,
     pub last_kill_note: Ts,
     /// The block list changed: re-apply it on the next tick, not on the 30 s check.
@@ -252,6 +253,8 @@ impl Shared {
             (tr("app_start_the_next_part"), true)
         } else if v.can.lay_down {
             (tr("app_in_bed"), true)
+        } else if v.can.back_start && !v.phase.alarm {
+            (tr("app_start_the_next_part"), true)
         } else if v.can.end_segment {
             (if v.phase.alarm { tr("app_im_up") } else { tr("app_end_the_segment") }, true)
         } else if v.can.start_day {
@@ -314,7 +317,21 @@ impl Shared {
         Ok(())
     }
 
-    fn react(&self, events: &[Event], snap: &Snapshot) {
+    /// The paired iPhone gets a notification too (it can't count the day by itself in the
+    /// background). Off the timer's thread: it goes over the internet.
+    fn push_iphone(self: &Arc<Self>, title: &str, body: &str) {
+        if self.lock().cfg.iphone.subscription.is_none() {
+            return;
+        }
+        let (s, payload) = (self.clone(), json!({ "title": title, "body": body, "tag": "day" }).to_string());
+        std::thread::spawn(move || {
+            if let Err(e) = crate::iphone::push(&s, &payload) {
+                eprintln!("iphone push: {e}");
+            }
+        });
+    }
+
+    fn react(self: &Arc<Self>, events: &[Event], snap: &Snapshot) {
         let v = &snap.view;
         // The last block closes the day in the same tick: one card asks for its line.
         let day_done = events.iter().any(|e| matches!(e, Event::DayCompleted { .. }));
@@ -376,6 +393,7 @@ impl Shared {
                     self.play(Sound::Alarm);
                     let action = start_label(next_name, *next_part, *next_parts);
                     self.notify(if *lunch { tr("day_lunch_over") } else { tr("view_break_over") }, &tr!("app_press_the_lock_is_still_on", action = action));
+                    self.push_iphone(if *lunch { tr("day_lunch_over") } else { tr("view_break_over") }, &action);
                     self.show_overlay(json!({
                         "kind": "await", "passive": false,
                         "title": if *lunch { tr("day_lunch_over") } else { tr("view_break_over") },
@@ -428,6 +446,7 @@ impl Shared {
                     self.play(Sound::Ping);
                     let text = tr!("app_left", left_ms = fmt_dur(*left_ms), name = name);
                     self.notify(tr("app_ending_soon"), &text);
+                    self.push_iphone(tr("app_ending_soon"), &text);
                     self.show_overlay(json!({ "kind": "break", "passive": true, "auto_hide_ms": 4200, "title": tr("app_ending_soon"), "text": text }));
                 }
                 Event::SegmentEnded { name, alarm: true } => {
@@ -436,9 +455,25 @@ impl Shared {
                     self.wake_overlay(name, 0);
                 }
                 Event::SegmentEnded { name, alarm: false } => {
+                    // It ended by itself: the next queued one runs, or the part waits for a press.
                     self.play(Sound::Alarm);
-                    self.notify(&tr!("app_is_over", name = name), tr("app_press_done_when_youre_back_ill"));
-                    self.segment_overlay(name, 0, &snap.view);
+                    if v.phase.kind == "segment" {
+                        let text = tr!("app_next_segment", name = v.phase.title, minutes = v.phase.minutes);
+                        self.notify(&tr!("app_is_over", name = name), &text);
+                        self.push_iphone(&tr!("app_is_over", name = name), &text);
+                        self.show_overlay(json!({ "kind": "break", "passive": true, "auto_hide_ms": 5200, "title": tr!("app_is_over", name = name), "text": text }));
+                    } else {
+                        let next = v.phase.subtitle.clone();
+                        self.notify(&tr!("app_is_over", name = name), &tr!("app_start_when_youre_back", next = next));
+                        self.push_iphone(&tr!("app_is_over", name = name), &tr!("app_start_when_youre_back", next = next));
+                        self.show_overlay(json!({
+                            "kind": "await", "passive": false,
+                            "title": tr!("app_is_over", name = name),
+                            "text": next,
+                            "action": tr("app_start_the_next_part"),
+                            "extend": v.can.extend_ended,
+                        }));
+                    }
                 }
                 Event::SegmentOverrun { name, alarm, over_ms } => {
                     let title = tr!("app_over", over_ms = fmt_dur(*over_ms), name = name);
@@ -673,13 +708,18 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
                 snap = shared.snapshot_locked(g, now);
             }
             last_blocked = Some(blocked);
+            // The timer and an open access ("back in 04:12") each change on their own second.
             let anchor = display_anchor(&snap.view.phase, now);
+            let access = snap.view.lock.until.map(|u| u.rem_euclid(1000));
             let sec = (now - anchor).div_euclid(1000);
-            let emit = g.force_emit || !events.is_empty() || sec != g.last_emit_sec;
+            let access_sec = access.map(|a| (now - a).div_euclid(1000)).unwrap_or(0);
+            let emit = g.force_emit || !events.is_empty() || sec != g.last_emit_sec || access_sec != g.last_access_sec;
             g.force_emit = false;
             g.last_emit_sec = sec;
-            // Wake right after the next change of the shown time, and at least 5 times a second.
-            nap_ms = (1000 - (now - anchor).rem_euclid(1000) + 3).min(200);
+            g.last_access_sec = access_sec;
+            // Wake right after the next change of either, and at least 5 times a second.
+            let wait = |a: Ts| 1000 - (now - a).rem_euclid(1000) + 3;
+            nap_ms = wait(anchor).min(access.map(wait).unwrap_or(1000)).min(200);
             let want = Want {
                 blocked,
                 sites: g.cfg.blocklist.sites.clone(),
@@ -919,6 +959,9 @@ impl McpHost for McpBridge {
                     "prep": v.phase.prep,
                     "prep_min": prep_min,
                     "stopwatch": v.phase.stopwatch,
+                    "max_min": v.phase.max_min,
+                    "access": v.phase.access,
+                    "ends_at": v.phase.ends_at.map(|t| clock::hm(t, s.meta.tz_offset_min)),
                     "queue": v.phase.queue,
                 })
             }),
@@ -1912,12 +1955,27 @@ pub fn end_segment(s: S) -> Result<(), String> {
     r
 }
 
-/// "Открыть доступ" during a segment (a lunch): the block list opens until the segment ends.
-pub fn open_segment_access(s: S) -> Result<(), String> {
-    s.mutate(|g, now| {
-        let (cfg, day) = (&g.cfg, &mut g.day);
-        day.open_segment_access(now, cfg).map(|_| ())
-    })
+/// "Вернулся · начать …": the segment ends and the next part starts.
+pub fn back_start(s: S) -> Result<(), String> {
+    let r = s.mutate(|g, now| g.day.end_segment_and_start(now));
+    if r.is_ok() {
+        s.host.hide_overlay();
+    }
+    r
+}
+
+/// The running segment's length ("−5" / "+10"): returns the length it got.
+pub fn set_segment_minutes(s: S, minutes: u32) -> Result<u32, String> {
+    s.mutate(|g, now| g.day.set_segment_minutes(now, minutes))
+}
+
+/// "+10" for a segment that just ended by itself.
+pub fn extend_ended(s: S, minutes: u32) -> Result<(), String> {
+    let r = s.mutate(|g, now| g.day.extend_ended_segment(now, minutes));
+    if r.is_ok() {
+        s.host.hide_overlay();
+    }
+    r
 }
 
 /// "Лёг": the nap's countdown and alarm start now.
@@ -1966,6 +2024,8 @@ pub fn primary_action(shared: &Arc<Shared>) -> Result<(), String> {
         let r = shared.mutate(|g, now| g.day.lay_down(now));
         shared.host.hide_overlay();
         r
+    } else if v.can.back_start && !v.phase.alarm {
+        back_start(shared)
     } else if v.can.end_segment {
         let r = shared.mutate(|g, now| g.day.end_segment(now));
         shared.host.hide_overlay();

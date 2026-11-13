@@ -124,7 +124,8 @@ export function mountBlock(root, ctx) {
     } else if (lk.base) {
       cls = 'open';
       h = { break_access: tr('blocking_access_in_the_break'), emergency: tr('blocking_emergency_access'), lunch_at_pc: tr('view_lunch_at_the_pc') }[lk.reason] || tr('blocking_access_open');
-      p = lk.until ? tr('blocking_the_lock_comes_back_in', { lk: mmss(lk.until - v.now) }) : '';
+      // The countdown goes into its own span below: the text around it stays put.
+      p = lk.until ? tr('blocking_the_lock_comes_back_in', { lk: '\u0001' }) : '';
     } else {
       h = tr('blocking_no_lock_right_now');
       const startText = v.autolock && !v.autolock.on ? tr('blocking_turns_on_at_or_with_start_day', { time: v.autolock.time }) : tr('blocking_turns_on_with_start_day');
@@ -132,7 +133,7 @@ export function mountBlock(root, ctx) {
     }
     if (!last.meta.admin) p += LINUX ? tr('blocking_warning_sites_are_not_blocked_install') : tr('blocking_warning_the_app_runs_without_administrator');
     if (last.meta.blocker_error) p += ` ${tr('blocking_error')}: ${last.meta.blocker_error}`;
-    const html = `<h2>${esc(h)}</h2><p class="body-l">${esc(p)}</p>${v.emergency_count ? `<p class="body-m">${tr('blocking_emergency_accesses_today')} ${v.emergency_count}</p>` : ''}`;
+    const html = `<h2>${esc(h)}</h2><p class="body-l">${esc(p).replace('\u0001', '<span class="tnum" data-left></span>')}</p>${v.emergency_count ? `<p class="body-m">${tr('blocking_emergency_accesses_today')} ${v.emergency_count}</p>` : ''}`;
     const hero = $('hero');
     hero.className = `lock-hero ${cls}`;
     const art = $('lockart');
@@ -157,6 +158,8 @@ export function mountBlock(root, ctx) {
       txt.innerHTML = html;
       txt.dataset.html = html;
     }
+    const leftEl = txt.querySelector('[data-left]');
+    if (leftEl && lk.until) leftEl.textContent = mmss(lk.until - v.now);
     $('em').disabled = !v.can.emergency;
     $('em-d').textContent = v.can.emergency
       ? tr('blocking_you_have_to_type_a_long')

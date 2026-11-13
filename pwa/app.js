@@ -667,7 +667,7 @@ function renderSettings(s) {
       <div class="setting"><span class="badge">${icon('computer')}</span>
         <div class="grow"><div class="t">${esc(tr('pwa_connected_to', { pc: s.pc || '' }))}</div><div class="muted">${esc(updated)}</div></div></div>
       <div class="setting"><span class="badge">${icon('bell')}</span>
-        <div class="grow"><div class="t">${tr('pwa_notifications')}</div>${on ? '' : `<div class="muted">${standalone() ? tr('pwa_meal_picks_from_the_pc_come') : tr('pwa_notifications_only_work_from_the')}</div>`}</div>
+        <div class="grow"><div class="t">${tr('pwa_notifications')}</div>${on ? '' : `<div class="muted">${standalone() ? tr('pwa_the_end_of_breaks_and_segments') : tr('pwa_notifications_only_work_from_the')}</div>`}</div>
         ${on ? `<span class="chipon">${tr('pwa_notifications_are_on')}</span>` : standalone() ? `<button class="btn tonal" data-allow>${tr('pwa_allow_notifications')}</button>` : ''}</div>
     </div>
     <div class="row"><button class="btn text" id="repair">${icon('refresh')}${tr('meals_pair_again')}</button></div>`;

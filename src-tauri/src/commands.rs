@@ -226,8 +226,18 @@ pub fn end_segment(s: S) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn open_segment_access(s: S) -> Result<(), String> {
-    app::open_segment_access(&s)
+pub fn back_start(s: S) -> Result<(), String> {
+    app::back_start(&s)
+}
+
+#[tauri::command(async)]
+pub fn set_segment_minutes(s: S, minutes: u32) -> Result<u32, String> {
+    app::set_segment_minutes(&s, minutes)
+}
+
+#[tauri::command(async)]
+pub fn extend_ended(s: S, minutes: u32) -> Result<(), String> {
+    app::extend_ended(&s, minutes)
 }
 
 #[tauri::command(async)]

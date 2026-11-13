@@ -128,6 +128,9 @@ object Sync {
     fun action(ctx: Context, action: String, expect: String?, done: (String?) -> Unit) =
         post(ctx, "/api/action", JSONObject().put("action", action).apply { if (expect != null) put("expect", expect) }, done)
 
+    /** An action with its own fields (`minutes`, `items`, `phrase`). */
+    fun action(ctx: Context, body: JSONObject, done: (String?) -> Unit) = post(ctx, "/api/action", body, done)
+
     fun setMinutes(ctx: Context, index: Int, minutes: Int, done: (String?) -> Unit) =
         post(ctx, "/api/plan", JSONObject().put("index", index).put("minutes", minutes), done)
 

@@ -237,35 +237,48 @@ pub struct SegmentType {
     pub minutes: u32,
     /// The end is a loud alarm that rings until "Встал" (a nap). No 5-minute warning.
     pub alarm: bool,
-    /// Blocked sites/apps open while it runs (until its planned end), like the old "ем за ПК".
+    /// Blocked sites/apps open while it runs (until its end), once a day: a second one of the
+    /// same type that day keeps the lock. Such a type has no alarm and no getting ready.
     pub open_access: bool,
     /// Time to get ready before the countdown (coffee, getting to bed): the segment waits for
     /// "Лёг", only reminds when this is up. 0 = the countdown starts at once. Configs from
     /// before 0.4.7 have none: an alarm segment (a nap) gets [`DEFAULT_PREP_MIN`].
     pub prep_min: Option<u32>,
+    /// The longest it may run: picked at the start or stretched with "+10" up to here. Configs
+    /// from before 0.7 have none: see [`SegmentType::max`].
+    pub max_min: Option<u32>,
 }
 
 impl SegmentType {
     pub fn prep(&self) -> u32 {
         self.prep_min.unwrap_or(if self.alarm { DEFAULT_PREP_MIN } else { 0 })
     }
+
+    /// The longest it may run. Without a limit set, a type that opens access runs no longer than
+    /// its usual length, any other up to [`MAX_SEGMENT_MIN`].
+    pub fn max(&self) -> u32 {
+        let fallback = if self.open_access { self.minutes } else { MAX_SEGMENT_MIN };
+        self.max_min.unwrap_or(fallback).clamp(self.minutes, MAX_SEGMENT_MIN)
+    }
 }
 
 impl Default for SegmentType {
     fn default() -> Self {
-        Self { name: tr("config_segment").into(), minutes: 15, alarm: false, open_access: false, prep_min: None }
+        Self { name: tr("config_segment").into(), minutes: 15, alarm: false, open_access: false, prep_min: None, max_min: None }
     }
 }
 
 pub fn default_segments(lunch_min: u32) -> Vec<SegmentType> {
     vec![
-        SegmentType { name: tr("config_lunch").into(), minutes: lunch_min, ..Default::default() },
-        SegmentType { name: tr("config_nap").into(), minutes: 20, alarm: true, prep_min: Some(DEFAULT_PREP_MIN), ..Default::default() },
-        SegmentType { name: tr("config_walk").into(), minutes: 15, ..Default::default() },
+        SegmentType { name: tr("config_lunch").into(), minutes: lunch_min, open_access: true, max_min: Some(lunch_min.max(60)), ..Default::default() },
+        SegmentType { name: tr("config_nap").into(), minutes: 20, alarm: true, prep_min: Some(DEFAULT_PREP_MIN), max_min: Some(30), ..Default::default() },
+        SegmentType { name: tr("config_walk").into(), minutes: 30, max_min: Some(90), ..Default::default() },
     ]
 }
 
 pub const MAX_SEGMENT_MIN: u32 = 240;
+/// The shortest segment, and the step of its "−" / "+" when it is picked or runs.
+pub const SEGMENT_STEP_MIN: u32 = 5;
 /// Preparation before a nap unless the type says otherwise.
 pub const DEFAULT_PREP_MIN: u32 = 10;
 pub const MAX_PREP_MIN: u32 = 60;
@@ -763,8 +776,12 @@ impl Config {
             if name.is_empty() || segs.iter().any(|s| s.name.to_lowercase() == name.to_lowercase()) {
                 continue;
             }
-            let prep_min = Some(t.prep().min(MAX_PREP_MIN));
-            segs.push(SegmentType { name, minutes: t.minutes.clamp(1, MAX_SEGMENT_MIN), prep_min, ..t.clone() });
+            // Access opens the whole segment: it can't wait for "Лёг" or ring.
+            let (alarm, prep_min) = if t.open_access { (false, Some(0)) } else { (t.alarm, Some(t.prep().min(MAX_PREP_MIN))) };
+            let minutes = t.minutes.clamp(1, MAX_SEGMENT_MIN);
+            let t = SegmentType { name, minutes, alarm, prep_min, ..t.clone() };
+            let max_min = Some(t.max());
+            segs.push(SegmentType { max_min, ..t });
         }
         segs.truncate(10);
         self.segments = segs;
@@ -829,7 +846,7 @@ impl Config {
         for t in &new.segments {
             match self.segment_type(&t.name) {
                 // A segment that opens access would open it for longer.
-                Some(old) if old.open_access && (t.minutes > old.minutes || t.prep() > old.prep()) => {
+                Some(old) if old.open_access && (t.max() > old.max() || t.prep() > old.prep()) => {
                     return Err(tr!("config_during_the_study_day_name_opens", name = old.name));
                 }
                 Some(old) if t.open_access && !old.open_access => {
@@ -1174,17 +1191,34 @@ mod tests {
         n.segments[1].minutes = 90;
         n.segments[1].prep_min = Some(20);
         assert!(c.check_update(&n, ctx).is_ok());
+        // A new config's lunch opens access; a walk only outside the lock.
+        assert!(c.segments[0].open_access && !c.segments[2].open_access);
         let mut n = c.clone();
-        n.segments[0].open_access = true;
+        n.segments[2].open_access = true;
         assert!(c.check_update(&n, ctx).is_err());
         assert!(c.check_update(&n, EditContext { locked: false }).is_ok());
-        // One with access only gets shorter.
-        let open = n;
+        // One with access only gets shorter: its limit too.
+        let open = c.clone();
+        assert_eq!(open.segments[0].max(), 60);
         let mut n = open.clone();
         n.segments[0].minutes += 15;
         assert!(open.check_update(&n, ctx).unwrap_err().contains(&open.segments[0].name));
+        let mut n = open.clone();
+        n.segments[0].max_min = Some(90);
+        assert!(open.check_update(&n, ctx).is_err());
+        n.segments[0].max_min = Some(50);
         n.segments[0].minutes = 10;
         assert!(open.check_update(&n, ctx).is_ok());
+        // Access can't ring or wait for "Лёг"; an old type with access runs no longer than usual.
+        let mut n = open.clone();
+        n.segments[0].alarm = true;
+        n.segments[0].prep_min = Some(5);
+        n.normalize();
+        assert!(!n.segments[0].alarm && n.segments[0].prep() == 0);
+        let old: SegmentType = serde_json::from_str(r#"{"name":"Обед","minutes":40,"open_access":true}"#).unwrap();
+        assert_eq!(old.max(), 40);
+        let old: SegmentType = serde_json::from_str(r#"{"name":"Прогулка","minutes":15}"#).unwrap();
+        assert_eq!(old.max(), MAX_SEGMENT_MIN);
     }
 
     #[test]

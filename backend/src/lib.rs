@@ -149,7 +149,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     let blocker = blocker::Blocker::new(paths.data.join("blocker.json"));
 
     let shared = Arc::new(Shared {
-        inner: Mutex::new(app::Inner { cfg, day, force_emit: true, last_emit_sec: 0, last_save: now, last_kill_note: 0, resync: false }),
+        inner: Mutex::new(app::Inner { cfg, day, force_emit: true, last_emit_sec: 0, last_access_sec: 0, last_save: now, last_kill_note: 0, resync: false }),
         store,
         blocker_status: Mutex::new(blocker.status()),
         blocker: Mutex::new(blocker),

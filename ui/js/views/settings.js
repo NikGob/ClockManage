@@ -24,6 +24,7 @@ const TIP = {
   between: tr('settings_rest_after_a_closed_block_before'),
   segments: tr('settings_non_study_segments_with_a_countdown'),
   segPrep: tr('settings_time_to_get_ready_before_the'),
+  segMax: tr('settings_the_longest_it_may_run'),
   segAlarm: tr('settings_the_end_is_a_loud_alarm'),
   segAccess: tr('settings_while_the_segment_runs_until_its'),
   sound: tr('settings_a_ring_at_the_end_of'),
@@ -331,6 +332,7 @@ export function mountSettings(root, ctx) {
             <span class="badge">${icon(sg.alarm ? 'alarm' : 'coffee')}</span>
             <div class="grow"><input class="seg-name" data-segname="${i}" value="${esc(sg.name)}" maxlength="24" aria-label="${tr('settings_segment_name')}"></div>
             ${stepper(`segments.${i}.minutes`, { min: 1, max: 240, step: 5, unit: tr('overlay_min'), label: `${tr('settings_minutes')}: ${sg.name}`, ceil: locked && sg.open_access ? sg.minutes : Infinity })}
+            <div class="sw-wrap prep-wrap" ${tipAttr('segMax')}><span class="sw-label">${tr('settings_segment_up_to')}</span>${stepper(`segments.${i}.max_min`, { min: 5, max: 240, step: 5, unit: tr('overlay_min'), label: `${tr('settings_segment_up_to')}: ${sg.name}`, ceil: locked && sg.open_access ? (sg.max_min ?? sg.minutes) : Infinity })}</div>
             <div class="sw-wrap prep-wrap" ${tipAttr('segPrep')}><span class="sw-label">${tr('settings_getting_ready')}</span>${stepper(`segments.${i}.prep_min`, { min: 0, max: 60, step: 5, unit: tr('overlay_min'), label: `${tr('settings_getting_ready')}: ${sg.name}`, ceil: locked && sg.open_access ? (sg.prep_min ?? 0) : Infinity })}</div>
             <label class="sw-wrap"><span class="sw-label">${tr('settings_alarm')}</span>${sw(`segments.${i}.alarm`, sg.alarm, `${tr('settings_alarm')}: ${sg.name}`, 'segAlarm')}</label>
             <label class="sw-wrap"><span class="sw-label">${tr('log_access')}</span>${sw(`segments.${i}.open_access`, sg.open_access, `${tr('settings_access_during')}: ${sg.name}`, 'segAccess', locked && !sg.open_access)}</label>
@@ -640,7 +642,7 @@ export function mountSettings(root, ctx) {
         const base = tr('settings_custom');
         let name = base;
         for (let n = 2; c.segments.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${base} ${n}`;
-        c.segments.push({ name, minutes: 15, alarm: false, open_access: false, prep_min: 0 });
+        c.segments.push({ name, minutes: 15, alarm: false, open_access: false, prep_min: 0, max_min: 60 });
       }).then(() => box.querySelector('.seg-type:last-of-type .seg-name')?.select());
     }
     else if (t.dataset.forget) {

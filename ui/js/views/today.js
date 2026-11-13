@@ -99,7 +99,9 @@ export function mountToday(root, ctx) {
   function lockLine(v, meta) {
     const lk = v.lock;
     let ic = 'lock_open', text = '', when = '', cls = '', action = '';
-    const left = lk.until ? mmss(lk.until - v.now) : '';
+    // The countdown fills its own span after the line is drawn: the line itself only changes
+    // when its text does (redrawing it every second replayed the icon's pop-in).
+    const left = lk.until ? '<span data-left></span>' : '';
     // The day end is a quiet button: click → move it for today (later, or earlier via "другое время").
     const endBtn = (label) => (v.can.set_day_end
       ? `<button class="when-btn interactive" data-act="dayend" aria-haspopup="menu" data-tip="${tr('today_todays_day_end_later_or_earlier')}">${esc(label)}${icon('expand')}</button>`
@@ -145,6 +147,8 @@ export function mountToday(root, ctx) {
       el.dataset.html = html;
       if (had) el.querySelector('.icon')?.classList.add('pop-in');
     }
+    const leftEl = el.querySelector('[data-left]');
+    if (leftEl && lk.until) leftEl.textContent = mmss(lk.until - v.now);
   }
 
   function kindChip(v) {
@@ -225,6 +229,8 @@ export function mountToday(root, ctx) {
       case 'work':
         if (c.resume) B('resume', tr('app_resume'), 'filled xl', 'play');
         else if (c.pause) B('pause', tr('day_pause'), 'filled xl', 'pause');
+        // A walk in the next break: it starts instead of the break after this part.
+        if (c.segment) B('segment', tr('today_segment_after_this_part'), 'text lg', 'add');
         break;
       case 'break':
         if (c.resume) B('resume', tr('today_resume_the_break'), 'filled lg', 'play');
@@ -237,6 +243,7 @@ export function mountToday(root, ctx) {
         break;
       case 'await':
         B('start_next', startLabel(p), 'filled xl', 'play');
+        if (c.extend_ended) B('extend', tr('today_plus_min', { min: 10 }), 'tonal lg', 'add');
         if (c.segment) B('segment', tr('config_segment'), 'tonal lg', 'restaurant');
         break;
       case 'segment':
@@ -244,10 +251,15 @@ export function mountToday(root, ctx) {
           // Getting ready: the countdown and the alarm start only from "Лёг".
           B('lay_down', tr('app_in_bed'), 'filled xl', 'bed');
           B('end_segment', p.alarm ? tr('today_skip_the_nap') : tr('today_cancel'), 'text lg', 'close');
+        } else if (c.back_start && !p.alarm) {
+          // Back early: the segment ends and the next part starts, one press.
+          B('back_start', tr('today_back_start'), 'filled xl', 'play');
+          B('end_segment', tr('mini_done_with', { p: p.title.toLowerCase() }), 'text lg', 'check');
         } else {
           B('end_segment', p.alarm ? tr('app_im_up') : tr('mini_done_with', { p: p.title.toLowerCase() }), 'filled xl', p.alarm ? 'alarm' : 'check');
         }
-        if (c.segment_access) B('seg_access', tr('today_open_access_until', { time: tsHm(v.now + p.remaining_ms, last.meta.tz_offset_min) }), 'outlined lg', 'lock_open');
+        if (c.segment_minutes && p.minutes > 5) B('seg_less', tr('today_minus_min', { min: 5 }), 'outlined lg', 'remove');
+        if (c.segment_minutes && p.minutes < p.max_min) B('seg_more', tr('today_plus_min', { min: 10 }), 'outlined lg', 'add');
         if (c.segment) B('segment', tr('dialog_queue'), 'outlined lg', 'add');
         if (c.segment_mode) B('seg_mode', p.stopwatch ? tr('dialog_timed') : tr('dialog_untimed'), 'text lg', p.stopwatch ? 'schedule' : 'timer');
         break;
@@ -508,14 +520,19 @@ export function mountToday(root, ctx) {
       case 'kind': await pickKind(b); break;
       case 'dayend': await extendDayEnd(b); break;
       case 'segment': {
-        const picked = await segmentDialog(last.meta.segments || [], v.phase.kind === 'segment', v.phase.kind === 'segment' ? v.phase.queue : []);
-        if (picked?.length) snack(picked.map((t) => t.name).join(' → ') + (v.phase.kind === 'segment' ? tr('today_suffix_queued') : tr('today_countdown_started')));
+        const queues = ['segment', 'work'].includes(v.phase.kind);
+        const picked = await segmentDialog(last.meta.segments || [], v, last.meta.tz_offset_min);
+        if (picked?.length) snack(picked.map((t) => t.name).join(' → ') + (queues ? tr('today_suffix_queued') : tr('today_countdown_started')));
         break;
       }
       case 'end_segment': await run(() => call('end_segment'), b); break;
-      case 'seg_access': {
-        const ok = await run(() => call('open_segment_access').then(() => true), b);
-        if (ok) snack(tr('today_sites_and_apps_are_open_until', { time: tsHm(v.now + v.phase.remaining_ms, last.meta.tz_offset_min) }));
+      case 'back_start': await run(() => call('back_start'), b); break;
+      case 'extend': await run(() => call('extend_ended', { minutes: 10 }), b); break;
+      case 'seg_less':
+      case 'seg_more': {
+        const minutes = act === 'seg_more' ? v.phase.minutes + 10 : v.phase.minutes - 5;
+        const got = await run(() => call('set_segment_minutes', { minutes }), b);
+        if (typeof got === 'number') snack(tr('today_segment_until', { name: v.phase.title, time: tsHm(v.phase.ends_at - v.phase.minutes * 60000 + got * 60000, last.meta.tz_offset_min) }));
         break;
       }
       case 'lay_down': {

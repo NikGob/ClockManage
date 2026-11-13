@@ -1,6 +1,6 @@
 import { call, esc, dur } from '../api.js';
 import { icon } from '../icons.js';
-import { dialog, run, snack, holdButton } from '../ui.js';
+import { dialog, run, snack, holdButton, tsHm } from '../ui.js';
 import { tr, dec } from '../i18n.js';
 
 /** "UTC+03:00" for an offset in minutes. */
@@ -180,16 +180,23 @@ export function nightStartDialog(v) {
 }
 
 /**
- * "Отрезок": pick one or several (lunch → nap); they run one after another. While a segment
- * runs, the picks go to its queue.
+ * "Отрезок": pick one or several (lunch → nap); they run one after another. Each picked one has
+ * "−" / "+" (5 minutes, up to its type's limit) and shows until when it runs. While a segment
+ * runs the picks go to its queue; during a work part they start instead of the break after it.
  */
-export function segmentDialog(types, running, queue = []) {
+export function segmentDialog(types, v, tz) {
   const picked = [];
+  const running = v.phase.kind === 'segment';
+  const work = v.phase.kind === 'work';
+  const queue = v.phase.queue || [];
+  // Where the picks start: after the running segment / part and what already waits, or now.
+  const qv = v.phase.queued || [];
+  const startAt = qv.length ? qv[qv.length - 1].ends_at : running || work ? (v.phase.ends_at ?? v.now) : v.now;
   // While a segment runs: what already waits, each can be taken out.
   const queued = queue.length ? `<div class="seg-queue" id="sq-now"><span class="body-m muted">${tr('dialog_already_queued')}</span>${queue.map((q, i) => `<span class="chip input removable">${esc(q)}<button class="x interactive" data-drop="${i}" aria-label="${tr('dialog_remove_from_the_queue', { q: esc(q) })}">${icon('close')}</button></span>`).join('')}</div>` : '';
   return dialog(`
-    <h2>${running ? tr('dialog_add_to_the_queue') : tr('config_segment')}</h2>
-    <p class="body-m muted">${running ? tr('dialog_starts_right_after_the_current_one') : tr('dialog_several_in_a_row_form_a')}</p>
+    <h2>${running || work ? tr('dialog_add_to_the_queue') : tr('config_segment')}</h2>
+    <p class="body-m muted">${work ? tr('dialog_starts_after_this_part_instead') : running ? tr('dialog_starts_right_after_the_current_one') : tr('dialog_several_in_a_row_form_a')}</p>
     ${queued}
     <div class="segmented" role="group" aria-label="${tr('dialog_how_to_count')}" id="seg-mode">
       <button class="interactive" data-mode="timer" aria-pressed="true">${icon('schedule')}${tr('dialog_timed')}</button>
@@ -206,9 +213,16 @@ export function segmentDialog(types, running, queue = []) {
     // The mode applies to the types picked from now on: lunch without a timer → a nap with one.
     let stopwatch = false;
     const label = (t) => (t.stopwatch ? `${t.name} ${tr('mini_untimed')}` : `${t.name} ${t.minutes} ${tr('overlay_min')}${t.prep_min ? tr('dialog_to_get_ready', { prep_min: t.prep_min }) : ''}`);
+    const limit = (t) => Math.max(t.minutes, t.max_min || 240);
     const draw = () => {
+      let at = startAt;
       sq.innerHTML = picked.length
-        ? picked.map((t, i) => `<span class="chip input removable">${esc(label(t))}<button class="x interactive" data-rm="${i}" aria-label="${tr('blocking_remove')}">${icon('close')}</button></span>`).join('<span class="arrow">→</span>')
+        ? picked.map((t, i) => {
+          at += ((t.stopwatch ? 0 : t.prep_min || 0) + t.minutes) * 60000;
+          const until = t.stopwatch ? '' : `<span class="body-s muted tnum">${tr('dialog_until', { time: tsHm(at, tz) })}</span>`;
+          const steps = t.stopwatch ? '' : `<button class="x interactive" data-less="${i}" aria-label="${tr('today_minus_min', { min: 5 })}" ${t.minutes <= 5 ? 'disabled' : ''}>${icon('remove')}</button><button class="x interactive" data-more="${i}" aria-label="${tr('today_plus_min', { min: 5 })}" ${t.minutes >= t.limit ? 'disabled' : ''}>${icon('add')}</button>`;
+          return `<span class="chip input removable">${esc(label(t))} ${until}${steps}<button class="x interactive" data-rm="${i}" aria-label="${tr('blocking_remove')}">${icon('close')}</button></span>`;
+        }).join('<span class="arrow">→</span>')
         : `<span class="body-m muted">${stopwatch ? tr('dialog_a_stopwatch_counting_up_no_end') : tr('dialog_tap_a_type_several_are_fine')}</span>`;
       ok.disabled = !picked.length;
     };
@@ -238,7 +252,14 @@ export function segmentDialog(types, running, queue = []) {
       if (t) {
         const ty = types[Number(t.dataset.t)];
         const prep = ty.prep_min ?? (ty.alarm ? 10 : 0);
-        picked.push({ ...ty, stopwatch, prep_min: stopwatch ? 0 : prep });
+        picked.push({ ...ty, stopwatch, prep_min: stopwatch ? 0 : prep, limit: limit(ty) });
+        draw();
+      }
+      const less = e.target.closest('[data-less]');
+      const more = e.target.closest('[data-more]');
+      if (less || more) {
+        const t = picked[Number((less || more).dataset.less ?? (less || more).dataset.more)];
+        t.minutes = Math.min(t.limit, Math.max(5, Math.round(t.minutes / 5) * 5 + (more ? 5 : -5)));
         draw();
       }
       if (rm) { picked.splice(Number(rm.dataset.rm), 1); draw(); }

@@ -409,17 +409,47 @@ fn action(shared: &Arc<Shared>, b: &Value) -> Result<(), String> {
             "resume" => g.day.resume(now),
             "start_next" => g.day.start_next(now),
             "end_segment" => g.day.end_segment(now),
+            "back_start" => g.day.end_segment_and_start(now),
             "lay_down" => g.day.lay_down(now),
-            "segment_access" => {
-                let (cfg, day) = (&g.cfg, &mut g.day);
-                day.open_segment_access(now, cfg).map(|_| ())
-            }
             "segment_stopwatch" => g.day.set_segment_mode(now, true),
             "segment_timer" => g.day.set_segment_mode(now, false),
+            // `{"minutes": 40}`: the running segment's new length.
+            "segment_minutes" => {
+                let m = b.get("minutes").and_then(Value::as_u64).ok_or(tr("phone_minutes_are_required"))?;
+                g.day.set_segment_minutes(now, m.min(u32::MAX as u64) as u32).map(|_| ())
+            }
+            // `{"minutes": 10}`: a segment that just ended by itself goes on.
+            "extend_ended" => {
+                let m = b.get("minutes").and_then(Value::as_u64).unwrap_or(10);
+                g.day.extend_ended_segment(now, m.min(240) as u32)
+            }
+            // `{"items": [{"name": "Прогулка", "minutes": 30, "stopwatch": false}]}`
+            "start_segments" => {
+                let items = b.get("items").and_then(Value::as_array).ok_or(tr("segment_pick_at_least_one_segment"))?;
+                let items = items
+                    .iter()
+                    .map(|i| {
+                        let name = i.get("name").and_then(Value::as_str).unwrap_or("");
+                        let minutes = i.get("minutes").and_then(Value::as_u64).map(|m| m.min(u32::MAX as u64) as u32);
+                        let q = clockmanage_core::day::QueuedSegment::of(&g.cfg, name, minutes);
+                        if i.get("stopwatch").and_then(Value::as_bool).unwrap_or(false) { q.stopwatch() } else { q }
+                    })
+                    .collect();
+                g.day.start_segments(now, items)
+            }
+            "drop_queued" => {
+                let i = b.get("index").and_then(Value::as_u64).ok_or(tr("phone_index_is_required"))?;
+                g.day.drop_queued(now, i as usize)
+            }
+            // `{"phrase": "…"}`: emergency access from the phone, the same phrase as on the PC.
+            "emergency" => {
+                let phrase = b.get("phrase").and_then(Value::as_str).unwrap_or("");
+                g.day.emergency(now, &g.cfg, phrase).map(|_| ())
+            }
             _ => Err(tr!("phone_unknown_action")),
         }
     });
-    if r.is_ok() && matches!(act, "start_next" | "end_segment" | "lay_down") {
+    if r.is_ok() && matches!(act, "start_next" | "end_segment" | "back_start" | "lay_down" | "extend_ended" | "start_segments") {
         shared.host.hide_overlay();
     }
     r

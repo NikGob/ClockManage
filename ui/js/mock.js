@@ -30,7 +30,7 @@ const cfg = {
   break_access: q.get('ba') === '1',
   emergency_phrase: L('Я осознанно прерываю учебный день, понимаю что это попадёт в лог, и через десять минут вернусь к работе', 'I am consciously interrupting my study day, I understand this goes to the log, and I will be back to work in ten minutes'),
   emergency_min: 10, reminder_sec: 60, sound: true, overlay: true, restart_firefox: true, autostart: true, auto_update: true, mcp_enabled: true, mcp_port: 47213, agent_settings: 'outside_study',
-  segments: [{ name: L('Обед', 'Lunch'), minutes: 45, alarm: false, open_access: false, prep_min: 0 }, { name: L('Сон', 'Nap'), minutes: 20, alarm: true, open_access: false, prep_min: 10 }, { name: L('Прогулка', 'Walk'), minutes: 15, alarm: false, open_access: false, prep_min: 0 }],
+  segments: [{ name: L('Обед', 'Lunch'), minutes: 45, alarm: false, open_access: true, prep_min: 0, max_min: 60 }, { name: L('Сон', 'Nap'), minutes: 20, alarm: true, open_access: false, prep_min: 10, max_min: 30 }, { name: L('Прогулка', 'Walk'), minutes: 30, alarm: false, open_access: false, prep_min: 0, max_min: 90 }],
   phone: { enabled: q.get('phone') !== '0', port: 47811, apps: ['org.telegram.messenger', 'com.discord'], devices: [] },
   meals: {
     // ?meals=0 previews the app with Meals off (its default): no menu item, no MCP tools.
@@ -68,7 +68,6 @@ const mealPicks = {
 let iphonePairing = null;
 const MOCK_QR = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>${Array.from({ length: 841 }, (_, i) => ((i * 7919) % 13 < 6 ? `<rect x="${i % 29}" y="${Math.floor(i / 29)}" width="1" height="1"/>` : '')).join('')}</svg>`;
 let phonePin = null;
-let segAccess = false;
 let noteDone = false;
 let dayEnd = 1320;
 
@@ -90,7 +89,7 @@ function blocks(now) {
 function phase(now) {
   const el = now - t0;
   switch (STATE) {
-    case 'work': { const dur = 45 * MIN, e = 13 * MIN + el; return { kind: 'work', title: L('Словацкий', 'Spanish'), subtitle: L('Часть 2 из 2', 'Part 2 of 2'), block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: true, paused: false, waiting_ms: 0 }; }
+    case 'work': { const dur = 45 * MIN, e = 13 * MIN + el; return { kind: 'work', title: L('Словацкий', 'Spanish'), subtitle: L('Часть 2 из 2', 'Part 2 of 2'), block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: true, paused: false, waiting_ms: 0, ends_at: now + dur - e }; }
     case 'paused': { const dur = 45 * MIN, e = 21 * MIN; return { kind: 'work', title: L('Словацкий', 'Spanish'), subtitle: L('Часть 2 из 2', 'Part 2 of 2'), block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: false, paused: true, waiting_ms: 0 }; }
     case 'lunch_break': { const dur = 45 * MIN, e = el; return { kind: 'lunch_break', title: L('Обед', 'Lunch'), subtitle: L('Дальше: Словацкий, часть 2 из 2', 'Next: Spanish, part 2 of 2'), block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: true, paused: false, waiting_ms: 0 }; }
     case 'break': {
@@ -103,7 +102,10 @@ function phase(now) {
       const prep = !!q.get('prep'), sw = !!q.get('sw');
       const dur = prep ? 10 * MIN : sw ? 45 * MIN : 20 * MIN, e = (q.get('over') ? dur + 7 * MIN : 6 * MIN) + el;
       const sub = prep ? L('Подготовка · потом сон 20 мин — нажми «Лёг», когда ляжешь', 'Getting ready · then nap 20 min — press “In bed” when you lie down') : L('Дальше: Словацкий, часть 2 из 2', 'Next: Spanish, part 2 of 2');
-      return { kind: 'segment', title: sw ? L('Обед', 'Lunch') : L('Сон', 'Nap'), subtitle: sub, block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: true, paused: false, waiting_ms: 0, alarm: !sw, prep, stopwatch: sw, queue: q.get('queue') ? [L('Прогулка 15 мин', 'Walk 15 min')] : [] };
+      const queue = q.get('queue') ? [L('Прогулка 30 мин', 'Walk 30 min')] : [];
+      const queued = q.get('queue') ? [{ name: L('Прогулка', 'Walk'), minutes: 30, stopwatch: false, starts_at: now + dur - e, ends_at: now + dur - e + 30 * MIN, access: false }] : [];
+      return { kind: 'segment', title: sw ? L('Обед', 'Lunch') : L('Сон', 'Nap'), subtitle: sub, block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: true, paused: false, waiting_ms: 0, alarm: !sw, prep, stopwatch: sw, queue,
+        minutes: dur / MIN, max_min: sw ? 60 : 30, access: false, ends_at: prep || sw ? null : now + dur - e, queued };
     }
     case 'await': return { kind: 'await', title: L('Перерыв окончен', 'Break over'), subtitle: L('Словацкий · часть 2 из 2', 'Spanish · part 2 of 2'), block: 1, dur_ms: 0, elapsed_ms: 0, remaining_ms: 0, running: false, paused: false, waiting_ms: 74000 + el };
     case 'done': return { kind: 'done', title: L('День закрыт', 'Day closed'), subtitle: L('Все блоки отсижены', 'All blocks done'), block: null, dur_ms: 0, elapsed_ms: 0, remaining_ms: 0, running: false, paused: false, waiting_ms: 0 };
@@ -143,7 +145,6 @@ function snapshot() {
     : STATE === 'idle' ? { blocked: false, base: false, reason: 'not_started', until: null, focus_until }
       : STATE === 'done' ? { blocked: false, base: false, reason: 'completed', until: null, focus_until }
         : access && !focus_until ? { blocked: false, base: true, reason: 'break_access', until: t0 + 7 * MIN, focus_until }
-          : segAccess && STATE === 'segment' ? { blocked: false, base: true, reason: 'segment_access', until: t0 + 25 * MIN, focus_until }
           : { blocked: true, base: true, reason: 'study', until: null, focus_until };
   return {
     view: {
@@ -160,9 +161,11 @@ function snapshot() {
         emergency: lock.base && !access, end_access: false, edit_break_access: !lock.base,
         extend_day_end: kind !== 'off' && STATE !== 'done' && dayEnd < 1560, lighter_kind: !lock.base, set_day_end: true,
         finish_block: ['work', 'paused', 'break', 'await'].includes(STATE),
-        segment: ['break', 'await', 'segment'].includes(STATE), end_segment: STATE === 'segment',
+        segment: ['work', 'break', 'await', 'segment'].includes(STATE), end_segment: STATE === 'segment',
         lay_down: STATE === 'segment' && !!q.get('prep'), segment_mode: STATE === 'segment' && !!q.get('sw'),
-        segment_access: STATE === 'segment' && !q.get('prep') && !segAccess,
+        segment_minutes: STATE === 'segment' && !q.get('sw'), back_start: STATE === 'segment' && !q.get('queue'),
+        // ?ended=1: a walk just ended by itself, "+10" takes it back.
+        extend_ended: STATE === 'await' && q.has('ended'),
       },
     },
     meta: {
@@ -223,7 +226,9 @@ export async function invoke(cmd, args) {
     case 'start_segments': STATE = 'segment'; return null;
     case 'end_segment': STATE = 'await'; return null;
     case 'lay_down': q.delete('prep'); return null;
-    case 'open_segment_access': segAccess = true; return null;
+    case 'back_start': STATE = 'work'; return null;
+    case 'set_segment_minutes': return args.minutes;
+    case 'extend_ended': STATE = 'segment'; q.delete('ended'); return null;
     case 'set_segment_mode': if (args?.stopwatch) q.set('sw', '1'); else q.delete('sw'); return null;
     case 'undo_skip': STATE = 'break'; return null;
     case 'week_stats': return {

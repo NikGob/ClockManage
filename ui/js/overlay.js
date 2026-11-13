@@ -49,6 +49,8 @@ function render(p) {
     actions.push(`<button class="btn text lg interactive" data-act="skip">${tr('overlay_skip')}</button>`);
   } else if (p.kind === 'await') {
     actions.push(`<button class="btn filled xl interactive" data-act="start">${icon('play')}${esc(p.action || tr('overlay_start'))}</button>`);
+    // A walk that just ended by itself: ten more minutes from now.
+    if (p.extend) actions.push(`<button class="btn tonal lg interactive" data-act="extend">${icon('add')}${tr('today_plus_min', { min: 10 })}</button>`);
     actions.push(`<button class="btn text lg interactive" data-act="hide">${tr('overlay_hide_for_a_minute')}</button>`);
   } else if (!passive) {
     actions.push(`<button class="btn filled lg interactive" data-act="hide">${icon('check')}${tr('overlay_got_it')}</button>`);
@@ -106,11 +108,12 @@ stage.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   if (performance.now() < armedAt) return;
-  if (b.dataset.act === 'end_segment' || b.dataset.act === 'seg' || b.dataset.act === 'lay_down') {
+  if (['end_segment', 'seg', 'lay_down', 'extend'].includes(b.dataset.act)) {
     b.setAttribute('aria-busy', 'true');
     try {
       if (!current?.preview && !current?.demo) {
         if (b.dataset.act === 'seg') await call('start_segments', { items: [{ name: b.dataset.name }] });
+        else if (b.dataset.act === 'extend') await call('extend_ended', { minutes: 10 });
         else if (b.dataset.act === 'lay_down') await call('lay_down');
         else await call('end_segment');
       }

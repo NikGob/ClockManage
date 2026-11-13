@@ -1,6 +1,8 @@
-//! Non-study segments: lunch, a nap, a walk… A countdown on the wall clock, then overrun until
-//! the user ends it ("Закончил" / "Встал"). Several can be queued; planned ones (`type: "break"`
-//! plan items) start by themselves when the block before them closes.
+//! Non-study segments: lunch, a nap, a walk… The length is picked at the start (up to the type's
+//! limit) and can change while it runs. A countdown ends by itself at its end; a nap rings until
+//! "Встал"; "без времени" counts up until "Закончил". Several can be queued, also during a work
+//! part (they start instead of the break after it); planned ones (`type: "break"` plan items)
+//! start by themselves when the block before them closes.
 
 use crate::clock::{Ts, MIN};
 use crate::config::Config;
@@ -18,15 +20,15 @@ pub const WHAT_NOW_MS: i64 = 10 * MIN;
 const STOPWATCH_NUDGE_MS: i64 = 30 * MIN;
 
 impl DayState {
-    /// A segment can start in a break or while waiting for the next part, and more can be queued
-    /// while one runs.
+    /// A segment can start in a break or while waiting for the next part; during a work part or
+    /// a running segment it is queued.
     pub fn can_start_segment(&self) -> bool {
         self.mode == Mode::Plan
             && self.started_at.is_some()
             && self.completed_at.is_none()
             && matches!(
                 self.phase,
-                Phase::Break { brk: BreakKind::Short | BreakKind::Between, .. } | Phase::Await { .. } | Phase::Segment { .. }
+                Phase::Break { brk: BreakKind::Short | BreakKind::Between, .. } | Phase::Await { .. } | Phase::Segment { .. } | Phase::Work { .. }
             )
     }
 
@@ -51,10 +53,11 @@ impl DayState {
         }
         let mut items = items;
         self.take_planned(now, &mut items);
-        if matches!(self.phase, Phase::Segment { .. }) {
+        if matches!(self.phase, Phase::Segment { .. } | Phase::Work { .. }) {
             let names = items.iter().map(|q| tr!("day_name_minutes", name = q.name, minutes = q.minutes)).collect::<Vec<_>>().join(" → ");
+            let text = if self.phase.is_work() { tr!("segment_queued_after_the_part", names = names) } else { tr!("segment_queued", names = names) };
             self.segment_queue.extend(items);
-            self.log(now, "segment_queue", tr!("segment_queued", names = names));
+            self.log(now, "segment_queue", text);
             return Ok(());
         }
         if let Some(p) = self.pause.take() {
@@ -103,6 +106,11 @@ impl DayState {
             return false;
         }
         let q = self.segment_queue.remove(0);
+        // Access opens once a day per type: a second lunch keeps the lock.
+        let access = q.open_access && !self.segments.iter().any(|s| s.open_access && same_name(&s.name, &q.name));
+        if q.open_access && !access {
+            self.log(now, "segment_access", tr!("segment_access_was_already_open_today", name = q.name));
+        }
         if let Some(i) = q.plan_item {
             if let Some(p) = self.progress.get_mut(i) {
                 p.started_at = Some(now);
@@ -118,11 +126,12 @@ impl DayState {
             String::new()
         };
         self.log(now, "segment", tr!("segment_min", name = q.name, minutes = q.minutes, how = how));
+        let max_min = Some(q.max());
         self.segments.push(SegmentRecord {
             name: q.name,
             planned_min: q.minutes,
             alarm: q.alarm,
-            open_access: q.open_access,
+            open_access: access,
             start: now,
             end: None,
             plan_item: q.plan_item,
@@ -134,6 +143,8 @@ impl DayState {
             open_ended: q.open_ended,
             prep_notified: false,
             opened_until: None,
+            max_min,
+            auto_ended: false,
         });
         self.phase = Phase::Segment { rec: self.segments.len() - 1, next };
         true
@@ -145,6 +156,29 @@ impl DayState {
         let Phase::Segment { rec, next } = self.phase else {
             return Err(tr!("segment_no_segment_is_running"));
         };
+        self.close_segment(now, rec);
+        self.after_segment(now, now, next);
+        Ok(())
+    }
+
+    /// "Вернулся · начать …": end the running segment and start the next part at once. Only with
+    /// nothing queued behind it.
+    pub fn end_segment_and_start(&mut self, now: Ts) -> Result<(), String> {
+        if !self.can_end_segment_and_start() {
+            return Err(tr!("segment_no_segment_is_running"));
+        }
+        self.end_segment(now)?;
+        self.start_next(now)
+    }
+
+    /// "Вернулся · начать …" works now.
+    pub fn can_end_segment_and_start(&self) -> bool {
+        self.segment().is_some() && self.segment_queue.is_empty() && self.first_open_block().is_some()
+    }
+
+    /// The record of segment `rec` closes at `at`, with its line in the log.
+    pub(crate) fn close_segment(&mut self, at: Ts, rec: usize) {
+        let now = at;
         let r = &mut self.segments[rec];
         let never_lay = r.in_prep();
         r.end = Some(now);
@@ -169,11 +203,16 @@ impl DayState {
             )
         };
         self.log(now, "segment_end", text);
-        if self.start_queued(now, next) {
-            return Ok(());
+    }
+
+    /// After a segment that ended at `at`: the next queued one, or waiting for the next part, or
+    /// the end of the day.
+    pub(crate) fn after_segment(&mut self, at: Ts, now: Ts, next: usize) {
+        if self.start_queued(at, next) {
+            return;
         }
         match self.first_open_block() {
-            Some(n) => self.phase = Phase::Await { next: n, since: now, reminded_at: now },
+            Some(n) => self.phase = Phase::Await { next: n, since: at, reminded_at: now },
             None => {
                 self.phase = Phase::Done;
                 if self.completed_at.is_none() {
@@ -186,7 +225,70 @@ impl DayState {
                 }
             }
         }
+    }
+
+    /// The running segment's length (minutes from its start or from "Лёг"), within what has
+    /// already passed and the type's limit. Returns the length it got.
+    pub fn set_segment_minutes(&mut self, now: Ts, minutes: u32) -> Result<u32, String> {
+        let Phase::Segment { rec, .. } = self.phase else {
+            return Err(tr!("segment_no_segment_is_running"));
+        };
+        let r = &mut self.segments[rec];
+        let passed = if r.in_prep() { 0 } else { ((now - r.countdown_from()).max(0) + MIN - 1) / MIN } as u32;
+        let (lo, hi) = (passed.max(1), r.max());
+        let to = minutes.clamp(lo, hi);
+        if to == r.planned_min {
+            return Err(if minutes > hi {
+                tr!("segment_cant_be_longer_than", name = r.name, max = hi)
+            } else {
+                tr!("segment_already_passed", min = passed)
+            });
+        }
+        let from = r.planned_min;
+        r.planned_min = to;
+        let end = r.planned_end();
+        // A later end: the warning and the end are said again when they come.
+        r.warned = now >= end - WARN_MS;
+        r.ended_notified = false;
+        let name = r.name.clone();
+        self.log(now, "segment_minutes", tr!("segment_minutes_changed", name = name, from = from, to = to));
+        Ok(to)
+    }
+
+    /// "+10" right after a segment ended by itself, before anything else started: it goes on,
+    /// `add` minutes from now (within its limit).
+    pub fn extend_ended_segment(&mut self, now: Ts, add: u32) -> Result<(), String> {
+        let Some(rec) = self.ended_segment() else {
+            return Err(tr!("segment_no_segment_is_running"));
+        };
+        let Phase::Await { next, .. } = self.phase else { unreachable!() };
+        let r = &mut self.segments[rec];
+        let passed = (((now - r.countdown_from()).max(0) + MIN - 1) / MIN) as u32;
+        let to = (passed + add.max(1)).min(r.max());
+        if to <= passed {
+            return Err(tr!("segment_cant_be_longer_than", name = r.name, max = r.max()));
+        }
+        let from = r.planned_min;
+        r.planned_min = to;
+        r.end = None;
+        r.auto_ended = false;
+        r.ended_notified = false;
+        r.warned = now >= r.planned_end() - WARN_MS;
+        let (name, item) = (r.name.clone(), r.plan_item);
+        if let Some(p) = item.and_then(|i| self.progress.get_mut(i)) {
+            p.completed_at = None;
+        }
+        self.phase = Phase::Segment { rec, next };
+        self.log(now, "segment_minutes", tr!("segment_minutes_changed", name = name, from = from, to = to));
         Ok(())
+    }
+
+    /// The segment that just ended by itself, while the timer waits for the next part.
+    pub fn ended_segment(&self) -> Option<usize> {
+        let Phase::Await { since, .. } = self.phase else { return None };
+        let rec = self.segments.len().checked_sub(1)?;
+        let r = &self.segments[rec];
+        (r.auto_ended && r.end == Some(since) && r.planned_min < r.max()).then_some(rec)
     }
 
     /// Take a segment out of the queue.
@@ -204,37 +306,6 @@ impl DayState {
         }
         self.log(now, "segment_queue", tr!("segment_removed_from_the_queue", name = q.name));
         Ok(())
-    }
-
-    /// "Открыть доступ" during a segment (a lunch): the block list opens until the end the
-    /// segment has now, once. Returns that end.
-    pub fn open_segment_access(&mut self, now: Ts, cfg: &Config) -> Result<Ts, String> {
-        let Phase::Segment { rec, .. } = self.phase else {
-            return Err(tr!("segment_no_segment_is_running"));
-        };
-        if !self.base_lock(now, cfg) {
-            return Err(tr!("day_the_lock_isnt_active_right_now"));
-        }
-        let r = &mut self.segments[rec];
-        if r.in_prep() {
-            return Err(tr!("segment_press_in_bed_first_theres_no"));
-        }
-        if r.access_end(now).is_some() {
-            return Err(tr!("segment_access_is_already_open_during", name = r.name));
-        }
-        let end = r.planned_end();
-        if now >= end {
-            return Err(tr!("segment_is_already_over_access_opens", name = r.name));
-        }
-        r.opened_until = Some(end);
-        let text = tr!("segment_access_opened_during_until", name = r.name, until = crate::clock::hm(end, cfg.tz_offset_min));
-        self.log(now, "segment_access", text);
-        Ok(end)
-    }
-
-    /// "Открыть доступ" can be pressed now.
-    pub fn can_open_segment_access(&self, now: Ts, cfg: &Config) -> bool {
-        self.segment().is_some_and(|r| !r.in_prep() && r.access_end(now).is_none() && now < r.planned_end()) && self.base_lock(now, cfg)
     }
 
     /// "Лёг": the preparation is over, the countdown (and the alarm) starts now.
@@ -287,7 +358,8 @@ impl DayState {
         match self.first_open_block() {
             Some(next) => {
                 let planned = self.planned_breaks_before(next);
-                if planned.is_empty() {
+                // Segments queued during the last part (a walk) go first, then the planned ones.
+                if planned.is_empty() && self.segment_queue.is_empty() {
                     let dur_ms = self.timing.between_blocks_min as i64 * MIN;
                     self.phase = Phase::Break { brk: BreakKind::Between, dur_ms, elapsed_ms: 0, since: Some(now), next };
                 } else {
@@ -407,21 +479,19 @@ mod tests {
         assert!(matches!(d.phase, Phase::Segment { rec: 0, next: 1 }));
         assert_eq!(d.segment().unwrap().name, "Обед");
         assert_eq!(d.segment_queue.len(), 1);
-        // still blocked, like a break; no pause during a segment
-        assert!(d.lock_state(s0 + MIN, &c).blocked);
+        // a new config's lunch opens access; no pause during a segment
+        assert_eq!(d.lock_state(s0 + MIN, &c).reason, "segment_access");
         assert!(d.pause(s0 + MIN, &c).is_err());
-        // 5 minutes before the end, at the end, then every 5 minutes with the overrun
+        // 5 minutes before the end, then it ends by itself and the nap starts at its end
         assert!(d.tick(s0 + 40 * MIN, &c).iter().any(|e| matches!(e, Event::SegmentWarning { left_ms, .. } if *left_ms == 5 * MIN)));
-        assert!(d.tick(s0 + 45 * MIN, &c).iter().any(|e| matches!(e, Event::SegmentEnded { alarm: false, .. })));
-        assert!(d.tick(s0 + 49 * MIN, &c).is_empty());
-        assert!(d.tick(s0 + 50 * MIN, &c).iter().any(|e| matches!(e, Event::SegmentOverrun { over_ms, .. } if *over_ms == 5 * MIN)));
-        // the segment never ends by itself
-        assert!(matches!(d.phase, Phase::Segment { rec: 0, .. }));
-        d.end_segment(s0 + 52 * MIN).unwrap();
+        let s1 = s0 + 45 * MIN;
+        assert!(d.tick(s1 + 7 * SEC, &c).iter().any(|e| matches!(e, Event::SegmentEnded { alarm: false, .. })));
+        assert_eq!(d.segments[0].end, Some(s1));
+        assert!(d.segments[0].auto_ended);
         // the nap starts with getting ready: nothing counts down until "Лёг"
         assert_eq!(d.segment().unwrap().name, "Сон");
         assert!(d.segment().unwrap().in_prep());
-        let s1 = s0 + 52 * MIN;
+        assert!(d.lock_state(s1 + MIN, &c).blocked);
         assert!(d.tick(s1 + 6 * MIN, &c).is_empty());
         let lay = s1 + 7 * MIN;
         d.lay_down(lay).unwrap();
@@ -433,7 +503,7 @@ mod tests {
         assert!(matches!(d.phase, Phase::Await { next: 1, .. }));
         let st = crate::stats::day_stats(&d, 180, lay + 22 * MIN);
         assert_eq!(st.breaks.len(), 2);
-        assert_eq!((st.breaks[0].kind.as_str(), st.breaks[0].planned_min, st.breaks[0].actual_min, st.breaks[0].overrun_min), ("Обед", 45, 52.0, 7.0));
+        assert_eq!((st.breaks[0].kind.as_str(), st.breaks[0].planned_min, st.breaks[0].actual_min, st.breaks[0].overrun_min), ("Обед", 45, 45.0, 0.0));
         assert_eq!(st.breaks[0].prep_min, None);
         // the nap: preparation and sleep apart
         let nap = &st.breaks[1];
@@ -521,8 +591,7 @@ mod tests {
 
     #[test]
     fn segment_with_open_access_and_queue_edits() {
-        let mut c = cfg();
-        c.segments[0].open_access = true;
+        let c = cfg();
         let mut d = after_first(&c);
         let s0 = start() + 46 * MIN;
         d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(30))]).unwrap();
@@ -537,35 +606,104 @@ mod tests {
         d.end_segment(s0 + 3 * SEC).unwrap();
         assert!(matches!(d.phase, Phase::Await { .. }));
         assert!(d.end_segment(s0 + 4 * SEC).is_err());
-        // not during work
-        d.start_next(s0 + 5 * SEC).unwrap();
-        assert!(d.start_segments(s0 + 6 * SEC, vec![QueuedSegment::of(&c, "Обед", None)]).is_err());
+        // not before the day starts, nor in a single timer
+        let mut d = DayState::new(start(), &c);
+        assert!(d.start_segments(start(), vec![QueuedSegment::of(&c, "Обед", None)]).is_err());
     }
 
+    /// The walk: its length picked at the start (up to the type's limit), it ends by itself,
+    /// "+10" goes on from the moment it ended, "Вернулся · начать" is one press.
     #[test]
-    fn access_opened_by_hand_during_lunch_holds_until_its_end() {
+    fn walk_of_any_length_ends_by_itself() {
+        let c = cfg();
+        let walk = c.segment_type("Прогулка").unwrap();
+        assert_eq!((walk.minutes, walk.max()), (30, 90));
+        assert_eq!(QueuedSegment::of(&c, "Прогулка", Some(500)).minutes, 90);
+        let mut d = after_first(&c);
+        let s0 = start() + 46 * MIN;
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Прогулка", Some(45))]).unwrap();
+        assert!(d.lock_state(s0 + MIN, &c).blocked, "a walk keeps the lock");
+        let v = crate::view::build(&d, &c, s0 + MIN);
+        assert_eq!((v.phase.minutes, v.phase.max_min, v.phase.ends_at), (45, 90, Some(s0 + 45 * MIN)));
+        assert!(v.can.segment_minutes && v.can.back_start && !v.can.extend_ended);
+        // longer and shorter while it runs, never below what passed nor above the limit
+        assert_eq!(d.set_segment_minutes(s0 + 10 * MIN, 55), Ok(55));
+        assert_eq!(d.set_segment_minutes(s0 + 10 * MIN, 200), Ok(90));
+        assert!(d.set_segment_minutes(s0 + 10 * MIN, 95).is_err());
+        assert_eq!(d.set_segment_minutes(s0 + 20 * MIN + SEC, 5), Ok(21));
+        assert_eq!(d.set_segment_minutes(s0 + 20 * MIN + SEC, 40), Ok(40));
+        // the phone counts it down and sees it end by itself
+        let (tl, _) = crate::phone::timeline(&d, &c, s0 + 21 * MIN);
+        assert_eq!((tl[0].kind.as_str(), tl[0].until), ("segment", Some(s0 + 40 * MIN)));
+        assert_eq!(tl[1].kind, "await");
+        // the end: no press needed, the timer waits for the next part from its end
+        assert!(d.tick(s0 + 41 * MIN, &c).iter().any(|e| matches!(e, Event::SegmentEnded { alarm: false, .. })));
+        assert!(matches!(d.phase, Phase::Await { since, next: 1, .. } if since == s0 + 40 * MIN));
+        // "+10": ten more minutes from now
+        assert!(crate::view::build(&d, &c, s0 + 42 * MIN).can.extend_ended);
+        d.extend_ended_segment(s0 + 42 * MIN, 10).unwrap();
+        assert!(matches!(d.phase, Phase::Segment { rec: 0, .. }));
+        assert_eq!(d.segment().unwrap().planned_min, 52);
+        assert!(d.tick(s0 + 43 * MIN, &c).is_empty());
+        // back early: the segment ends and the part starts in one press
+        d.end_segment_and_start(s0 + 50 * MIN).unwrap();
+        assert!(matches!(d.phase, Phase::Work { block: 1, .. }));
+        let st = crate::stats::day_stats(&d, 180, s0 + 51 * MIN);
+        assert_eq!((st.breaks[0].planned_min, st.breaks[0].actual_min), (52, 50.0));
+        // a stopwatch never ends by itself
+        let mut d = after_first(&c);
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Прогулка", None).stopwatch()]).unwrap();
+        assert!(d.tick(s0 + 200 * MIN, &c).iter().all(|e| !matches!(e, Event::SegmentEnded { .. })));
+        assert!(d.segment().is_some());
+    }
+
+    /// A walk queued during a work part starts instead of the break after it.
+    #[test]
+    fn walk_queued_during_work_takes_the_next_break() {
+        let mut c = cfg();
+        c.profiles.full.plan = vec![PlanBlock::new("Математика", 90), PlanBlock::new("Экстернат", 45)];
+        let mut d = DayState::new(start(), &c);
+        d.start_day(start(), &c).unwrap();
+        d.start_segments(start() + 10 * MIN, vec![QueuedSegment::of(&c, "Прогулка", None)]).unwrap();
+        assert!(d.phase.is_work());
+        let v = crate::view::build(&d, &c, start() + 10 * MIN);
+        assert_eq!(v.phase.queued.len(), 1);
+        assert_eq!((v.phase.queued[0].starts_at, v.phase.queued[0].ends_at), (start() + 45 * MIN, start() + 75 * MIN));
+        d.tick(start() + 45 * MIN, &c);
+        assert_eq!(d.segment().unwrap().name, "Прогулка");
+        assert!(matches!(d.phase, Phase::Segment { next: 0, .. }));
+        // after it, the second part of the same block
+        d.tick(start() + 75 * MIN, &c);
+        assert!(matches!(d.phase, Phase::Await { next: 0, .. }));
+        // queued in the last part of a block: instead of the break between blocks
+        d.start_next(start() + 76 * MIN).unwrap();
+        d.start_segments(start() + 80 * MIN, vec![QueuedSegment::of(&c, "Прогулка", Some(20))]).unwrap();
+        d.tick(start() + 121 * MIN, &c);
+        assert!(matches!(d.phase, Phase::Segment { next: 1, .. }));
+        assert_eq!(d.segment().unwrap().planned_min, 20);
+    }
+
+    /// Access opens once a day per type: the second lunch keeps the lock.
+    #[test]
+    fn access_opens_once_a_day_per_type() {
         let c = cfg();
         let mut d = after_first(&c);
         let s0 = start() + 46 * MIN;
-        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(40))]).unwrap();
-        assert!(d.lock_state(s0 + MIN, &c).blocked);
-        assert!(d.can_open_segment_access(s0 + MIN, &c));
-        assert_eq!(d.open_segment_access(s0 + 5 * MIN, &c).unwrap(), s0 + 40 * MIN);
-        let l = d.lock_state(s0 + 6 * MIN, &c);
-        assert!(!l.blocked);
-        assert_eq!((l.reason.as_str(), l.until), ("segment_access", Some(s0 + 40 * MIN)));
-        // Once per segment; a longer segment doesn't stretch it.
-        assert!(!d.can_open_segment_access(s0 + 7 * MIN, &c));
-        assert!(d.open_segment_access(s0 + 7 * MIN, &c).is_err());
-        d.segments[0].planned_min = 60;
-        assert!(d.lock_state(s0 + 41 * MIN, &c).blocked);
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(20)), QueuedSegment::of(&c, "обед", Some(20))]).unwrap();
+        let v = crate::view::build(&d, &c, s0 + MIN);
+        assert!(v.phase.access && !v.phase.queued[0].access);
+        let l = d.lock_state(s0 + MIN, &c);
+        assert_eq!((l.blocked, l.until), (false, Some(s0 + 20 * MIN)));
+        // "+10" stretches the access with it, up to the type's limit
+        d.set_segment_minutes(s0 + 2 * MIN, 30).unwrap();
+        assert_eq!(d.lock_state(s0 + 2 * MIN, &c).until, Some(s0 + 30 * MIN));
+        assert_eq!(d.set_segment_minutes(s0 + 2 * MIN, 100), Ok(60));
+        d.set_segment_minutes(s0 + 2 * MIN, 20).unwrap();
+        d.tick(s0 + 20 * MIN, &c);
+        assert_eq!(d.segment().unwrap().name, "Обед");
+        assert!(!d.segment().unwrap().open_access);
+        assert!(d.lock_state(s0 + 21 * MIN, &c).blocked);
         assert!(d.events.iter().any(|e| e.kind == "segment_access"));
-        // Not while getting ready for a nap, not outside a segment.
-        let mut d = after_first(&c);
-        d.start_segments(s0, vec![QueuedSegment::of(&c, "Сон", None)]).unwrap();
-        assert!(d.open_segment_access(s0 + MIN, &c).is_err());
-        let mut d = after_first(&c);
-        assert!(d.open_segment_access(s0, &c).is_err());
     }
 
     #[test]

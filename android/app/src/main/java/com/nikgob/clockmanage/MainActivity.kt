@@ -25,6 +25,8 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -688,7 +690,57 @@ class MainActivity : Activity() {
     }
 
     private fun act(action: String, expect: String?) {
-        Sync.action(this, action, expect) { err -> if (err != null) Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+        val toast: (String?) -> Unit = { err -> if (err != null) Toast.makeText(this, err, Toast.LENGTH_SHORT).show() }
+        when {
+            action == "pick_segment" -> pickSegment()
+            action == "emergency" -> emergencyDialog()
+            // "segment_minutes:40", "extend_ended:10": the action and its minutes.
+            action.contains(':') -> {
+                val (a, m) = action.split(':', limit = 2)
+                Sync.action(this, JSONObject().put("action", a).put("minutes", m.toInt()), toast)
+            }
+            else -> Sync.action(this, action, expect, toast)
+        }
+    }
+
+    /** "Отрезок": a type starts now (or queues behind the segment or the work part) with its
+     *  usual length; "−5" / "+10" change it while it runs. */
+    private fun pickSegment() {
+        val s = store.snapshot() ?: return
+        val types = s.segmentTypes
+        if (types.isEmpty()) return
+        val labels = types.map { t ->
+            val extra = if (t.access) " · " + tr("today_access_open") else ""
+            "${t.name} · ${t.minutes} ${tr("overlay_min")}$extra"
+        }.toTypedArray()
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(tr("config_segment"))
+            .setItems(labels) { _, i ->
+                val t = types[i]
+                val items = JSONArray().put(JSONObject().put("name", t.name).put("minutes", t.minutes))
+                Sync.action(this, JSONObject().put("action", "start_segments").put("items", items)) { err ->
+                    if (err != null) Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(tr("ui_cancel"), null)
+            .show()
+    }
+
+    /** Emergency access from the phone: the same phrase as on the PC opens everything on both. */
+    private fun emergencyDialog() {
+        val s = store.snapshot() ?: return
+        val input = field(tr("android_main_emergency_phrase"), p)
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(tr("blocking_emergency_access"))
+            .setMessage(tr("android_main_emergency_opens_for", "min" to s.emergencyMin))
+            .setView(input)
+            .setPositiveButton(tr("android_main_open_access")) { _, _ ->
+                Sync.action(this, JSONObject().put("action", "emergency").put("phrase", input.text.toString())) { err ->
+                    Toast.makeText(this, err ?: tr("blocking_emergency_access"), Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(tr("ui_cancel"), null)
+            .show()
     }
 
     /** The timer card's colours for a phase, as on the PC: waiting — primary, a break or a segment — tertiary, done — secondary. */
@@ -829,19 +881,27 @@ class MainActivity : Activity() {
             e == null || e.kind == "idle" -> if (s.canStartDay) want(tr("app_start_day"), "start_day", null, R.drawable.ic_play)
             e.paused -> want(tr("app_resume"), "resume", null, R.drawable.ic_play)
             e.kind == "work" || e.kind == "break" -> want(tr("day_pause"), "pause", null, R.drawable.ic_pause)
-            e.kind == "await" || e.kind == "lunch" -> want(tr("overlay_start"), "start_next", e.kind, R.drawable.ic_skip)
+            e.kind == "await" || e.kind == "lunch" -> {
+                want(tr("overlay_start"), "start_next", e.kind, R.drawable.ic_skip)
+                if (s.canExtendEnded) want(tr("today_plus_min", "min" to 10), "extend_ended:10", null, R.drawable.ic_timer)
+            }
             e.segment && e.prep -> {
                 want(tr("app_in_bed"), "lay_down", "segment", R.drawable.ic_bed)
                 want(tr("today_skip_the_nap"), "end_segment", "segment", R.drawable.ic_close)
             }
             e.segment -> {
+                // Back early: the segment ends and the next part starts, one press.
+                if (s.canBackStart && !e.alarm) want(tr("today_back_start"), "back_start", "segment", R.drawable.ic_play)
                 want(if (e.alarm) tr("app_im_up") else tr("overlay_done"), "end_segment", "segment", if (e.alarm) R.drawable.ic_alarm else R.drawable.ic_check)
-                // "Открыть доступ" during a lunch: everything opens until it ends, as on the PC.
-                if (s.canSegmentAccess && e.segmentTimed) {
-                    want(tr("today_open_access_until", "time" to hm.format(Date(e.segmentEnd - store.offset))), "segment_access", "segment", R.drawable.ic_lock_open)
-                }
+                if (s.canSegmentMinutes && s.segMinutes > 5) want(tr("today_minus_min", "min" to 5), "segment_minutes:${s.segMinutes - 5}", null, R.drawable.ic_timer)
+                if (s.canSegmentMinutes && s.segMinutes < s.segMax) want(tr("today_plus_min", "min" to 10), "segment_minutes:${minOf(s.segMax, s.segMinutes + 10)}", null, R.drawable.ic_timer)
             }
         }
+        // A walk in the next break, from wherever the day is.
+        if (s.canSegment && e != null && e.kind in listOf("work", "break", "await", "segment")) {
+            want(when { e.kind == "work" -> tr("today_segment_after_this_part"); e.segment -> tr("dialog_queue"); else -> tr("config_segment") }, "pick_segment", null, R.drawable.ic_coffee)
+        }
+        if (s.canEmergency) want(tr("today_emergency"), "emergency", null, R.drawable.ic_lock_open)
         val sig = wanted.joinToString { it.second } + Sync.online + heroBg
         if (actions.tag != sig) {
             actions.tag = sig

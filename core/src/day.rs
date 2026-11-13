@@ -238,10 +238,16 @@ pub struct SegmentRecord {
     /// The "time to lie down" reminder was shown.
     #[serde(default)]
     pub prep_notified: bool,
-    /// "Открыть доступ" pressed during the segment (a lunch): everything is open until here,
-    /// the end the segment had then. Making the segment longer later doesn't stretch it.
+    /// Days before 0.7: "Открыть доступ" pressed during the segment opened everything until
+    /// here. Kept for those days only.
     #[serde(default)]
     pub opened_until: Option<Ts>,
+    /// The longest it may run ("+10" stops here). `None` on days before 0.7: its planned length.
+    #[serde(default)]
+    pub max_min: Option<u32>,
+    /// It ended by itself at its planned end (a countdown without an alarm), not by a press.
+    #[serde(default)]
+    pub auto_ended: bool,
 }
 
 impl SegmentRecord {
@@ -262,6 +268,14 @@ impl SegmentRecord {
     }
     pub fn planned_end(&self) -> Ts {
         self.countdown_from() + self.planned_ms()
+    }
+    /// The longest it may run, in minutes.
+    pub fn max(&self) -> u32 {
+        self.max_min.unwrap_or(self.planned_min).max(self.planned_min)
+    }
+    /// It ends by itself at its planned end: a countdown, without an alarm, not getting ready.
+    pub fn ends_by_itself(&self) -> bool {
+        !self.open_ended && !self.alarm && !self.in_prep()
     }
     /// Everything is open during this segment at `now`: `Some(until)`, where `until` is `None`
     /// while getting ready (the end isn't known yet). A type with access opens the whole
@@ -306,6 +320,9 @@ pub struct QueuedSegment {
     /// A stopwatch instead of a countdown.
     #[serde(default)]
     pub open_ended: bool,
+    /// The longest it may run (0 on queues saved before 0.7: its length).
+    #[serde(default)]
+    pub max_min: u32,
     /// Picked by hand and took the place of a planned segment of the same type: dropping it from
     /// the queue gives that planned one back instead of skipping it.
     #[serde(default)]
@@ -316,9 +333,11 @@ impl QueuedSegment {
     /// A segment of the type called `name` (alarm / access / preparation from the settings).
     pub fn of(cfg: &Config, name: &str, minutes: Option<u32>) -> Self {
         let t = cfg.segment_type(name);
+        let max = t.map(|t| t.max()).unwrap_or(crate::config::MAX_SEGMENT_MIN);
         Self {
             name: t.map(|t| t.name.clone()).unwrap_or_else(|| name.trim().chars().take(24).collect()),
-            minutes: minutes.or(t.map(|t| t.minutes)).unwrap_or(15).clamp(1, crate::config::MAX_SEGMENT_MIN),
+            minutes: minutes.or(t.map(|t| t.minutes)).unwrap_or(15).clamp(1, max),
+            max_min: max,
             alarm: t.is_some_and(|t| t.alarm),
             open_access: t.is_some_and(|t| t.open_access),
             plan_item: None,
@@ -334,6 +353,11 @@ impl QueuedSegment {
         self.alarm = false;
         self.prep_min = 0;
         self
+    }
+
+    /// The longest it may run, in minutes.
+    pub fn max(&self) -> u32 {
+        self.max_min.max(self.minutes)
     }
 
     /// Time it takes in the day: the preparation and the segment itself.
@@ -2040,6 +2064,19 @@ impl DayState {
 
     fn advance(&mut self, now: Ts, cfg: &Config, ev: &mut Vec<Event>) -> bool {
         match self.phase.clone() {
+            Phase::Segment { rec, next } => {
+                let Some(r) = self.segments.get(rec) else { return false };
+                let end = r.planned_end();
+                if !r.ends_by_itself() || now < end {
+                    return false;
+                }
+                let name = r.name.clone();
+                self.segments[rec].auto_ended = true;
+                self.close_segment(end, rec);
+                self.after_segment(end, now, next);
+                ev.push(Event::SegmentEnded { name, alarm: false });
+                true
+            }
             Phase::Work { block, dur_ms, elapsed_ms, since: Some(s) } => {
                 let end = s + (dur_ms - elapsed_ms);
                 if now < end {
@@ -2108,7 +2145,8 @@ impl DayState {
                     self.log(end, "block_done", tr!("day_block_closed_min_of_work", work_ms = work_ms / MIN, name = name));
                     ev.push(Event::BlockCompleted { block, block_name: name, work_ms, pauses, pause_ms });
                     self.after_block(end, cfg, ev);
-                } else {
+                } else if !self.start_queued(end, block) {
+                    // A segment queued during the part (a walk) takes the place of the break.
                     let dur_ms = self.timing.short_break_min as i64 * MIN;
                     self.phase = Phase::Break { brk: BreakKind::Short, dur_ms, elapsed_ms: 0, since: Some(end), next: block };
                 }

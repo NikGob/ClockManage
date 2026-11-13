@@ -89,8 +89,35 @@ pub struct PhoneCan {
     pub end_segment: bool,
     /// "Лёг": the running segment is getting ready.
     pub lay_down: bool,
-    /// "Открыть доступ" until the running segment ends.
-    pub segment_access: bool,
+    /// Start a segment now, or queue one (behind the running segment or the work part).
+    pub segment: bool,
+    /// "−5" / "+10" on the running segment.
+    pub segment_minutes: bool,
+    /// "Вернулся · начать …": end the segment and start the next part.
+    pub back_start: bool,
+    /// "+10" for a segment that just ended by itself.
+    pub extend_ended: bool,
+    /// Emergency access with the phrase: something is blocked right now.
+    pub emergency: bool,
+}
+
+/// A segment type the phone can start, with the length it starts with and its limit.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PhoneSegmentType {
+    pub name: String,
+    pub minutes: u32,
+    pub max_min: u32,
+    /// Opens access while it runs, and hasn't today yet.
+    pub access: bool,
+    pub alarm: bool,
+}
+
+/// The running segment's length and limit, for "−5" / "+10".
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PhoneSegment {
+    pub minutes: u32,
+    pub max_min: u32,
+    pub access: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -117,6 +144,12 @@ pub struct PhoneSnapshot {
     /// Blocked on the phone during the lock.
     pub sites: Vec<String>,
     pub apps: Vec<String>,
+    pub segment_types: Vec<PhoneSegmentType>,
+    pub segment: Option<PhoneSegment>,
+    /// What is queued, with the times it would run.
+    pub queue: Vec<view::QueuedView>,
+    /// Minutes of emergency access the phrase opens.
+    pub emergency_min: u32,
 }
 
 fn entry(d: &DayState, cfg: &Config, t: Ts) -> Entry {
@@ -131,9 +164,13 @@ fn entry(d: &DayState, cfg: &Config, t: Ts) -> Entry {
             (d.pause.as_ref().map(|p| p.since).unwrap_or(t), None, true, *elapsed_ms, *dur_ms)
         }
         Phase::Await { since, .. } | Phase::Lunch { since, .. } => (*since, None, false, 0, 0),
-        // Waits for the user, but has a planned end: the phone counts down to `from + dur_ms`
-        // (the preparation while getting ready, then the segment from "Лёг").
-        Phase::Segment { rec, .. } => (d.segments[*rec].countdown_from(), None, false, 0, v.dur_ms),
+        // A countdown ends by itself at `from + dur_ms`; getting ready, a nap and a stopwatch wait
+        // for the user (the preparation's end and the alarm are only reminders).
+        Phase::Segment { rec, .. } => {
+            let r = &d.segments[*rec];
+            let from = if r.in_prep() { r.start } else { r.countdown_from() };
+            (from, r.ends_by_itself().then(|| r.planned_end()), false, 0, v.dur_ms)
+        }
         Phase::Done => (d.completed_at.unwrap_or(0), None, false, 0, 0),
         Phase::Idle => (0, None, false, 0, 0),
     };
@@ -235,10 +272,28 @@ pub fn snapshot(d: &DayState, cfg: &Config, now: Ts) -> PhoneSnapshot {
             edit_plan: d.mode == Mode::Plan,
             end_segment: v.can.end_segment,
             lay_down: v.can.lay_down,
-            segment_access: v.can.segment_access,
+            segment: v.can.segment,
+            segment_minutes: v.can.segment_minutes,
+            back_start: v.can.back_start,
+            extend_ended: v.can.extend_ended,
+            emergency: v.can.emergency && v.lock.blocked,
         },
         sites: cfg.blocklist.sites.clone(),
         apps: cfg.phone.apps.clone(),
+        segment_types: cfg
+            .segments
+            .iter()
+            .map(|t| PhoneSegmentType {
+                name: t.name.clone(),
+                minutes: t.minutes,
+                max_min: t.max(),
+                access: t.open_access && !d.segments.iter().any(|s| s.open_access && crate::day::same_name(&s.name, &t.name)),
+                alarm: t.alarm,
+            })
+            .collect(),
+        segment: d.segment().map(|r| PhoneSegment { minutes: r.planned_min, max_min: r.max(), access: r.open_access }),
+        queue: v.phase.queued.clone(),
+        emergency_min: cfg.emergency_min,
     };
     // `min_minutes` follows the running block minute by minute: leave it out of the fingerprint,
     // or the long poll would wake every minute for nothing.
