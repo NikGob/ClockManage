@@ -1,0 +1,20 @@
+[package]
+name = "nikgob-md3e"
+description = "Material 3 Expressive design system for egui: tokens, components. A copy of music.nikgob's, without its player screens."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nikgob-motion.workspace = true
+nikgob-shapes.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+material-colors.workspace = true
+fastframe-icons.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

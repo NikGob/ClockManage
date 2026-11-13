@@ -1,9 +1,57 @@
 [workspace]
 resolver = "2"
-members = ["core", "guard", "backend", "src-tauri"]
+members = ["core", "guard", "backend", "src-tauri", "desktop", "kit/*"]
 
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# The egui app (`desktop/`) and its design system (`kit/`, from music.nikgob).
+[workspace.package]
+version = "0.6.3"
+edition = "2024"
+rust-version = "1.98"
+license = "PolyForm-Strict-1.0.0"
+publish = false
+
+[workspace.dependencies]
+nikgob-motion = { path = "kit/motion" }
+nikgob-shapes = { path = "kit/shapes" }
+nikgob-md3e = { path = "kit/md3e" }
+egui = { version = "0.36.1", default-features = false }
+eframe = { version = "0.36.1", default-features = false, features = ["glow", "default_fonts"] }
+egui_extras = { version = "0.36.1", default-features = false, features = ["svg"] }
+material-colors = "0.4"
+log = "0.4"
+# fastframe: pinned revision, update deliberately.
+fastframe-text = { git = "https://github.com/crmne/fastframe", rev = "bb79dbddef01e660f9cfc37ccd9dff1c299a8d47" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", rev = "bb79dbddef01e660f9cfc37ccd9dff1c299a8d47" }
+fastframe-shell = { git = "https://github.com/crmne/fastframe", rev = "bb79dbddef01e660f9cfc37ccd9dff1c299a8d47" }
+fastframe-tray = { git = "https://github.com/crmne/fastframe", rev = "bb79dbddef01e660f9cfc37ccd9dff1c299a8d47" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", rev = "bb79dbddef01e660f9cfc37ccd9dff1c299a8d47" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# The egui/winit forks fastframe's apps build against (see fastframe's README); Tauri doesn't use them.
+[patch.crates-io]
+ecolor = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+eframe = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+egui = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+emath = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+epaint = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "ba6790fe7cf46e58e8d27ce1524cbfdee745e938" }
+winit = { git = "https://github.com/crmne/winit", rev = "ed7caa9023f10b397f5b6ec8284a840cbd8a6f65" }

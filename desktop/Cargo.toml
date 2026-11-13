@@ -1,0 +1,39 @@
+[package]
+name = "clockmanage-desktop"
+description = "ClockManage's desktop app on egui: the windows, the tray and the screens on top of the backend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "clockmanage-egui"
+path = "src/main.rs"
+
+[dependencies]
+clockmanage-core = { path = "../core" }
+clockmanage-backend = { path = "../backend" }
+nikgob-md3e.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+fastframe-text.workspace = true
+fastframe-tray.workspace = true
+fastframe-instance.workspace = true
+log.workspace = true
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+notify-rust = "4"
+
+[target.'cfg(windows)'.dependencies]
+# The winit eframe runs on (patched to the fork): the caption colours.
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The window on Wayland and X11 (eframe's default features are off).
+eframe = { workspace = true, features = ["wayland", "x11"] }
+x11-dl = "2.21"
+
+[lints]
+workspace = true

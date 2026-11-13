@@ -1,0 +1,151 @@
+//! The backend's [`Host`] on egui: what the backend says is kept here, and the windows read it
+//! on their next frame. Nothing here waits for the UI thread.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use clockmanage_backend::{Host, Snapshot, TrayView, UiEvent};
+use serde_json::Value;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The full-screen card the backend asked for.
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub card: Value,
+    /// Click-through, never focused ("Nope", a break notice).
+    pub passive: bool,
+    /// A new card: it animates in and takes focus once.
+    pub serial: u64,
+}
+
+#[derive(Default)]
+pub struct Bridge {
+    snap: Mutex<Option<Snapshot>>,
+    events: Mutex<Vec<UiEvent>>,
+    card: Mutex<Option<Card>>,
+    serial: Mutex<u64>,
+    /// Set by the windows each frame.
+    pub main_visible: AtomicBool,
+    pub overlay_visible: AtomicBool,
+    show_main: AtomicBool,
+    toggle_main: AtomicBool,
+    toggle_mini: AtomicBool,
+    ctx: Mutex<Option<egui::Context>>,
+}
+
+impl Bridge {
+    /// The windows' context: every change repaints them.
+    pub fn attach(&self, ctx: &egui::Context) {
+        *lock(&self.ctx) = Some(ctx.clone());
+    }
+
+    pub fn wake(&self) {
+        if let Some(c) = lock(&self.ctx).as_ref() {
+            c.request_repaint();
+        }
+    }
+
+    /// The latest state (`None` until the backend sent one).
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        lock(&self.snap).clone()
+    }
+
+    pub fn take_events(&self) -> Vec<UiEvent> {
+        std::mem::take(&mut *lock(&self.events))
+    }
+
+    pub fn card(&self) -> Option<Card> {
+        lock(&self.card).clone()
+    }
+
+    /// The card window was closed (hidden) by a press on it.
+    pub fn close_card(&self) {
+        *lock(&self.card) = None;
+        self.wake();
+    }
+
+    pub fn take_show_main(&self) -> bool {
+        self.show_main.swap(false, Ordering::Relaxed)
+    }
+
+    /// Another launch or the tray asks for the main window.
+    pub fn ask_show_main(&self) {
+        self.show_main.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    /// A left click on the tray item on Linux: show the window, or hide it when it is up.
+    pub fn ask_toggle_main(&self) {
+        self.toggle_main.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    pub fn take_toggle_main(&self) -> bool {
+        self.toggle_main.swap(false, Ordering::Relaxed)
+    }
+
+    /// The mini timer on or off (the tray, the main window's button).
+    pub fn ask_toggle_mini(&self) {
+        self.toggle_mini.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    pub fn take_toggle_mini(&self) -> bool {
+        self.toggle_mini.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// The backend's handle on the windows and the tray.
+pub struct EguiHost {
+    pub bridge: Arc<Bridge>,
+    pub tray: crate::tray::TrayCell,
+}
+
+impl Host for EguiHost {
+    fn state(&self, snap: &Snapshot) {
+        *lock(&self.bridge.snap) = Some(snap.clone());
+        self.bridge.wake();
+    }
+
+    fn event(&self, ev: UiEvent) {
+        lock(&self.bridge.events).push(ev);
+        self.bridge.wake();
+    }
+
+    fn notify(&self, title: &str, body: &str) {
+        crate::notify::show(title, body);
+    }
+
+    fn show_overlay(&self, card: &Value, passive: bool) {
+        let serial = {
+            let mut s = lock(&self.bridge.serial);
+            *s += 1;
+            *s
+        };
+        *lock(&self.bridge.card) = Some(Card { card: card.clone(), passive, serial });
+        self.bridge.wake();
+    }
+
+    fn hide_overlay(&self) {
+        self.bridge.close_card();
+    }
+
+    fn overlay_visible(&self) -> bool {
+        self.bridge.overlay_visible.load(Ordering::Relaxed)
+    }
+
+    fn main_visible(&self) -> bool {
+        self.bridge.main_visible.load(Ordering::Relaxed)
+    }
+
+    fn show_main(&self) {
+        self.bridge.ask_show_main();
+    }
+
+    fn tray(&self, prev: Option<&TrayView>, next: &TrayView) {
+        crate::tray::apply(&self.tray, prev, next);
+    }
+}

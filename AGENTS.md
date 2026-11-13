@@ -22,6 +22,8 @@ Copy-Item target/release/cm-guard.exe src-tauri/binaries/cm-guard-x86_64-pc-wind
 cargo check -p clockmanage
 ```
 
+The egui app in `desktop/` (and the `kit/` crates it draws with) needs Rust 1.98: if you touched `desktop/`, `kit/`, `backend/` or a `core` API they use, also run `cargo +1.98.0 check -p clockmanage-desktop`. CI leaves these crates out of `cargo test --workspace` until the egui app replaces `src-tauri/`.
+
 Don't start the built app from a shell inside the Claude desktop app on Windows: it is an MSIX package, and every process it starts writes AppData into `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming`, so that app sees other settings than the real one started by autostart. Start it from a terminal opened outside Claude.
 
 On Linux (Ubuntu 22.04 or newer, or a container of it, like the Linux CI job) no sidecar is needed: `src-tauri/tauri.linux.conf.json` drops the launch guard.
@@ -64,7 +66,7 @@ Rules for every text:
    - Keep the file format: keys sorted, 2-space indent, UTF-8 without `\u` escapes, trailing newline (`json.dumps(d, indent=2, ensure_ascii=False, sort_keys=True) + "\n"`).
    - Follow each language's typography. Russian uses «» and ё.
 2. Call `tr` with a **literal** key:
-   - Rust: `tr("key")`, or `tr!("key", name = value)` when the text has placeholders. Imports: `use crate::i18n::tr; use crate::tr;` in `core`, `use clockmanage_core::i18n::tr; use clockmanage_core::tr;` in `src-tauri`. Don't write a path-qualified `i18n::tr(…)`: the checker skips it.
+   - Rust: `tr("key")`, or `tr!("key", name = value)` when the text has placeholders. Imports: `use crate::i18n::tr; use crate::tr;` in `core`, `use clockmanage_core::i18n::tr; use clockmanage_core::tr;` in `src-tauri`, `backend` and `desktop`. Don't write a path-qualified `i18n::tr(…)`: the checker skips it.
    - JS: `import { tr } from './i18n.js'`, then `tr('key', { name })`. The arguments must be an object literal. The iPhone web app in `pwa/` has its own small `tr` with the same call shape and reads the same `ui/locales/` files (the Pages workflow copies them next to it).
    - Kotlin: `tr("key", "name" to value)`.
    - Key chosen at runtime: use a `match` or a lookup object of literal `tr` calls (see `DayKind::label` in `core/src/config.rs` and the tip tables in `ui/js/views/settings.js`). Never `tr(variable)`.

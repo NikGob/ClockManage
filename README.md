@@ -243,6 +243,7 @@ What works differently from Windows:
 cargo test -p clockmanage-core -p cm-guard   # timer, lock rules, stats, MCP — runs on any OS
 npx @tauri-apps/cli@2 dev                    # run on Windows (from an administrator console)
 npx @tauri-apps/cli@2 build                  # NSIS installer on Windows; .deb and AppImage on Linux
+cargo +1.98.0 run -p clockmanage-desktop     # the egui app that will replace src-tauri/ and ui/ (in progress)
 ```
 
 On Linux the app needs WebKitGTK: `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf` (Ubuntu 22.04 or newer), then `cargo test --workspace` runs the app's tests too. `src-tauri/tauri.linux.conf.json` is merged over `tauri.conf.json` on Linux: no launch guard; the .deb's polkit rule and remove script and the menu entry (also used by the AppImage) from `src-tauri/linux/`. `scripts/linux-smoke.sh <deb>` installs a built package and drives the running app over MCP — it changes `/etc/hosts`, so CI runs it on a throwaway runner.
@@ -254,6 +255,8 @@ UI preview in a normal browser with a mock backend: `cd ui && python -m http.ser
 | `core/` | platform-independent logic: config, the day engine, stats, the MCP handler, the `tr` runtime — covered by tests |
 | `backend/` | the desktop app without its windows, for Windows and Linux: ticker, blocker (hosts, policies, processes), synthesized sounds, MCP and phone servers, iPhone relay, Meals |
 | `src-tauri/` | the window shell on top of it: tray, windows, self-update, the commands of `ui/` |
+| `desktop/` | the same app on egui, in progress: the main window, the mini timer, the full-screen card and the tray, without a WebView |
+| `kit/` | the Material 3 Expressive components, motion and shapes the egui app draws with (shared with music.nikgob) |
 | `ui/` | main window, mini timer and alarm overlay — plain JS modules, no bundler; `ui/locales/` — the texts of every part |
 | `android/` | the phone app, Kotlin with no dependencies: `cd android && gradle assembleRelease` |
 | `pwa/` | the iPhone web app: the day and the meal picks — plain JS, served with `ui/locales/` by GitHub Pages (`.github/workflows/pwa.yml`; turn on *Settings → Pages → Source: GitHub Actions*) |

@@ -83,8 +83,9 @@ jobs:
           cargo build --release -p cm-guard
           New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
           Copy-Item target/release/cm-guard.exe src-tauri/binaries/cm-guard-x86_64-pc-windows-msvc.exe
+      # The egui app (desktop/, kit/) needs Rust 1.98 and is not part of the release yet.
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude clockmanage-desktop --exclude nikgob-md3e --exclude nikgob-motion --exclude nikgob-shapes
       # Signs the installer for the in-app updater. Without the secrets (forks, PRs) the
       # installer is built unsigned and a release gets no latest.json.
       - name: Build installer
@@ -141,7 +142,7 @@ jobs:
           node-version: 22
       # The app's own tests run here too: the Linux blocker and the autostart service.
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude clockmanage-desktop --exclude nikgob-md3e --exclude nikgob-motion --exclude nikgob-shapes
       - name: Build packages
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then

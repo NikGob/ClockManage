@@ -1922,11 +1922,11 @@ pub fn set_block_note(s: S, block: usize, note: Option<String>) -> Result<(), St
 
 #[derive(serde::Deserialize)]
 pub struct SegmentPick {
-    name: String,
-    minutes: Option<u32>,
+    pub name: String,
+    pub minutes: Option<u32>,
     /// "Без времени": a stopwatch instead of a countdown.
     #[serde(default)]
-    stopwatch: bool,
+    pub stopwatch: bool,
 }
 
 /// Start segments now (or queue them behind the running one): lunch → nap.
