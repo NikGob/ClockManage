@@ -6,7 +6,7 @@ use clockmanage_core::config::{DayKind, TimeOff};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use egui::{pos2, vec2, Color32, CornerRadius, Label, Rect, Sense, Stroke, Ui};
-use nikgob_md3e::components::{InputChip, Menu, MenuItem, Style};
+use nikgob_md3e::components::{anim, InputChip, Menu, MenuItem, Style};
 use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole};
 
 use super::{btn, galley, info, item, labelled, pill, section, sides, switch, texts, tint, tip, tz, Badge, Settings, SWITCH};
@@ -133,12 +133,17 @@ impl Settings {
                 let k = cfg.week[i];
                 let today = i == v.weekday;
                 let lk = look(&s, k);
-                let (rect, r) = ui.allocate_exact_size(vec2(w, 86.0), Sense::click());
+                let (slot, r) = ui.allocate_exact_size(vec2(w, 86.0), Sense::click());
+                // A press sinks the tile a little (fast spatial spring); a new kind fades its colour in.
+                let motion = Theme::get(ui.ctx()).motion;
+                let id = ui.id().with(("cm-day-tile", i));
+                let press = anim::fraction(ui.ctx(), id.with("press"), if r.is_pointer_button_down_on() { 1.0 } else { 0.0 }, motion.fast_spatial);
+                let rect = Rect::from_center_size(slot.center(), slot.size() * (1.0 - 0.06 * press));
+                let fill = anim::color(ui.ctx(), id.with("fill"), lk.fill.unwrap_or(Color32::TRANSPARENT), motion.default_effects);
                 let p = ui.painter();
                 let radius = CornerRadius::same(16);
-                if let Some(f) = lk.fill {
-                    p.rect_filled(rect, radius, f);
-                } else {
+                p.rect_filled(rect, radius, fill);
+                if lk.fill.is_none() {
                     p.rect_stroke(rect, radius, Stroke::new(1.0, s.outline_variant), egui::StrokeKind::Inside);
                 }
                 if r.hovered() {
