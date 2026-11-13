@@ -2,6 +2,7 @@
 //! planned segments in a list: names, lengths in steps, up / down, remove; during a running
 //! study day the worked time can't be cut.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,10 +13,12 @@ use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use clockmanage_core::view::View;
 use clockmanage_core::Config;
-use egui::text::LayoutJob;
-use egui::{Color32, CornerRadius, Margin, Sense, Ui};
-use nikgob_md3e::components::{Button, Checkbox, Dialog, FilterChip, IconButton, Menu, MenuItem, Size, Style, TextField, TooltipExt};
-use nikgob_md3e::{Icon, Theme, TypeRole};
+use egui::emath::TSTransform;
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{pos2, vec2, Align, Color32, CornerRadius, Id, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder};
+use nikgob_md3e::components::checkbox::{BOX as CHECK_BOX, SIZE as CHECKBOX};
+use nikgob_md3e::components::{anim, paint, Button, Checkbox, Dialog, IconButton, Menu, MenuItem, Radii, Size, Style, TooltipExt};
+use nikgob_md3e::{over, with_opacity, Icon, Theme, TypeRole, TypeStyle};
 
 use crate::app::Ctx;
 use crate::widgets;
@@ -28,6 +31,18 @@ const SEG_STEP: u32 = 5;
 const MAX_SEG: u32 = 240;
 /// Where another screen leaves the template tab to open (see [`open_template`]).
 const TAB_KEY: &str = "cm-plan-open-tab";
+
+/// A row's parts, as the web UI's `.prow` grid: the name (at least [`NAME_MIN`]), the stepper
+/// (− value +) and the tools (up, down, remove), [`GAP`] apart.
+const ICON_BTN: f32 = 40.0;
+const VALUE_W: f32 = 150.0;
+const STEPPER_W: f32 = ICON_BTN * 2.0 + VALUE_W + 8.0;
+const TOOLS_W: f32 = ICON_BTN * 3.0;
+const NAME_MIN: f32 = 140.0;
+const GAP: f32 = 12.0;
+const LINE_H: f32 = 48.0;
+/// A removed row fades out this long before it leaves the list.
+const REMOVE_SECS: f64 = 0.15;
 
 /// "3 h 30 min · Math, Physics": the study time (segments are not study) and the names.
 pub fn summary(plan: &[PlanBlock]) -> String {
@@ -54,7 +69,7 @@ pub fn open_template(ctx: &egui::Context, kind: DayKind) {
 
 /// "1.5 h", "45 min", "2 h".
 fn hours_label(min: u32) -> String {
-    if min % 60 == 0 {
+    if min.is_multiple_of(60) {
         tr!("app_h", h = min / 60)
     } else if min < 60 {
         tr!("ui_minutes_label", min = min)
@@ -102,6 +117,147 @@ fn bold_tags(ui: &mut Ui, text: &str, color: Color32, strong: Color32) {
     }
     job.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(job).wrap());
+}
+
+/// One line of text cut with "…" at `max_w`, laid out to be painted in any colour.
+fn line(ui: &Ui, text: &str, style: TypeStyle, max_w: f32) -> Arc<egui::Galley> {
+    let mut job = style.job(text, Color32::PLACEHOLDER);
+    job.wrap = TextWrapping::truncate_at_width(max_w.max(1.0));
+    ui.painter().layout_job(job)
+}
+
+/// The width a kit button of this label takes (Size::S): the label, its padding, an icon.
+fn button_w(ui: &Ui, label: &str, icon: bool) -> f32 {
+    let w = line(ui, label, TypeRole::LabelLarge.style(), f32::INFINITY).size().x + 2.0 * Size::S.side_padding();
+    (w + if icon { Size::S.button_icon() + Size::S.gap() } else { 0.0 }).max(Size::S.height())
+}
+
+/// The web UI's segmented buttons: one outlined pill split in parts, the chosen part filled,
+/// with a check that grows in. A window too narrow for one line gets them in a grid of two
+/// columns. Returns the part clicked, if it isn't the chosen one.
+fn segmented(ui: &mut Ui, id: Id, parts: &[(String, String)], selected: usize) -> Option<usize> {
+    const H: f32 = 40.0;
+    const R: f32 = H / 2.0;
+    const CHECK: f32 = 18.0;
+    const SLOT: f32 = CHECK + 8.0;
+    let ctx = ui.ctx().clone();
+    let theme = Theme::get(&ctx);
+    let (s, motion) = (theme.scheme, theme.motion);
+    let style = TypeRole::LabelLarge.emphasized();
+    let n = parts.len();
+    let slots: Vec<f32> = (0..n).map(|i| anim::f32(&ctx, id.with(("check", i)), if i == selected { SLOT } else { 0.0 }, motion.fast_spatial).max(0.0)).collect();
+    let texts: Vec<f32> = parts.iter().map(|(l, _)| line(ui, l, style, f32::INFINITY).size().x).collect();
+    let text_sum: f32 = texts.iter().sum();
+    // Narrow: less padding first, then two rows of equal parts.
+    let avail = ui.available_width();
+    let pad = ((avail - text_sum - SLOT) / (2.0 * n as f32)).clamp(10.0, 16.0);
+    let one_row = text_sum + SLOT + 2.0 * pad * n as f32 <= avail;
+    let (cols, rows) = if one_row { (n, 1) } else { (n.div_ceil(2), 2) };
+    let cell_w = avail / cols as f32;
+    let widths: Vec<f32> = (0..n).map(|i| if one_row { 2.0 * pad + slots[i] + texts[i] } else { cell_w }).collect();
+    let total_w = if one_row { widths.iter().sum() } else { avail };
+    let (rect, _) = ui.allocate_exact_size(vec2(total_w, H * rows as f32), Sense::hover());
+    let mut picked = None;
+    let mut x = rect.left();
+    for (i, (label, tip)) in parts.iter().enumerate() {
+        let (col, row) = (i % cols, i / cols);
+        if col == 0 {
+            x = rect.left();
+        }
+        let r = Rect::from_min_size(pos2(x, rect.top() + H * row as f32), vec2(widths[i], H));
+        x += widths[i];
+        let sel = i == selected;
+        let resp = ui.interact(r, id.with(("part", i)), Sense::click());
+        let fill = anim::color(&ctx, id.with(("fill", i)), if sel { s.secondary_container } else { Color32::TRANSPARENT }, motion.fast_effects);
+        let fg = anim::color(&ctx, id.with(("fg", i)), if sel { s.on_secondary_container } else { s.on_surface }, motion.fast_effects);
+        // The outer corners of the whole shape are round, the inner ones square.
+        let (first_col, last_col) = (col == 0, col + 1 == cols || i + 1 == n);
+        let (top, bottom) = (row == 0, row + 1 == rows);
+        let corner = |a: bool, b: bool| if a && b { R } else { 0.0 };
+        let radii = Radii([corner(first_col, top), corner(last_col, top), corner(last_col, bottom), corner(first_col, bottom)]);
+        let painter = ui.painter();
+        paint::container(painter, r, radii, fill, Stroke::NONE);
+        let layer = if resp.is_pointer_button_down_on() {
+            0.10
+        } else if resp.hovered() {
+            0.08
+        } else {
+            0.0
+        };
+        let layer = anim::fraction(&ctx, id.with(("layer", i)), layer, motion.fast_effects);
+        paint::state_layer(painter, r, radii, fg, layer);
+        let g = line(ui, label, style, r.width() - 2.0 * pad - slots[i]);
+        // In a grid the check and the label stand in the middle of the cell.
+        let left = if one_row { r.left() + pad } else { r.center().x - (slots[i] + g.size().x) / 2.0 };
+        let k = (slots[i] / SLOT).clamp(0.0, 1.2);
+        if k > 0.02 {
+            let c = pos2(left + CHECK / 2.0, r.center().y);
+            Icon::Check.widget(false, fg, CHECK).paint_at(ui, Rect::from_center_size(c, egui::Vec2::splat(CHECK * k)));
+        }
+        ui.painter().galley(pos2(left + slots[i], r.center().y - g.size().y / 2.0), g, fg);
+        if col > 0 {
+            ui.painter().vline(r.left(), r.y_range(), Stroke::new(1.0, s.outline));
+        }
+        if row > 0 {
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, s.outline));
+        }
+        if resp.has_focus() {
+            paint::focus_ring(ui.painter(), r, radii, s.secondary);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, label));
+        if resp.md3_tooltip(tip, None).clicked() && !sel {
+            picked = Some(i);
+        }
+    }
+    paint::container(ui.painter(), rect.shrink(0.5), Radii::all(R), Color32::TRANSPARENT, Stroke::new(1.0, s.outline));
+    picked
+}
+
+/// The row's name as the web UI has it: a line under the text, dashed while it can't change.
+#[allow(clippy::too_many_arguments)]
+fn name_field(ui: &mut Ui, id: Id, text: &mut String, width: f32, enabled: bool, italic: bool, hint: &str, limit: usize, focus: bool) {
+    let s = Theme::get(ui.ctx()).scheme;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, LINE_H), Sense::hover());
+    let style = TypeStyle { size: 18.0, line_height: 24.0, tracking: 0.0, ..TypeRole::BodyLarge.style() };
+    let color = if enabled { s.on_surface } else { s.on_surface_variant };
+    let inner = Rect::from_min_max(pos2(rect.left() + 4.0, rect.top()), pos2(rect.right() - 4.0, rect.bottom() - 2.0));
+    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+        let mut f = style.text_format(color);
+        f.line_height = None;
+        f.italics = italic;
+        ui.painter().layout_job(LayoutJob::single_section(buf.as_str().to_owned(), f))
+    };
+    let mut hint_text = egui::RichText::new(hint).font(style.font_id()).color(with_opacity(s.on_surface_variant, 0.7));
+    if italic {
+        hint_text = hint_text.italics();
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+    let resp = egui::TextEdit::singleline(text)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .margin(Margin::ZERO)
+        .desired_width(inner.width())
+        .vertical_align(Align::Center)
+        .char_limit(limit)
+        .interactive(enabled)
+        .hint_text(hint_text)
+        .layouter(&mut layouter)
+        .show(&mut child)
+        .response
+        .response;
+    if focus {
+        resp.request_focus();
+    }
+    let focused = resp.has_focus();
+    let y = rect.bottom() - if focused { 1.0 } else { 0.5 };
+    let (a, b) = (pos2(rect.left(), y), pos2(rect.right(), y));
+    if !enabled {
+        ui.painter().extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0, s.outline), 3.0, 3.0));
+    } else if focused {
+        ui.painter().line_segment([a, b], Stroke::new(2.0, s.primary));
+    } else {
+        ui.painter().line_segment([a, b], Stroke::new(1.0, s.outline));
+    }
 }
 
 /// What is edited: today's plan, or the template of a day type.
@@ -153,6 +309,11 @@ impl Row {
     }
 }
 
+/// The animations of a row, by its uid: they live in egui's memory.
+fn row_id(uid: u64, what: &str) -> Id {
+    Id::new(("cm-plan-row", uid, what))
+}
+
 #[derive(Clone, Copy)]
 enum RowAct {
     Minus,
@@ -160,6 +321,16 @@ enum RowAct {
     Up,
     Down,
     Remove,
+}
+
+/// What a row may do and shows, worked out before it is drawn.
+struct RowView {
+    index: usize,
+    count: usize,
+    tpl: bool,
+    seg_min: u32,
+    min: u32,
+    focus: bool,
 }
 
 #[derive(Default)]
@@ -186,6 +357,14 @@ pub struct Plan {
     /// What a successful save leaves: the state and config after it.
     fresh: Arc<Mutex<Option<(View, Config)>>>,
     busy: Arc<AtomicBool>,
+    /// The row fading out before it goes, and since when.
+    removing: Option<(u64, f64)>,
+    /// Where each row was in the list last frame, and how tall: rows that move slide there.
+    tops: HashMap<u64, (f32, f32)>,
+    /// The rows changed places: the next frame slides them from where they were.
+    flip: bool,
+    /// The row last moved up or down: it slides over the others.
+    lifted: Option<u64>,
 }
 
 impl Plan {
@@ -207,9 +386,13 @@ impl Plan {
         self.want = None;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Hover layers and focus rings at the edges stay whole.
+            let clip = ui.clip_rect();
+            ui.set_clip_rect(clip.expand2(vec2(16.0, 0.0)));
             ui.set_max_width(ui.available_width().min(760.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
             self.tabs(ui, c);
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             if self.locked && self.target == Target::Today {
                 self.lock_note(ui);
                 ui.add_space(12.0);
@@ -219,7 +402,7 @@ impl Plan {
             self.rows_ui(ui);
             ui.add_space(12.0);
             self.add_buttons(ui, c);
-            ui.add_space(20.0);
+            ui.add_space(16.0);
             self.footer(ui, c);
             ui.add_space(24.0);
         });
@@ -272,11 +455,20 @@ impl Plan {
         self.base = self.rows.iter().map(Row::item).collect();
         self.save_template = false;
         self.focus = None;
+        self.removing = None;
+        self.tops.clear();
+        self.flip = false;
     }
 
     fn new_uid(&mut self) -> u64 {
         self.next_uid += 1;
         self.next_uid
+    }
+
+    /// A new row at the end: it slides in.
+    fn push(&mut self, ctx: &egui::Context, row: Row) {
+        anim::fraction_starts_at(ctx, row_id(row.uid, "in"), 0.0);
+        self.rows.push(row);
     }
 
     fn dirty(&self) -> bool {
@@ -301,26 +493,14 @@ impl Plan {
 
     /// Today · Full · Light · Day off.
     fn tabs(&mut self, ui: &mut Ui, c: &Ctx<'_>) {
-        let mut pick = None;
-        ui.horizontal_wrapped(|ui| {
-            let r = ui.add(FilterChip::new(tr("main_today"), self.target == Target::Today).icon(Icon::Timer).one_of().id_salt("plan-tab-today"));
-            if r.md3_tooltip(tr("plan_plan_for_today_only"), None).clicked() {
-                pick = Some(Target::Today);
-            }
-            for k in DayKind::ALL {
-                let icon = match k {
-                    DayKind::Full => Icon::Bolt,
-                    DayKind::Light => Icon::Eco,
-                    DayKind::Off => Icon::Weekend,
-                };
-                let tip = tr!("plan_template_every_day_starts_like_this", k = k.label().to_lowercase());
-                let r = ui.add(FilterChip::new(k.label(), self.target == Target::Kind(k)).icon(icon).one_of().id_salt(("plan-tab", k.key())));
-                if r.md3_tooltip(&tip, None).clicked() {
-                    pick = Some(Target::Kind(k));
-                }
-            }
-        });
-        if let Some(t) = pick.filter(|t| *t != self.target) {
+        let mut targets = vec![Target::Today];
+        let mut parts = vec![(tr("main_today").to_owned(), tr("plan_plan_for_today_only").to_owned())];
+        for k in DayKind::ALL {
+            targets.push(Target::Kind(k));
+            parts.push((k.label().to_owned(), tr!("plan_template_every_day_starts_like_this", k = k.label().to_lowercase())));
+        }
+        let selected = targets.iter().position(|t| *t == self.target).unwrap_or(0);
+        if let Some(t) = segmented(ui, Id::new("cm-plan-tabs"), &parts, selected).map(|i| targets[i]) {
             if self.dirty() {
                 self.switch_to = Some(t);
             } else {
@@ -354,9 +534,10 @@ impl Plan {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
                     ui.add(Icon::Lock.widget(false, s.on_secondary_container, 20.0));
                     ui.vertical(|ui| {
-                        ui.label(TypeRole::TitleSmall.style().rich(tr("plan_a_study_day_is_running"), s.on_secondary_container));
+                        ui.label(TypeRole::TitleSmall.emphasized().rich(tr("plan_a_study_day_is_running"), s.on_secondary_container));
                         widgets::text(ui, TypeRole::BodyMedium, tr("plan_blocks_not_started_can_be_shortened"), s.on_secondary_container);
                     });
                 });
@@ -376,108 +557,117 @@ impl Plan {
     }
 
     fn rows_ui(&mut self, ui: &mut Ui) {
-        let s = Theme::get(ui.ctx()).scheme;
+        let ctx = ui.ctx().clone();
+        let theme = Theme::get(&ctx);
+        let (motion, reduced) = (theme.motion, theme.reduced_motion);
+        let now = ctx.input(|i| i.time);
+        // A removed row fades out first; the rows under it slide up after.
+        if let Some((uid, at)) = self.removing {
+            if reduced || now - at >= REMOVE_SECS {
+                self.rows.retain(|r| r.uid != uid);
+                self.removing = None;
+                self.flip = true;
+            } else {
+                ctx.request_repaint();
+            }
+        }
         let tpl = self.target != Target::Today;
         if self.rows.is_empty() {
             widgets::muted(ui, if self.target == Target::Kind(DayKind::Off) { tr("plan_no_plan_on_a_day_off") } else { tr("plan_empty_add_the_first_block_e") });
+            self.tops.clear();
             return;
         }
+        let list_top = ui.cursor().top();
+        let slide = motion.default_spatial.without_bounce();
+        let mut tops = HashMap::new();
         let n = self.rows.len();
         let mut act = None;
         for i in 0..n {
-            let min = self.min_for(&self.rows[i]);
-            let focus = self.focus;
-            let r = &mut self.rows[i];
-            let (fill, fg) = if r.seg { (s.tertiary_container, s.on_tertiary_container) } else { (s.surface_container_low, s.on_surface) };
-            // A planned segment that already ran (or runs) keeps its name and length.
-            let taken = r.seg && !tpl && r.started;
-            let name_on = if r.seg { !taken } else { tpl || !(r.started && !r.noise()) };
-            let can_remove = r.seg || tpl || !r.touched() || r.noise();
-            let (less_on, more_on, step) = if r.seg {
-                (r.minutes > SEG_STEP && !taken, r.minutes + SEG_STEP <= MAX_SEG && !taken, SEG_STEP)
-            } else {
-                (r.minutes > min, r.minutes + STEP <= MAX_BLOCK, STEP)
+            if i > 0 {
+                ui.add_space(8.0);
+            }
+            let view = RowView { index: i, count: n, tpl, seg_min: self.seg, min: self.min_for(&self.rows[i]), focus: self.focus == Some(self.rows[i].uid) };
+            let uid = self.rows[i].uid;
+            // Moved rows slide from where they were (the web UI's FLIP).
+            let top = ui.cursor().top() - list_top;
+            let dy_id = row_id(uid, "dy");
+            if let Some((prev, _)) = self.tops.get(&uid).filter(|(prev, _)| self.flip && !reduced && (prev - top).abs() > 0.5) {
+                anim::shift_f32(&ctx, dy_id, prev - top);
+            }
+            let dy = anim::f32(&ctx, dy_id, 0.0, slide);
+            // A new row comes in from a little above; a removed one shrinks away.
+            let appear = anim::fraction(&ctx, row_id(uid, "in"), 1.0, motion.default_spatial);
+            let gone = match self.removing {
+                Some((u, at)) if u == uid => ((now - at) / REMOVE_SECS).clamp(0.0, 1.0) as f32,
+                _ => 0.0,
             };
-            let mut focused = false;
-            egui::Frame::new()
-                .fill(fill)
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let name_w = (ui.available_width() - 420.0).max(140.0);
-                        let label = format!("{} {}", if r.seg { tr("config_segment") } else { tr("plan_block_name") }, i + 1);
-                        let want_focus = focus == Some(r.uid);
-                        let _ = TextField::new(&mut r.name, label)
-                            .outlined()
-                            .width(name_w)
-                            .background(fill)
-                            .enabled(name_on)
-                            .request_focus(want_focus)
-                            .id_salt(("plan-name", r.uid))
-                            .show(ui);
-                        focused = want_focus;
-                        let max_len = if r.seg { 24 } else { 40 };
-                        if r.name.chars().count() > max_len {
-                            r.name = r.name.chars().take(max_len).collect();
-                        }
-                        let unit = tr("overlay_min");
-                        let less = ui.add(IconButton::new(Icon::Remove).enabled(less_on).tooltip(format!("{} {step} {unit}", tr("plan_less_by"))).id_salt(("plan-less", r.uid)));
-                        let (big, small) = if r.seg {
-                            let small = if taken {
-                                if r.done { tr("plan_done") } else { tr("stats_running") }
-                            } else {
-                                tr("plan_segment_not_study")
-                            };
-                            (format!("{} {unit}", r.minutes), small.to_string())
-                        } else {
-                            let p = parts(r.minutes, self.seg).iter().map(u32::to_string).collect::<Vec<_>>().join(" + ");
-                            (hours_label(r.minutes), format!("{p} {unit}"))
-                        };
-                        ui.allocate_ui_with_layout(egui::vec2(150.0, 48.0), egui::Layout::top_down(egui::Align::Center), |ui| {
-                            ui.set_width(150.0);
-                            ui.label(TypeRole::TitleMedium.style().rich(big, fg));
-                            ui.add(egui::Label::new(TypeRole::BodySmall.style().rich_para(small, nikgob_md3e::with_opacity(fg, 0.75))).wrap());
-                        });
-                        let more = ui.add(IconButton::new(Icon::Add).enabled(more_on).tooltip(format!("{} {step} {unit}", tr("plan_more_by"))).id_salt(("plan-more", r.uid)));
-                        let up = ui.add(IconButton::new(Icon::Up).enabled(i > 0).tooltip(tr("plan_up")).id_salt(("plan-up", r.uid)));
-                        let down = ui.add(IconButton::new(Icon::Down).enabled(i + 1 < n).tooltip(tr("plan_down")).id_salt(("plan-down", r.uid)));
-                        let tip = if taken { tr("plan_it_leaves_the_plan_but_stays") } else { tr("plan_remove") };
-                        let del = ui.add(IconButton::new(Icon::Delete).enabled(can_remove).tooltip(tip).id_salt(("plan-del", r.uid)));
-                        for (resp, a) in [(less, RowAct::Minus), (more, RowAct::Plus), (up, RowAct::Up), (down, RowAct::Down), (del, RowAct::Remove)] {
-                            if resp.clicked() {
-                                act = Some((i, a));
-                            }
-                        }
-                    });
-                    // A started block: how much of it is worked.
-                    if !r.seg && r.started && !tpl {
-                        ui.add_space(6.0);
-                        let done = r.done_min();
-                        ui.horizontal(|ui| {
-                            let w = (ui.available_width() - 180.0).max(80.0);
-                            ui.allocate_ui(egui::vec2(w, 6.0), |ui| widgets::bar(ui, done as f32 / r.minutes.max(1) as f32, 6.0));
-                            let t = format!("{done} {} {} {}{}", tr("dialog_of"), r.minutes, tr("overlay_min"), if r.done { tr("plan_suffix_done") } else { "" });
-                            ui.label(TypeRole::BodySmall.style().rich(t, s.on_surface_variant));
-                        });
+            let height = self.tops.get(&uid).map_or(72.0, |t| t.1);
+            let scale = (0.96 + 0.04 * appear.min(1.0)) * (1.0 - 0.04 * gone);
+            let lift = dy - 12.0 * (1.0 - appear);
+            let center = pos2(ui.cursor().left() + ui.available_width() / 2.0, ui.cursor().top() + height / 2.0);
+            let transform = TSTransform::new(center.to_vec2() * (1.0 - scale) + vec2(0.0, lift), scale);
+            // The row moved by a click rides over the other one, lifted by a shadow that settles
+            // as it lands.
+            let lifted = (self.lifted == Some(uid)).then(|| (dy.abs() / 24.0).min(1.0)).filter(|k| *k > 0.01);
+            let row = &mut self.rows[i];
+            let mut draw = |ui: &mut Ui| {
+                ui.with_visual_transform(transform, |ui| {
+                    ui.multiply_opacity(appear.clamp(0.0, 1.0) * (1.0 - gone));
+                    if let Some(k) = lifted {
+                        let r = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+                        let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha((46.0 * k) as u8) };
+                        ui.painter().add(shadow.as_shape(r, CornerRadius::same(16)));
                     }
-                });
-            if focused {
+                    row_ui(ui, row, &view)
+                })
+            };
+            let inner = if lifted.is_some() {
+                // Painted over the rows drawn after it: a layer just above this one.
+                let layer = egui::LayerId::new(ui.layer_id().order, Id::new("cm-plan-lifted"));
+                ctx.set_sublayer(ui.layer_id(), layer);
+                ui.scope_builder(UiBuilder::new().layer_id(layer), draw).inner
+            } else {
+                draw(ui)
+            };
+            tops.insert(uid, (top, inner.response.rect.height()));
+            if view.focus {
                 self.focus = None;
             }
-            ui.add_space(8.0);
+            if let Some(a) = inner.inner {
+                act = Some((i, a));
+            }
         }
-        if let Some((i, a)) = act {
-            let min = self.min_for(&self.rows[i]);
-            let r = &mut self.rows[i];
-            match a {
-                RowAct::Plus => r.minutes = if r.seg { (r.minutes + SEG_STEP).min(MAX_SEG) } else { (r.minutes + STEP).min(MAX_BLOCK) },
-                RowAct::Minus => r.minutes = if r.seg { r.minutes.saturating_sub(SEG_STEP).max(SEG_STEP) } else { r.minutes.saturating_sub(STEP).max(min) },
-                RowAct::Up => self.rows.swap(i - 1, i),
-                RowAct::Down => self.rows.swap(i, i + 1),
-                RowAct::Remove => {
-                    self.rows.remove(i);
+        self.tops = tops;
+        self.flip = false;
+        let Some((i, a)) = act else { return };
+        let min = self.min_for(&self.rows[i]);
+        let r = &mut self.rows[i];
+        match a {
+            RowAct::Plus | RowAct::Minus => {
+                r.minutes = match (a, r.seg) {
+                    (RowAct::Plus, true) => (r.minutes + SEG_STEP).min(MAX_SEG),
+                    (RowAct::Plus, false) => (r.minutes + STEP).min(MAX_BLOCK),
+                    (_, true) => r.minutes.saturating_sub(SEG_STEP).max(SEG_STEP),
+                    (_, false) => r.minutes.saturating_sub(STEP).max(min),
+                };
+                // The value pops (the web UI's bump).
+                if !reduced {
+                    anim::snap_f32(&ctx, row_id(r.uid, "bump"), 0.86);
+                }
+            }
+            RowAct::Up => {
+                self.lifted = Some(r.uid);
+                self.rows.swap(i - 1, i);
+                self.flip = true;
+            }
+            RowAct::Down => {
+                self.lifted = Some(r.uid);
+                self.rows.swap(i, i + 1);
+                self.flip = true;
+            }
+            RowAct::Remove => {
+                if self.removing.is_none() {
+                    self.removing = Some((r.uid, now));
                 }
             }
         }
@@ -485,10 +675,12 @@ impl Plan {
 
     /// "Add block" and "Add segment" (a menu of the segment types).
     fn add_buttons(&mut self, ui: &mut Ui, c: &Ctx<'_>) {
-        ui.horizontal(|ui| {
+        let ctx = ui.ctx().clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
             if widgets::button(ui, tr("plan_add_block"), Some(Icon::Add), Style::Outlined, Size::S, true).clicked() {
                 let uid = self.new_uid();
-                self.rows.push(Row { uid, name: String::new(), minutes: 90, seg: false, work_ms: 0, started: false, done: false });
+                self.push(&ctx, Row { uid, name: String::new(), minutes: 90, seg: false, work_ms: 0, started: false, done: false });
                 self.focus = Some(uid);
             }
             let anchor = ui.add(Button::new(tr("plan_add_segment")).icon(Icon::Coffee).style(Style::Text).size(Size::S)).md3_tooltip(tr("plan_lunch_a_nap_a_walk_stands"), None);
@@ -501,36 +693,59 @@ impl Plan {
             menu = menu.divider().group_label(tr("plan_starts_by_itself_when_the_block"));
             if let Some(t) = menu.attach(&anchor).and_then(|i| types.get(i)) {
                 let uid = self.new_uid();
-                self.rows.push(Row { uid, name: t.name.clone(), minutes: t.minutes, seg: true, work_ms: 0, started: false, done: false });
+                let row = Row { uid, name: t.name.clone(), minutes: t.minutes, seg: true, work_ms: 0, started: false, done: false };
+                self.push(&ctx, row);
             }
         });
     }
 
-    /// "Save, also as the template", Reset, Save.
+    /// "Save, also as the template", Reset, Save: one line, or the buttons under the box
+    /// when they don't fit.
     fn footer(&mut self, ui: &mut Ui, c: &Ctx<'_>) {
         let s = Theme::get(ui.ctx()).scheme;
         let today = self.target == Target::Today;
         let dirty = self.dirty();
         let busy = self.busy.load(Ordering::Relaxed);
         let can_save = dirty && !self.rows.iter().any(|r| r.name.trim().is_empty()) && !(today && self.started && self.rows.is_empty());
+        let save_label = if today { tr("plan_save_plan") } else { tr("plan_save_template") };
+        let label = tr!("plan_save_also_as_the_template", today_kind = self.today_kind.label());
+        let tip = tr("plan_the_next_days_of_this_type");
+        let buttons_w = button_w(ui, tr("plan_reset"), false) + GAP + button_w(ui, save_label, true);
+        let label_w = line(ui, &label, TypeRole::BodyMedium.style(), f32::INFINITY).size().x;
+        let w = ui.available_width();
+        let one_line = !today || CHECKBOX + label_w + 2.0 * GAP + buttons_w <= w;
         let mut save = false;
         let mut reset = false;
-        ui.horizontal(|ui| {
-            if today {
-                let tip = tr("plan_the_next_days_of_this_type");
-                let label = tr!("plan_save_also_as_the_template", today_kind = self.today_kind.label());
+        if today {
+            ui.allocate_ui_with_layout(vec2(w, LINE_H), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // The box lines up with the rows above (its hover circle reaches out past them).
+                ui.add_space(-(CHECKBOX - CHECK_BOX) / 2.0);
                 ui.add(Checkbox::new(&mut self.save_template).label(label.clone()).id_salt("plan-tpl")).md3_tooltip(tip, None);
-                let l = ui.add(egui::Label::new(TypeRole::BodyMedium.style().rich(label, s.on_surface)).sense(Sense::click())).md3_tooltip(tip, None);
+                let text = if one_line { TypeRole::BodyMedium.style().rich(&label, s.on_surface) } else { TypeRole::BodyMedium.style().rich_para(&label, s.on_surface).into() };
+                let l = ui.add(egui::Label::new(text).wrap().sense(Sense::click())).md3_tooltip(tip, None);
                 if l.clicked() {
                     self.save_template = !self.save_template;
                 }
+                if one_line {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        save = widgets::button(ui, save_label, Some(Icon::Check), Style::Filled, Size::S, can_save && !busy).clicked();
+                        reset = widgets::button(ui, tr("plan_reset"), None, Style::Text, Size::S, dirty && !busy).clicked();
+                    });
+                }
+            });
+        }
+        if !one_line || !today {
+            if today {
+                ui.add_space(8.0);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if today { tr("plan_save_plan") } else { tr("plan_save_template") };
-                save = widgets::button(ui, label, Some(Icon::Check), Style::Filled, Size::S, can_save && !busy).clicked();
+            ui.allocate_ui_with_layout(vec2(w, LINE_H), Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                save = widgets::button(ui, save_label, Some(Icon::Check), Style::Filled, Size::S, can_save && !busy).clicked();
                 reset = widgets::button(ui, tr("plan_reset"), None, Style::Text, Size::S, dirty && !busy).clicked();
             });
-        });
+        }
         if reset {
             self.load(&c.snap.view, c.cfg, true);
         }
@@ -566,6 +781,160 @@ impl Plan {
             }),
         }
     }
+}
+
+/// One row: the name, the stepper and the tools on a line while they fit (the web UI's grid),
+/// wrapping onto more lines in a narrow window; a started block's progress under them.
+fn row_ui(ui: &mut Ui, r: &mut Row, v: &RowView) -> Option<RowAct> {
+    let s = Theme::get(ui.ctx()).scheme;
+    // A planned segment: a light tint of the tertiary colour, as on Today.
+    let fill = if r.seg { over(s.surface, s.tertiary_container, 0.28) } else { s.surface_container_low };
+    let mut act = None;
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 12 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+            let w = ui.available_width();
+            // A planned segment that already ran (or runs) keeps its name and length.
+            let taken = r.seg && !v.tpl && r.started;
+            let name_on = if r.seg { !taken } else { v.tpl || !(r.started && !r.noise()) };
+            let label = format!("{} {}", if r.seg { tr("config_segment") } else { tr("plan_block_name") }, v.index + 1);
+            let limit = if r.seg { 24 } else { 40 };
+            let name = |ui: &mut Ui, r: &mut Row, width: f32| name_field(ui, Id::new(("plan-name", r.uid)), &mut r.name, width, name_on, r.seg, &label, limit, v.focus);
+            let band = |ui: &mut Ui, layout: Layout, add: &mut dyn FnMut(&mut Ui)| {
+                ui.allocate_ui_with_layout(vec2(w, LINE_H), layout, |ui| add(ui));
+            };
+            let tools_band = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+                ui.allocate_ui_with_layout(vec2(w, ICON_BTN), Layout::right_to_left(Align::Center), |ui| add(ui));
+            };
+            let ltr = Layout::left_to_right(Align::Center);
+            if w >= NAME_MIN + STEPPER_W + TOOLS_W + 2.0 * GAP {
+                // name · stepper · tools
+                band(ui, ltr, &mut |ui| {
+                    name(ui, r, w - STEPPER_W - TOOLS_W - 2.0 * GAP);
+                    stepper(ui, r, v, taken, &mut act);
+                    tools(ui, r, v, taken, &mut act);
+                });
+            } else if w >= NAME_MIN + STEPPER_W + GAP {
+                // name · stepper / tools on the right
+                band(ui, ltr, &mut |ui| {
+                    name(ui, r, w - STEPPER_W - GAP);
+                    stepper(ui, r, v, taken, &mut act);
+                });
+                tools_band(ui, &mut |ui| tools_rtl(ui, r, v, taken, &mut act));
+            } else {
+                // name / stepper · tools (or each on its own line)
+                band(ui, ltr, &mut |ui| name(ui, r, w));
+                if w >= STEPPER_W + TOOLS_W + GAP {
+                    band(ui, ltr, &mut |ui| {
+                        stepper(ui, r, v, taken, &mut act);
+                        ui.add_space(ui.available_width() - TOOLS_W);
+                        tools(ui, r, v, taken, &mut act);
+                    });
+                } else {
+                    band(ui, ltr, &mut |ui| stepper(ui, r, v, taken, &mut act));
+                    tools_band(ui, &mut |ui| tools_rtl(ui, r, v, taken, &mut act));
+                }
+            }
+            // A started block: how much of it is worked.
+            if !r.seg && r.started && !v.tpl {
+                progress(ui, r, w);
+            }
+        });
+    act
+}
+
+/// − value +: the length and what it runs in (a segment: "segment · not study").
+fn stepper(ui: &mut Ui, r: &Row, v: &RowView, taken: bool, act: &mut Option<RowAct>) {
+    let ctx = ui.ctx().clone();
+    let theme = Theme::get(&ctx);
+    let s = theme.scheme;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let unit = tr("overlay_min");
+        let (less_on, more_on, step) = if r.seg {
+            (r.minutes > SEG_STEP && !taken, r.minutes + SEG_STEP <= MAX_SEG && !taken, SEG_STEP)
+        } else {
+            (r.minutes > v.min, r.minutes + STEP <= MAX_BLOCK, STEP)
+        };
+        let less = ui.add(IconButton::new(Icon::Remove).enabled(less_on).tooltip(format!("{} {step} {unit}", tr("plan_less_by"))).id_salt(("plan-less", r.uid)));
+        let (big, small) = if r.seg {
+            let small = if taken {
+                if r.done { tr("plan_done") } else { tr("stats_running") }
+            } else {
+                tr("plan_segment_not_study")
+            };
+            (format!("{} {unit}", r.minutes), small.to_string())
+        } else {
+            let p = parts(r.minutes, v.seg_min).iter().map(u32::to_string).collect::<Vec<_>>().join(" + ");
+            (hours_label(r.minutes), format!("{p} {unit}"))
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(VALUE_W, ICON_BTN), Sense::hover());
+        let bump = anim::f32(&ctx, row_id(r.uid, "bump"), 1.0, theme.motion.fast_spatial);
+        let value = TypeStyle { size: 18.0, line_height: 24.0, weight: 400, tracking: 0.0 };
+        let g = nikgob_md3e::typography::scale_galley(&line(ui, &big, value, VALUE_W), bump);
+        ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 12.0 - g.size().y / 2.0), g, s.on_surface);
+        let g = line(ui, &small, TypeRole::BodySmall.style(), VALUE_W);
+        ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 32.0 - g.size().y / 2.0), g, s.on_surface_variant);
+        let more = ui.add(IconButton::new(Icon::Add).enabled(more_on).tooltip(format!("{} {step} {unit}", tr("plan_more_by"))).id_salt(("plan-more", r.uid)));
+        if less.clicked() {
+            *act = Some(RowAct::Minus);
+        }
+        if more.clicked() {
+            *act = Some(RowAct::Plus);
+        }
+    });
+}
+
+/// Up, down, remove.
+fn tools(ui: &mut Ui, r: &Row, v: &RowView, taken: bool, act: &mut Option<RowAct>) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for a in [RowAct::Up, RowAct::Down, RowAct::Remove] {
+            tool(ui, r, v, taken, a, act);
+        }
+    });
+}
+
+/// [`tools`] in a right-to-left line.
+fn tools_rtl(ui: &mut Ui, r: &Row, v: &RowView, taken: bool, act: &mut Option<RowAct>) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    for a in [RowAct::Remove, RowAct::Down, RowAct::Up] {
+        tool(ui, r, v, taken, a, act);
+    }
+}
+
+fn tool(ui: &mut Ui, r: &Row, v: &RowView, taken: bool, a: RowAct, act: &mut Option<RowAct>) {
+    let can_remove = r.seg || v.tpl || !r.touched() || r.noise();
+    let (icon, on, tip, salt) = match a {
+        RowAct::Up => (Icon::Up, v.index > 0, tr("plan_up"), "plan-up"),
+        RowAct::Down => (Icon::Down, v.index + 1 < v.count, tr("plan_down"), "plan-down"),
+        _ => (Icon::Delete, can_remove, if taken { tr("plan_it_leaves_the_plan_but_stays") } else { tr("plan_remove") }, "plan-del"),
+    };
+    if ui.add(IconButton::new(icon).enabled(on).tooltip(tip).id_salt((salt, r.uid))).clicked() {
+        *act = Some(a);
+    }
+}
+
+/// The worked part of a started block: a thin bar and "58 of 90 min".
+fn progress(ui: &mut Ui, r: &Row, w: f32) {
+    let s = Theme::get(ui.ctx()).scheme;
+    let done = r.done_min();
+    let text = format!("{done} {} {} {}{}", tr("dialog_of"), r.minutes, tr("overlay_min"), if r.done { tr("plan_suffix_done") } else { "" });
+    let g = line(ui, &text, TypeRole::BodySmall.style(), w * 0.6);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.center().y - 2.0), pos2(rect.right() - g.size().x - GAP, rect.center().y + 2.0));
+    // The web UI's track: a little of the primary colour in the highest container.
+    ui.painter().rect_filled(bar, CornerRadius::same(2), over(s.surface_container_highest, s.primary, 0.16));
+    let f = (done as f32 / r.minutes.max(1) as f32).clamp(0.0, 1.0);
+    if f > 0.0 {
+        let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * f, bar.bottom()));
+        ui.painter().rect_filled(fill, CornerRadius::same(2), s.primary);
+    }
+    ui.painter().galley(pos2(rect.right() - g.size().x, rect.center().y - g.size().y / 2.0), g, s.on_surface_variant);
 }
 
 /// After a save: on success the screen reloads from the state and config it left.

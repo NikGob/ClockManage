@@ -11,10 +11,13 @@ use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use clockmanage_core::view::View;
 use clockmanage_core::Config;
+use std::collections::HashSet;
+
+use egui::emath::TSTransform;
 use egui::text::LayoutJob;
-use egui::{Align, Color32, Layout, Ui};
-use nikgob_md3e::components::{Button, IconButton, InputChip, LoadingIndicator, Style, Switch, TextField};
-use nikgob_md3e::{Icon, Theme, TypeRole};
+use egui::{pos2, vec2, Align, Color32, CornerRadius, Layout, Margin, Rect, Response, Sense, Ui, UiBuilder};
+use nikgob_md3e::components::{anim, Button, IconButton, InputChip, LoadingIndicator, Size, Style, Switch, TextField};
+use nikgob_md3e::{Icon, Theme, TypeRole, TypeStyle};
 
 use super::dialogs::EmergencyDialog;
 use crate::app::Ctx;
@@ -39,6 +42,8 @@ pub struct Block {
     /// Emergency accesses today when the dialog opened from here: one more means it opened.
     emergency_from: Option<usize>,
     hero: padlock::Hero,
+    /// The chips on screen ("list|name"): one that wasn't there pops in.
+    chips: Option<HashSet<String>>,
 }
 
 /// One of the three lists on the screen.
@@ -121,7 +126,11 @@ impl Block {
             c.say(tr!("blocking_emergency_access_for_min_logged", emergency_min = c.cfg.emergency_min));
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Hover layers and focus rings at the edges stay whole.
+            let clip = ui.clip_rect();
+            ui.set_clip_rect(clip.expand2(vec2(16.0, 0.0)));
             ui.set_max_width(ui.available_width().min(READABLE));
+            ui.spacing_mut().item_spacing.y = 0.0;
             self.hero.show(ui, c, &v);
             self.lists(ui, c, &ctx, &v);
             self.break_access(ui, c, &ctx, &v);
@@ -137,6 +146,7 @@ impl Block {
         self.emergency_from = None;
         // The lock may have gone on meanwhile: no click on the way back.
         self.hero = padlock::Hero::default();
+        self.chips = None;
     }
 
     pub fn config_changed(&mut self) {
@@ -211,9 +221,18 @@ impl Block {
         let fill = s.surface_container_low;
         // During the lock the lists only grow.
         let locked = v.lock.base && v.lock.reason != "completed";
+        // Chips that came since the last frame pop in; the first look doesn't animate.
+        let mut now: HashSet<String> = HashSet::new();
+        for list in [List::Sites, List::Apps, List::Phone] {
+            now.extend(list.of(self.cfg(c)).iter().map(|n| chip_key(list, n)));
+        }
+        let before = self.chips.replace(now.clone()).unwrap_or_else(|| now.clone());
+        for key in now.difference(&before) {
+            anim::fraction_starts_at(ctx, egui::Id::new(("cm-block-chip", key)), 0.0);
+        }
 
         section(ui, tr("blocking_sites"));
-        widgets::surface(ui, fill, |ui| {
+        pad_surface(ui, fill, |ui| {
             self.list(ui, c, ctx, List::Sites, locked);
             ui.add_space(12.0);
             self.add_row(ui, c, ctx, List::Sites, tr("blocking_add_site"), tr("blocking_reddit_com_or_youtube_com_shorts"), fill);
@@ -222,32 +241,31 @@ impl Block {
             let st = TypeRole::BodyMedium.style();
             let mut job = LayoutJob::default();
             job.append(&format!("{} ", tr("blocking_a_path_like")), 0.0, st.text_format(muted));
-            job.append("youtube.com/shorts", 0.0, st.with_weight(700).text_format(muted));
+            job.append("youtube.com/shorts", 0.0, st.with_weight(700).text_format(s.on_surface));
             job.append(&format!(" {}", tr("blocking_closes_only_that_section_the_rest")), 0.0, st.text_format(muted));
             job.wrap.max_width = ui.available_width();
             ui.add(egui::Label::new(job).wrap());
             ui.add_space(12.0);
             divider(ui);
-            ui.add_space(4.0);
+            ui.add_space(12.0);
             let mut on = self.cfg(c).restart_firefox;
             let mut changed = false;
-            row(
-                ui,
-                96.0,
-                |ui| {
-                    widgets::text(ui, TypeRole::BodyLarge, tr("blocking_restart_firefox_when_the_lock_starts"), s.on_surface);
-                },
-                |ui| {
-                    changed = ui.add(Switch::new(&mut on).label(tr("blocking_restart_firefox_when_the_lock_starts"))).changed();
-                    ui.add_space(8.0);
-                    // A restart takes seconds: the button waits for it.
-                    if self.firefox.is_some() {
-                        ui.add(LoadingIndicator::new().size(40.0));
-                    } else if ui.add(IconButton::new(Icon::Refresh).tooltip(tr("blocking_restart_firefox_now"))).clicked() {
-                        self.firefox = Some(Job::start(c, ctx, app::restart_firefox));
-                    }
-                },
-            );
+            let firefox = &mut self.firefox;
+            // The label switches it too, as the web UI's <label for>.
+            let text = row(ui, tr("blocking_restart_firefox_when_the_lock_starts"), None, ICON_BTN + 8.0 + SWITCH_W, true, |ui| {
+                changed = ui.add(Switch::new(&mut on).label(tr("blocking_restart_firefox_when_the_lock_starts"))).changed();
+                ui.add_space(8.0);
+                // A restart takes seconds: the button waits for it.
+                if firefox.is_some() {
+                    ui.add(LoadingIndicator::new().size(ICON_BTN));
+                } else if ui.add(IconButton::new(Icon::Refresh).tooltip(tr("blocking_restart_firefox_now"))).clicked() {
+                    *firefox = Some(Job::start(c, ctx, app::restart_firefox));
+                }
+            });
+            if text.clicked() {
+                on = !on;
+                changed = true;
+            }
             if changed {
                 let mut next = self.cfg(c).clone();
                 next.restart_firefox = on;
@@ -256,7 +274,7 @@ impl Block {
         });
 
         section(ui, tr("blocking_apps"));
-        widgets::surface(ui, fill, |ui| {
+        pad_surface(ui, fill, |ui| {
             self.list(ui, c, ctx, List::Apps, locked);
             ui.add_space(12.0);
             self.add_row(ui, c, ctx, List::Apps, tr("blocking_add_an_app_process_name"), "Steam.exe", fill);
@@ -265,7 +283,7 @@ impl Block {
         });
 
         section(ui, tr("blocking_phone_apps"));
-        widgets::surface(ui, fill, |ui| {
+        pad_surface(ui, fill, |ui| {
             self.list(ui, c, ctx, List::Phone, locked);
             ui.add_space(12.0);
             self.add_row(ui, c, ctx, List::Phone, tr("blocking_add_android_package_name"), "com.zhiliaoapp.musically", fill);
@@ -281,15 +299,49 @@ impl Block {
             widgets::muted(ui, tr("blocking_empty"));
             return;
         }
+        let motion = Theme::get(ctx).motion;
         let mut remove = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            for (i, name) in items.iter().enumerate() {
-                if InputChip::new(name.clone()).removable(!locked).id_salt((list as usize, i, name)).show(ui).removed {
-                    remove = Some(i);
-                }
+        // Rows of 32 dp chips, 8 apart either way, laid out here: a wrapping egui layout centres
+        // each chip on a shorter line and the rows end up closer than that.
+        const CHIP_H: f32 = nikgob_md3e::components::chip::HEIGHT;
+        let avail = ui.available_width();
+        // A chip's width: its label, the padding, the remove button.
+        let widths: Vec<f32> = items.iter().map(|n| ui.painter().layout_job(TypeRole::LabelLarge.style().job(n.clone(), Color32::PLACEHOLDER)).size().x + if locked { 32.0 } else { 50.0 }).collect();
+        let mut rows: Vec<Vec<usize>> = vec![];
+        let mut x = f32::INFINITY;
+        for (i, w) in widths.iter().enumerate() {
+            if x + 8.0 + w > avail {
+                rows.push(vec![]);
+                x = -8.0;
             }
-        });
+            x += 8.0 + w;
+            if let Some(r) = rows.last_mut() {
+                r.push(i);
+            }
+        }
+        for (n, row) in rows.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(8.0);
+            }
+            ui.allocate_ui_with_layout(vec2(avail, CHIP_H), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for &i in row {
+                    let name = &items[i];
+                    // A new chip grows in from 80 % (the web UI's chip-in).
+                    let k = anim::fraction(ctx, egui::Id::new(("cm-block-chip", chip_key(list, name))), 1.0, motion.fast_spatial);
+                    let at = ui.cursor().min + vec2(widths[i] / 2.0, CHIP_H / 2.0);
+                    let scale = 0.8 + 0.2 * k;
+                    let t = TSTransform::new(at.to_vec2() * (1.0 - scale), scale);
+                    let out = ui.with_visual_transform(t, |ui| {
+                        ui.multiply_opacity(k.clamp(0.0, 1.0));
+                        InputChip::new(name.clone()).removable(!locked).id_salt((list as usize, i, name)).show(ui)
+                    });
+                    if out.inner.removed {
+                        remove = Some(i);
+                    }
+                }
+            });
+        }
         if let Some(i) = remove {
             let mut next = self.cfg(c).clone();
             let l = list.of_mut(&mut next);
@@ -300,29 +352,32 @@ impl Block {
         }
     }
 
-    /// The field and "Add" under a list; Enter adds too.
+    /// The field and "Add" under a list; Enter adds too. A narrow window puts the button
+    /// under the field.
     #[allow(clippy::too_many_arguments)]
     fn add_row(&mut self, ui: &mut Ui, c: &Ctx<'_>, ctx: &egui::Context, list: List, label: &str, hint: &str, fill: Color32) {
         let focus = self.focus == Some(list);
         if focus {
             self.focus = None;
         }
+        let w = ui.available_width();
+        let add_label = tr("blocking_add");
+        let stacked = w - button_w(ui, add_label) - 8.0 < 200.0;
+        let field_w = if stacked { w } else { w - button_w(ui, add_label) - 8.0 };
         let mut add = false;
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                add |= ui.add(Button::new(tr("blocking_add")).icon(Icon::Add).style(Style::Tonal)).clicked();
-                ui.add_space(8.0);
-                let w = ui.available_width();
-                let out = TextField::new(&mut self.inputs[list as usize], label)
-                    .outlined()
-                    .placeholder(hint)
-                    .background(fill)
-                    .width(w)
-                    .request_focus(focus)
-                    .id_salt(("cm-block-add", list as usize))
-                    .show(ui);
-                add |= out.submitted;
-            });
+        let layout = if stacked { Layout::top_down(Align::Max) } else { Layout::left_to_right(Align::Center) };
+        ui.allocate_ui_with_layout(vec2(w, 56.0), layout, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let out = TextField::new(&mut self.inputs[list as usize], label)
+                .outlined()
+                .placeholder(hint)
+                .background(fill)
+                .width(field_w)
+                .request_focus(focus)
+                .id_salt(("cm-block-add", list as usize))
+                .show(ui);
+            add |= out.submitted;
+            add |= ui.add(Button::new(add_label).icon(Icon::Add).style(Style::Tonal).id_salt(("cm-block-add-btn", list as usize))).clicked();
         });
         let val = self.inputs[list as usize].trim().to_owned();
         if add && !val.is_empty() {
@@ -345,18 +400,14 @@ impl Block {
             d += &tr!("blocking_turns_on_before_the_study_day", day_end = v.day_end);
         }
         let mut changed = false;
-        widgets::surface(ui, s.surface_container_low, |ui| {
-            row(
-                ui,
-                60.0,
-                |ui| {
-                    widgets::text(ui, TypeRole::BodyLarge, tr("blocking_open_blocked_things_in_the_break"), s.on_surface);
-                    widgets::muted(ui, &d);
-                },
-                |ui| {
-                    changed = ui.add(Switch::new(&mut on).enabled(enabled).label(tr("blocking_open_blocked_things_in_the_break"))).changed();
-                },
-            );
+        setting_surface(ui, s.surface_container_low, |ui| {
+            let text = row(ui, tr("blocking_open_blocked_things_in_the_break"), Some(&d), SWITCH_W, enabled, |ui| {
+                changed = ui.add(Switch::new(&mut on).enabled(enabled).label(tr("blocking_open_blocked_things_in_the_break"))).changed();
+            });
+            if text.clicked() {
+                on = !on;
+                changed = true;
+            }
         });
         if changed {
             let mut next = self.cfg(c).clone();
@@ -376,19 +427,12 @@ impl Block {
         } else {
             tr("blocking_available_only_while_the_lock_is")
         };
+        let label = tr("blocking_emergency");
         let mut open = false;
-        widgets::surface(ui, s.surface_container_low, |ui| {
-            row(
-                ui,
-                170.0,
-                |ui| {
-                    widgets::text(ui, TypeRole::BodyLarge, &format!("{} {min} {}", tr("blocking_open_everything_for"), tr("blocking_minutes")), s.on_surface);
-                    widgets::muted(ui, d);
-                },
-                |ui| {
-                    open = ui.add(Button::new(tr("blocking_emergency")).icon(Icon::Warning).style(Style::Outlined).enabled(v.can.emergency)).clicked();
-                },
-            );
+        setting_surface(ui, s.surface_container_low, |ui| {
+            row(ui, &format!("{} {min} {}", tr("blocking_open_everything_for"), tr("blocking_minutes")), Some(d), button_w(ui, label), false, |ui| {
+                open = danger_button(ui, label, v.can.emergency).clicked();
+            });
         });
         if open {
             self.emergency_from = Some(v.emergency_count);
@@ -397,46 +441,115 @@ impl Block {
     }
 }
 
+/// The chip's key among all the lists.
+fn chip_key(list: List, name: &str) -> String {
+    format!("{}|{name}", list as usize)
+}
+
+/// The switch's width and an icon button's, for the rows that hold them.
+const SWITCH_W: f32 = nikgob_md3e::components::switch::TRACK_WIDTH;
+const ICON_BTN: f32 = 40.0;
+
+/// The width of a kit button with an icon and this label (Size::S).
+fn button_w(ui: &Ui, label: &str) -> f32 {
+    let text = ui.painter().layout_job(TypeRole::LabelLarge.style().job(label, Color32::PLACEHOLDER)).size().x;
+    text + 2.0 * Size::S.side_padding() + Size::S.button_icon() + Size::S.gap()
+}
+
 /// "Good to know": how the lock holds on this system, browsers, Shorts.
 fn good_to_know(ui: &mut Ui) {
     let s = Theme::get(ui.ctx()).scheme;
     section(ui, tr("blocking_good_to_know"));
     let first = if cfg!(target_os = "linux") { tr("blocking_quit_is_off_during_study_and") } else { tr("blocking_the_app_runs_as_administrator_it") };
-    for t in [first, tr("blocking_chrome_edge_brave_and_yandex_pick"), tr("blocking_shorts_opened_by_a_click_inside")] {
-        ui.horizontal_top(|ui| {
-            ui.add_space(4.0);
-            widgets::text(ui, TypeRole::BodyMedium, "•", s.on_surface_variant);
-            ui.add_space(4.0);
-            ui.vertical(|ui| widgets::text(ui, TypeRole::BodyMedium, t, s.on_surface_variant));
-        });
-        ui.add_space(4.0);
+    let w = ui.available_width();
+    for (i, t) in [first, tr("blocking_chrome_edge_brave_and_yandex_pick"), tr("blocking_shorts_opened_by_a_click_inside")].into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(8.0);
+        }
+        // A bullet list with the lines hanging after the bullet, as the web UI's <ul>.
+        let (g, shift) = para(ui, t, TypeRole::BodyMedium.style(), s.on_surface_variant, w - 20.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+        let (b, _) = para(ui, "•", TypeRole::BodyMedium.style(), s.on_surface_variant, 20.0);
+        ui.painter().galley(pos2(rect.left() + 6.0, rect.top() + shift), b, s.on_surface_variant);
+        ui.painter().galley(pos2(rect.left() + 20.0, rect.top() + shift), g, s.on_surface_variant);
     }
 }
 
-/// A section heading with the room above it.
+/// A section heading with the room above it (the web UI's `.section > h2`).
 fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(24.0);
-    widgets::heading(ui, title);
-    ui.add_space(8.0);
+    let s = Theme::get(ui.ctx()).scheme;
+    ui.add_space(24.0 + 8.0);
+    ui.label(TypeRole::TitleSmall.emphasized().rich(title, s.primary));
+    ui.add_space(8.0 + 4.0);
+}
+
+/// A surface holding a list (the web UI's `.surface.pad`).
+fn pad_surface(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(28)).inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+}
+
+/// A surface holding a setting row (the web UI's `.surface` with a `.setting`).
+fn setting_surface(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(28)).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
 }
 
 /// A thin line between parts of a surface.
 fn divider(ui: &mut Ui) {
     let s = Theme::get(ui.ctx()).scheme;
-    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(r, 0.0, s.outline_variant);
 }
 
-/// A setting: text on the left, wrapping; its controls on the right (`controls_w` wide).
-fn row(ui: &mut Ui, controls_w: f32, text: impl FnOnce(&mut Ui), controls: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - controls_w - 16.0).max(120.0);
-        ui.vertical(|ui| {
-            ui.set_width(w);
-            text(ui);
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), controls);
-    });
+/// A paragraph wrapped at `width`, to be painted in `color`; with how much lower to paint it
+/// so its glyphs sit in the middle of their lines.
+fn para(ui: &Ui, text: &str, style: TypeStyle, color: Color32, width: f32) -> (std::sync::Arc<egui::Galley>, f32) {
+    let format = style.text_format(color);
+    let shift = nikgob_md3e::typography::para_shift(ui.ctx(), &format);
+    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = width.max(1.0);
+    (ui.painter().layout_job(job), shift)
+}
+
+/// A setting: its title and description on the left, wrapping, and its controls on the right
+/// (`controls_w` wide), both centred on the row. Returns the text's response: a `clickable`
+/// text works its switch, as a label does.
+fn row(ui: &mut Ui, title: &str, desc: Option<&str>, controls_w: f32, clickable: bool, controls: impl FnOnce(&mut Ui)) -> Response {
+    let s = Theme::get(ui.ctx()).scheme;
+    let w = ui.available_width();
+    let text_w = (w - controls_w - 16.0).max(120.0);
+    let (t, t_shift) = para(ui, title, TypeRole::BodyLarge.style(), s.on_surface, text_w);
+    let d = desc.filter(|d| !d.is_empty()).map(|d| para(ui, d, TypeRole::BodyMedium.style(), s.on_surface_variant, text_w));
+    let text_h = t.size().y + d.as_ref().map_or(0.0, |(g, _)| 2.0 + g.size().y);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, text_h.max(ICON_BTN)), Sense::hover());
+    let top = rect.center().y - text_h / 2.0;
+    let text_rect = Rect::from_min_size(pos2(rect.left(), top), vec2(text_w, text_h));
+    let resp = ui.interact(text_rect, ui.id().with(("cm-block-row", title)), if clickable { Sense::click() } else { Sense::hover() });
+    let t_h = t.size().y;
+    ui.painter().galley(pos2(rect.left(), top + t_shift), t, s.on_surface);
+    if let Some((g, shift)) = d {
+        ui.painter().galley(pos2(rect.left(), top + t_h + 2.0 + shift), g, s.on_surface_variant);
+    }
+    let cr = Rect::from_min_max(pos2(rect.right() - controls_w, rect.top()), rect.max);
+    ui.scope_builder(UiBuilder::new().max_rect(cr).layout(Layout::right_to_left(Align::Center)), controls);
+    resp
+}
+
+/// The web UI's outlined danger button: the error colour on the outline style.
+fn danger_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
+    let ctx = ui.ctx().clone();
+    let theme = Theme::get(&ctx);
+    let mut danger = theme;
+    danger.scheme.on_surface_variant = theme.scheme.error;
+    Theme::set(&ctx, danger);
+    let r = ui.add(Button::new(label).icon(Icon::Warning).style(Style::Outlined).enabled(enabled).id_salt("cm-block-emergency"));
+    Theme::set(&ctx, theme);
+    r
 }
 
 /// The hero's title and line: what the lock does now and until when.
@@ -482,6 +595,10 @@ fn hero_text(v: &View, c: &Ctx<'_>) -> (bool, &'static str, String) {
             "not_study_day" => off.to_owned(),
             _ => String::new(),
         };
+    }
+    // "The lock comes back in 09:58" ends without a stop: the warnings after it start a sentence.
+    if (!meta.admin || meta.blocker_error.is_some()) && p.ends_with(padlock::LEFT) {
+        p.push('.');
     }
     if !meta.admin {
         p += if cfg!(target_os = "linux") { tr("blocking_warning_sites_are_not_blocked_install") } else { tr("blocking_warning_the_app_runs_without_administrator") };

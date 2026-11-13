@@ -3,11 +3,13 @@
 
 use clockmanage_core::i18n::tr;
 use clockmanage_core::view::View;
-use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
-use nikgob_md3e::{with_opacity, Theme, TypeRole};
+use std::sync::Arc;
+
+use egui::{pos2, vec2, Color32, CornerRadius, Galley, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use nikgob_md3e::components::anim;
+use nikgob_md3e::{with_opacity, Theme, TypeRole, TypeStyle};
 
 use crate::app::Ctx;
-use crate::widgets;
 
 /// Where the countdown goes in the hero's line (replaced every frame).
 pub const LEFT: &str = "\u{1}";
@@ -18,6 +20,14 @@ const CLICK_DELAY: f64 = 0.18;
 const CLICK_SECS: f64 = 0.46;
 const HALO_SECS: f64 = 0.7;
 const TEXT_SECS: f64 = 0.32;
+/// The padlock's square, and the room between it and the text.
+const ART: f32 = 72.0;
+const GAP: f32 = 20.0;
+
+/// A paragraph of the hero, painted in the colour it is given.
+fn para(ui: &Ui, text: &str, style: TypeStyle, width: f32) -> (Arc<Galley>, f32) {
+    super::para(ui, text, style, Color32::PLACEHOLDER, width)
+}
 
 #[derive(Default)]
 pub struct Hero {
@@ -33,7 +43,8 @@ pub struct Hero {
 
 impl Hero {
     pub fn show(&mut self, ui: &mut Ui, c: &Ctx<'_>, v: &View) {
-        let theme = Theme::get(ui.ctx());
+        let ctx = ui.ctx().clone();
+        let theme = Theme::get(&ctx);
         let s = theme.scheme;
         let reduced = theme.reduced_motion;
         let now = ui.input(|i| i.time);
@@ -46,6 +57,10 @@ impl Hero {
         } else {
             (s.surface_container, s.on_surface)
         };
+        // The colours change with the lock, not in a flash.
+        let id = egui::Id::new("cm-block-hero");
+        let bg = anim::color(&ctx, id.with("bg"), bg, theme.motion.default_effects);
+        let fg = anim::color(&ctx, id.with("fg"), fg, theme.motion.default_effects);
         if self.seen && on && !self.was_on && !reduced {
             self.click_at = Some(now);
         }
@@ -61,37 +76,53 @@ impl Hero {
 
         egui::Frame::new().fill(bg).corner_radius(CornerRadius::same(28)).inner_margin(egui::Margin::same(24)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                self.art(ui, on, bg, fg, reduced, now);
-                ui.vertical(|ui| {
-                    // A new text slides in; the countdown alone doesn't move it.
-                    if let Some(at) = self.text_at {
-                        let k = ((now - at) / TEXT_SECS).clamp(0.0, 1.0) as f32;
-                        if k >= 1.0 {
-                            self.text_at = None;
-                        } else {
-                            ui.multiply_opacity(1.0 - (1.0 - k).powi(3));
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                    widgets::text(ui, TypeRole::HeadlineMedium, h, fg);
-                    if !p.is_empty() {
-                        ui.add_space(4.0);
-                        widgets::text(ui, TypeRole::BodyLarge, &p.replace(LEFT, &super::left(v)), with_opacity(fg, 0.85));
-                    }
-                    if v.emergency_count > 0 {
-                        ui.add_space(4.0);
-                        widgets::text(ui, TypeRole::BodyMedium, &format!("{} {}", tr("blocking_emergency_accesses_today"), v.emergency_count), fg);
-                    }
-                });
-            });
+            let w = ui.available_width();
+            // Narrow: the padlock over the text instead of beside it.
+            let beside = w - ART - GAP >= 200.0;
+            let text_w = if beside { w - ART - GAP } else { w };
+            let title = para(ui, h, TypeRole::HeadlineMedium.style(), text_w);
+            let line = (!p.is_empty()).then(|| para(ui, &p.replace(LEFT, &super::left(v)), TypeRole::BodyLarge.style(), text_w));
+            let count = (v.emergency_count > 0).then(|| para(ui, &format!("{} {}", tr("blocking_emergency_accesses_today"), v.emergency_count), TypeRole::BodyMedium.style(), text_w));
+            let text_h = title.0.size().y + [&line, &count].iter().filter_map(|g| g.as_ref()).map(|(g, _)| 4.0 + g.size().y).sum::<f32>();
+            let (art, text) = if beside {
+                let (rect, _) = ui.allocate_exact_size(vec2(w, text_h.max(ART)), egui::Sense::hover());
+                let art = Rect::from_center_size(pos2(rect.left() + ART / 2.0, rect.center().y), Vec2::splat(ART));
+                (art, pos2(rect.left() + ART + GAP, rect.center().y - text_h / 2.0))
+            } else {
+                let (rect, _) = ui.allocate_exact_size(vec2(w, ART + 16.0 + text_h), egui::Sense::hover());
+                (Rect::from_min_size(rect.min, Vec2::splat(ART)), pos2(rect.left(), rect.top() + ART + 16.0))
+            };
+            self.art(ui, art, on, bg, fg, reduced, now);
+            // A new text slides in from the left; the countdown alone doesn't move it.
+            let mut painter = ui.painter().clone();
+            let mut at = text;
+            if let Some(start) = self.text_at {
+                let k = ((now - start) / TEXT_SECS).clamp(0.0, 1.0) as f32;
+                if k >= 1.0 {
+                    self.text_at = None;
+                } else {
+                    let e = 1.0 - (1.0 - k).powi(3);
+                    painter.multiply_opacity(e);
+                    at.x -= 8.0 * (1.0 - e);
+                    ctx.request_repaint();
+                }
+            }
+            let mut y = at.y;
+            for (i, (g, shift)) in [Some(title), line, count].into_iter().flatten().enumerate() {
+                if i > 0 {
+                    y += 4.0;
+                }
+                let h = g.size().y;
+                let color = if i == 1 && !p.is_empty() { with_opacity(fg, 0.85) } else { fg };
+                painter.galley(pos2(at.x, y + shift), g, color);
+                y += h;
+            }
         });
     }
 
     /// The padlock in its rounded square (a circle while locked); the shackle swings open.
-    fn art(&mut self, ui: &mut Ui, on: bool, bg: Color32, fg: Color32, reduced: bool, now: f64) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), egui::Sense::hover());
+    #[allow(clippy::too_many_arguments)]
+    fn art(&mut self, ui: &mut Ui, rect: Rect, on: bool, bg: Color32, fg: Color32, reduced: bool, now: f64) {
         let ctx = ui.ctx().clone();
         let id = ui.id().with("cm-padlock");
         let secs = if reduced { 0.0 } else { 0.3 };
