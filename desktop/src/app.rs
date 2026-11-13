@@ -124,6 +124,7 @@ pub struct App {
     hidden: bool,
     mini: crate::mini::Mini,
     overlay: crate::overlay::Overlay,
+    tz_dialog: crate::screens::settings::TimeZoneDialog,
 }
 
 impl App {
@@ -146,6 +147,7 @@ impl App {
             theme_key: None,
             titlebar: crate::titlebar::TitleBar::default(),
             hidden,
+            tz_dialog: Default::default(),
         }
     }
 
@@ -307,6 +309,8 @@ impl eframe::App for App {
             ui.add_space(12.0);
             let mut c = Ctx { shared: &self.shared, snap: &snap, cfg: &self.cfg, jobs: &self.jobs, navigate: &mut navigate, bridge: &self.bridge };
             self.screens.show(self.route, ui, &mut c);
+            // The first start asks which clock the day goes by.
+            self.tz_dialog.show(ui.ctx(), &c);
         });
         if let Some(r) = navigate {
             if r != self.route {

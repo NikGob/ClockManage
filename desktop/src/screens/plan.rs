@@ -48,7 +48,6 @@ pub fn summary(plan: &[PlanBlock]) -> String {
 
 /// Open the plan screen on the template of `kind` (Settings → a day type's plan): call it,
 /// then navigate to [`super::Route::Plan`].
-#[allow(dead_code)] // Settings' "edit the template" links call it.
 pub fn open_template(ctx: &egui::Context, kind: DayKind) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(TAB_KEY), kind));
 }
