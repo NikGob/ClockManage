@@ -14,8 +14,10 @@
 //! - `snap:path.png` saves a picture of the main window and goes on; `snap_mini:path.png` and
 //!   `snap_card:path.png` save the mini timer's and the full-screen card's;
 //! - backend steps: `start_day`, `pause`, `resume`, `next`, `end_segment`, `back_start`,
+//!   `lay_down`, `untimed` (the running segment counts up),
 //!   `segment:Name[:minutes]`, `queue:Name[:minutes]`, `minutes:n` (the running segment's
-//!   length), `card:await|break|block|nope` (a preview of the card), `mini` (the mini timer on),
+//!   length), `ago:n` (the running phase and a pause started n minutes earlier),
+//!   `card:await|break|block|nope` (a preview of the card), `mini` (the mini timer on),
 //!   `meals_wake` (the Meals thread on: it reads the picks saved in the folder's `meals.json`).
 
 use std::collections::VecDeque;
@@ -23,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use clockmanage_backend::{app, Shared};
+use clockmanage_core::day::Phase;
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, ViewportId};
 
 use crate::screens::Route;
@@ -273,6 +276,8 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
         "resume" => app::resume(s),
         "next" => app::start_next(s, None),
         "end_segment" => app::end_segment(s),
+        "lay_down" => app::lay_down(s),
+        "untimed" => app::set_segment_mode(s, true),
         "back_start" => app::back_start(s),
         "segment" | "queue" => app::start_segments(s, pick(&mut p)),
         "minutes" => app::set_segment_minutes(s, a.parse().unwrap_or(30)).map(|_| ()),
@@ -284,6 +289,31 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
         "meals_wake" => {
             clockmanage_backend::meals::wake(s);
             Ok(())
+        }
+        // The running phase (and a pause) as if it had started `a` minutes earlier: progress on
+        // the ring, a finished part, a segment over its time. The ticker moves the phase on.
+        "ago" => {
+            let ms = a.parse::<i64>().unwrap_or(10) * 60_000;
+            s.mutate(|g, _| {
+                let d = &mut g.day;
+                match &mut d.phase {
+                    Phase::Work { since: Some(t), .. } | Phase::Break { since: Some(t), .. } => *t -= ms,
+                    Phase::Await { since, .. } | Phase::Lunch { since, .. } => *since -= ms,
+                    Phase::Segment { rec, .. } => {
+                        if let Some(r) = d.segments.get_mut(*rec) {
+                            r.start -= ms;
+                            if let Some(l) = &mut r.lay_at {
+                                *l -= ms;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(p) = &mut d.pause {
+                    p.since -= ms;
+                }
+                Ok(())
+            })
         }
         other => Err(format!("unknown step {other}")),
     }

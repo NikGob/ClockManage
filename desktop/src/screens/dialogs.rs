@@ -1,15 +1,55 @@
-//! Modal dialogs several screens open: the segment picker, emergency access, the day end.
+//! Modal dialogs several screens open: the segment picker, emergency access, the day end, the
+//! single timer. Laid out as the web UI's: a headline, the text, the fields, and the actions at
+//! the bottom right — the main one filled, with its icon.
 
 use clockmanage_backend::app::{self, SegmentPick};
+use clockmanage_core::clock::{self, MIN};
 use clockmanage_core::config::SegmentType;
+use clockmanage_core::day::SingleCfg;
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
-use egui::{Context, Ui};
-use nikgob_md3e::components::{Button, Dialog, DialogAction, FilterChip, InputChip, Size, Style, TextField};
-use nikgob_md3e::{Icon, Theme, TypeRole};
+use clockmanage_core::view::View;
+use egui::text::LayoutJob;
+use egui::{Color32, Context, Event, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use nikgob_md3e::components::{paint, Dialog, IconButton, InputChip, Radii, Size, Switch, TextField};
+use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole, TypeStyle};
 
+use super::today::btn::{self, Big, Look, Spec};
 use crate::app::Ctx;
-use crate::widgets;
+use crate::widgets::{self, dur};
+
+/// A paragraph laid out from `job`, wrapped to the width.
+fn para(ui: &mut Ui, mut job: LayoutJob) {
+    job.wrap.max_width = ui.available_width();
+    // Glyphs in the middle of each row's line box.
+    let shift = job.sections.first().map_or(0.0, |s| nikgob_md3e::typography::para_shift(ui.ctx(), &s.format));
+    let g = ui.painter().layout_job(job);
+    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+    ui.painter().galley(r.min + Vec2::new(0.0, shift), g, Color32::PLACEHOLDER);
+}
+
+/// Plain text in a role and a colour, wrapped.
+fn text(ui: &mut Ui, role: TypeRole, t: &str, color: Color32) {
+    para(ui, LayoutJob::single_section(t.to_owned(), role.style().text_format(color)));
+}
+
+/// The actions row: `(label, icon, look)`; the last one is the main one. Returns the index clicked.
+fn actions(ui: &mut Ui, id: &str, items: &[(&str, Option<Icon>, Look, bool)], danger_last: bool, grow_first: bool) -> Option<usize> {
+    let s = Theme::get(ui.ctx()).scheme;
+    ui.add_space(24.0);
+    let n = items.len();
+    let specs = items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, icon, look, enabled))| {
+            let colors = if danger_last && i + 1 == n { btn::danger(&s) } else { btn::colors(*look, &s, None) };
+            let mut spec = Spec::new(Id::new((id, i)), label, Big::M, *look, colors).enabled(*enabled);
+            spec.icon = *icon;
+            spec
+        })
+        .collect();
+    btn::actions(ui, specs, grow_first)
+}
 
 /// One picked segment, its length changeable before the start.
 #[derive(Clone)]
@@ -39,9 +79,6 @@ impl SegmentDialog {
     }
 
     pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
-        if !self.open {
-            return;
-        }
         let v = &c.snap.view;
         let tz = c.snap.meta.tz_offset_min;
         let running = v.phase.kind == "segment";
@@ -60,94 +97,197 @@ impl SegmentDialog {
         let types: Vec<SegmentType> = c.snap.meta.segments.clone();
         let mut open = self.open;
         let mut drop: Option<usize> = None;
-        let out = Dialog::new("cm-segment", headline)
-            .icon(Icon::Coffee)
-            .supporting(supporting)
-            .action(tr("ui_cancel"))
-            .action_with(DialogAction::new(ok_label).enabled(!self.picks.is_empty()))
-            .max_width(560.0)
-            .show_with(ctx, &mut open, |ui| {
-                let s = Theme::get(ui.ctx()).scheme;
-                // What already waits behind the running segment: each can be taken out.
-                if !v.phase.queue.is_empty() {
-                    widgets::muted(ui, tr("dialog_already_queued"));
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, q) in v.phase.queue.iter().enumerate() {
-                            if InputChip::new(q.clone()).removable(true).id_salt(("q", i)).show(ui).removed {
-                                drop = Some(i);
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
-                ui.horizontal(|ui| {
-                    if ui.add(FilterChip::new(tr("dialog_timed"), !self.stopwatch).icon(Icon::Schedule).one_of()).clicked() {
-                        self.stopwatch = false;
-                    }
-                    if ui.add(FilterChip::new(tr("dialog_untimed"), self.stopwatch).icon(Icon::Timer).one_of()).clicked() {
-                        self.stopwatch = true;
-                    }
-                });
-                ui.add_space(8.0);
+        let mut picked: Option<usize> = None;
+        let out = Dialog::new("cm-segment", headline).supporting(supporting).show_with(ctx, &mut open, |ui| {
+            let s = Theme::get(ui.ctx()).scheme;
+            ui.add_space(16.0);
+            // What already waits behind the running segment: each can be taken out.
+            if !v.phase.queue.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    for t in &types {
-                        let icon = if t.alarm { Icon::Alarm } else if t.open_access { Icon::Restaurant } else { Icon::Coffee };
-                        let label = tr!("dialog_type_minutes", name = t.name, minutes = t.minutes);
-                        if ui.add(Button::new(label).icon(icon).style(Style::Tonal).size(Size::S)).clicked() {
-                            let prep = if self.stopwatch { 0 } else { t.prep() };
-                            self.picks.push(Pick { name: t.name.clone(), minutes: t.minutes, max: t.max(), prep, stopwatch: self.stopwatch });
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    ui.label(TypeRole::BodyMedium.style().rich(tr("dialog_already_queued"), s.on_surface_variant));
+                    for (i, q) in v.phase.queue.iter().enumerate() {
+                        if InputChip::new(q.clone()).removable(true).id_salt(("q", i)).show(ui).removed {
+                            drop = Some(i);
                         }
                     }
                 });
-                ui.add_space(12.0);
-                if self.picks.is_empty() {
-                    widgets::muted(ui, if self.stopwatch { tr("dialog_a_stopwatch_counting_up_no_end") } else { tr("dialog_tap_a_type_several_are_fine") });
-                }
-                let mut at = start_at;
-                let mut remove = None;
+                ui.add_space(16.0);
+            }
+            // How it counts: down from its length, or up without an end.
+            if let Some(sw) = segmented(ui, "cm-seg-mode", &[(tr("dialog_timed"), Icon::Schedule), (tr("dialog_untimed"), Icon::Timer)], usize::from(self.stopwatch)) {
+                self.stopwatch = sw == 1;
+            }
+            ui.add_space(16.0);
+            // The types: lunch, a nap, a walk…
+            let specs: Vec<(String, Icon)> = types
+                .iter()
+                .map(|t| {
+                    let lunch = t.name.to_lowercase().starts_with(&tr("config_lunch").to_lowercase());
+                    let icon = if t.alarm { Icon::Alarm } else if lunch || t.open_access { Icon::Restaurant } else { Icon::Coffee };
+                    (tr!("dialog_type_minutes", name = t.name, minutes = t.minutes), icon)
+                })
+                .collect();
+            picked = wrap_buttons(ui, "cm-seg-type", &specs, Look::Tonal, &s);
+            ui.add_space(16.0);
+            // The picks, one after another, until when each runs.
+            if self.picks.is_empty() {
+                text(ui, TypeRole::BodyMedium, if self.stopwatch { tr("dialog_a_stopwatch_counting_up_no_end") } else { tr("dialog_tap_a_type_several_are_fine") }, s.on_surface_variant);
+            }
+            let mut at = start_at;
+            let mut remove = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                let n = self.picks.len();
                 for (i, p) in self.picks.iter_mut().enumerate() {
-                    at += i64::from(if p.stopwatch { 0 } else { p.prep } + p.minutes) * 60_000;
-                    ui.horizontal(|ui| {
-                        let name = if p.stopwatch { format!("{} {}", p.name, tr("mini_untimed")) } else { tr!("dialog_type_minutes", name = p.name, minutes = p.minutes) };
-                        ui.label(TypeRole::TitleSmall.style().rich(name, s.on_surface));
-                        if !p.stopwatch {
-                            ui.label(TypeRole::BodySmall.style().rich(tr!("dialog_until", time = widgets::hm(at, tz)), s.on_surface_variant));
-                            let less = ui.add(nikgob_md3e::components::IconButton::new(Icon::Remove).size(Size::Xs).enabled(p.minutes > 5).tooltip(tr!("today_minus_min", min = 5)));
-                            let more = ui.add(nikgob_md3e::components::IconButton::new(Icon::Add).size(Size::Xs).enabled(p.minutes < p.max).tooltip(tr!("today_plus_min", min = 5)));
-                            if less.clicked() {
-                                p.minutes = (p.minutes.div_ceil(5) * 5).saturating_sub(5).max(5);
-                            }
-                            if more.clicked() {
-                                p.minutes = (p.minutes / 5 * 5 + 5).min(p.max);
-                            }
-                        }
-                        if ui.add(nikgob_md3e::components::IconButton::new(Icon::Close).size(Size::Xs).tooltip(tr("blocking_remove"))).clicked() {
-                            remove = Some(i);
-                        }
+                    at += i64::from(if p.stopwatch { 0 } else { p.prep } + p.minutes) * MIN;
+                    let r = egui::Frame::new()
+                        .stroke(Stroke::new(1.0, s.outline_variant))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin { left: 12, right: 4, top: 2, bottom: 2 })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let label = if p.stopwatch {
+                                    format!("{} {}", p.name, tr("mini_untimed"))
+                                } else {
+                                    let prep = if p.prep > 0 { tr!("dialog_to_get_ready", prep_min = p.prep) } else { String::new() };
+                                    format!("{} {} {}{prep}", p.name, p.minutes, tr("overlay_min"))
+                                };
+                                ui.label(TypeStyle::new(14.0, 20.0, 500, 0.1).rich(label, s.on_surface));
+                                if !p.stopwatch {
+                                    ui.label(TypeRole::BodySmall.style().rich(tr!("dialog_until", time = widgets::hm(at, tz)), s.on_surface_variant));
+                                    let less = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).enabled(p.minutes > 5).tooltip(tr!("today_minus_min", min = 5)).id_salt(("less", i)));
+                                    let more = ui.add(IconButton::new(Icon::Add).size(Size::Xs).enabled(p.minutes < p.max).tooltip(tr!("today_plus_min", min = 5)).id_salt(("more", i)));
+                                    if less.clicked() {
+                                        p.minutes = (p.minutes.div_ceil(5) * 5).saturating_sub(5).max(5);
+                                    }
+                                    if more.clicked() {
+                                        p.minutes = (p.minutes / 5 * 5 + 5).min(p.max);
+                                    }
+                                }
+                                if ui.add(IconButton::new(Icon::Close).size(Size::Xs).tooltip(tr("blocking_remove")).id_salt(("rm", i))).clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        });
+                    let _ = r;
+                    if i + 1 < n {
+                        ui.label(TypeRole::BodyLarge.style().rich("→", s.on_surface_variant));
+                    }
+                }
+            });
+            if let Some(i) = remove {
+                self.picks.remove(i);
+            }
+            let acts = [(tr("ui_cancel"), None, Look::Text, true), (ok_label, Some(Icon::Play), Look::Filled, !self.picks.is_empty())];
+            match actions(ui, "cm-seg-act", &acts, false, false) {
+                Some(0) => self.open = false,
+                Some(_) => {
+                    let items: Vec<SegmentPick> = self.picks.iter().map(|p| SegmentPick { name: p.name.clone(), minutes: Some(p.minutes), stopwatch: p.stopwatch }).collect();
+                    let names = self.picks.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(" → ");
+                    let queued = running || work;
+                    c.run_say(move |s| {
+                        app::start_segments(s, items)?;
+                        Ok(names + if queued { tr("today_suffix_queued") } else { tr("today_countdown_started") })
                     });
+                    self.open = false;
                 }
-                if let Some(i) = remove {
-                    self.picks.remove(i);
-                }
-            });
-        if let Some(i) = drop {
-            c.run(move |s| app::drop_queued(s, i));
+                None => {}
+            }
+        });
+        if let Some(i) = picked.and_then(|i| types.get(i)) {
+            let prep = if self.stopwatch { 0 } else { i.prep() };
+            self.picks.push(Pick { name: i.name.clone(), minutes: i.minutes, max: i.max().max(i.minutes), prep, stopwatch: self.stopwatch });
         }
-        if out.action == Some(1) {
-            let items: Vec<SegmentPick> = self.picks.iter().map(|p| SegmentPick { name: p.name.clone(), minutes: Some(p.minutes), stopwatch: p.stopwatch }).collect();
-            let names = self.picks.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(" → ");
-            let queued = running || work;
-            c.run_say(move |s| {
-                app::start_segments(s, items)?;
-                Ok(names + if queued { tr("today_suffix_queued") } else { tr("today_countdown_started") })
-            });
+        if let Some(i) = drop {
+            c.run_say(move |s| app::drop_queued(s, i).map(|()| tr("dialog_removed_from_the_queue").to_owned()));
+        }
+        if out.dismissed || !self.open {
             open = false;
         }
         self.open = open;
     }
 }
 
-/// Emergency access: the long phrase from the settings opens everything for a few minutes.
+/// A segmented button (the web's `.segmented`): an outlined pill cut into parts, the picked one
+/// filled. Returns the part clicked.
+fn segmented(ui: &mut Ui, id: &str, parts: &[(&str, Icon)], picked: usize) -> Option<usize> {
+    let s = Theme::get(ui.ctx()).scheme;
+    let style = TypeStyle::new(14.0, 20.0, 600, 0.1);
+    let widths: Vec<f32> = parts.iter().map(|(l, _)| ui.painter().layout_job(style.job((*l).to_owned(), Color32::WHITE)).size().x + 32.0 + 28.0).collect();
+    let total: f32 = widths.iter().sum();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 40.0), Sense::hover());
+    let mut x = rect.left();
+    let mut clicked = None;
+    for (i, ((label, icon), w)) in parts.iter().zip(&widths).enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, 40.0));
+        let resp = ui.interact(r, Id::new((id, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let radii = match (i, parts.len()) {
+            (0, 1) => Radii::all(20.0),
+            (0, _) => Radii::sides(20.0, 0.0),
+            (i, n) if i + 1 == n => Radii::sides(0.0, 20.0),
+            _ => Radii::all(0.0),
+        };
+        let on = i == picked;
+        let fg = if on { s.on_secondary_container } else { s.on_surface };
+        if on {
+            paint::container(ui.painter(), r, radii, s.secondary_container, Stroke::NONE);
+        }
+        paint::state_layer(ui.painter(), r, radii, fg, if resp.hovered() { 0.08 } else { 0.0 });
+        let g = ui.painter().layout_job(style.job((*label).to_owned(), fg));
+        let cw = 20.0 + 8.0 + g.size().x;
+        let cx = r.center().x - cw * 0.5;
+        icon.widget(false, fg, 20.0).paint_at(ui, Rect::from_min_size(Pos2::new(cx, r.center().y - 10.0), Vec2::splat(20.0)));
+        ui.painter().galley(Pos2::new(cx + 28.0, r.center().y - g.size().y * 0.5), g, fg);
+        if i > 0 {
+            ui.painter().line_segment([Pos2::new(r.left(), r.top()), Pos2::new(r.left(), r.bottom())], Stroke::new(1.0, s.outline));
+        }
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+        x += w;
+    }
+    paint::container(ui.painter(), rect.shrink(0.5), Radii::all(20.0), Color32::TRANSPARENT, Stroke::new(1.0, s.outline));
+    clicked
+}
+
+/// Buttons that wrap into rows, 8 apart. Returns the index clicked.
+fn wrap_buttons(ui: &mut Ui, id: &str, items: &[(String, Icon)], look: Look, s: &ColorScheme) -> Option<usize> {
+    let width = ui.available_width();
+    let ws: Vec<f32> = items.iter().map(|(l, _)| btn::width(ui, l, true, Big::M, look)).collect();
+    let mut rows: Vec<Vec<usize>> = vec![];
+    let mut rw = 0.0;
+    for (i, w) in ws.iter().enumerate() {
+        match rows.last_mut() {
+            Some(r) if rw + 8.0 + w <= width => {
+                r.push(i);
+                rw += 8.0 + w;
+            }
+            _ => {
+                rows.push(vec![i]);
+                rw = *w;
+            }
+        }
+    }
+    let h = rows.len() as f32 * 48.0 - 8.0;
+    let (area, _) = ui.allocate_exact_size(Vec2::new(width, h.max(0.0)), Sense::hover());
+    let mut clicked = None;
+    for (ri, row) in rows.iter().enumerate() {
+        let mut x = area.left();
+        for &i in row {
+            let r = Rect::from_min_size(Pos2::new(x, area.top() + ri as f32 * 48.0), Vec2::new(ws[i], 40.0));
+            if btn::paint(ui, r, Spec::new(Id::new((id, i)), &items[i].0, Big::M, look, btn::colors(look, s, None)).icon(items[i].1)).clicked() {
+                clicked = Some(i);
+            }
+            x += ws[i] + 8.0;
+        }
+    }
+    clicked
+}
+
+/// Emergency access: the long phrase from the settings, typed by hand, opens everything for a
+/// few minutes.
 #[derive(Default)]
 pub struct EmergencyDialog {
     open: bool,
@@ -161,87 +301,227 @@ impl EmergencyDialog {
     }
 
     pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
-        if !self.open {
-            return;
-        }
         let cfg = c.cfg;
         let count = c.snap.view.emergency_count;
-        let mut supporting = format!(
-            "{} {} {}{}",
-            tr("dialog_opens_everything_blocked_for"),
-            cfg.emergency_min,
-            tr("blocking_minutes"),
-            tr("dialog_then_the_lock_comes_back_by")
-        );
-        if count > 0 {
-            supporting += &tr!("dialog_time_s_today_already", count_today = count);
-        }
-        let mut open = self.open;
-        let ok = normalize(&self.phrase) == normalize(&cfg.emergency_phrase);
-        let phrase_hint = cfg.emergency_phrase.clone();
-        let out = Dialog::new("cm-emergency", tr("blocking_emergency_access"))
-            .icon(Icon::Warning)
-            .supporting(supporting)
-            .action(tr("ui_cancel"))
-            .action_with(DialogAction::new(tr("android_main_open_access")).enabled(ok))
-            .max_width(560.0)
-            .show_with(ctx, &mut open, |ui| {
-                let s = Theme::get(ui.ctx()).scheme;
-                widgets::text(ui, TypeRole::BodyMedium, &phrase_hint, s.on_surface_variant);
-                ui.add_space(8.0);
-                let _ = TextField::new(&mut self.phrase, tr("android_main_emergency_phrase")).outlined().request_focus(true).show(ui);
+        let target: Vec<char> = norm(&cfg.emergency_phrase).chars().collect();
+        // No shortcuts: pasting is off while the dialog is up.
+        if self.open {
+            let pasted = ctx.input_mut(|i| {
+                let before = i.events.len();
+                i.events.retain(|e| !matches!(e, Event::Paste(_)));
+                before != i.events.len()
             });
-        if out.action == Some(1) {
-            let phrase = self.phrase.clone();
-            c.run(move |s| app::emergency(s, phrase).map(|_| ()));
+            if pasted {
+                c.say(tr("dialog_pasting_is_off_type_it_by"));
+            }
+        }
+        let typed: Vec<char> = norm(&self.phrase).chars().collect();
+        let same = typed.iter().zip(&target).take_while(|(a, b)| a == b).count();
+        let ok = typed == target;
+        let mut open = self.open;
+        let out = Dialog::new("cm-emergency", tr("blocking_emergency_access")).show_with(ctx, &mut open, |ui| {
+            let s = Theme::get(ui.ctx()).scheme;
+            ui.add_space(16.0);
+            let body = TypeRole::BodyMedium.style();
+            let mut job = LayoutJob::default();
+            job.append(&format!("{} ", tr("dialog_opens_everything_blocked_for")), 0.0, body.text_format(s.on_surface));
+            job.append(&format!("{} {}", cfg.emergency_min, tr("blocking_minutes")), 0.0, body.with_weight(600).text_format(s.on_surface));
+            let mut tail = tr("dialog_then_the_lock_comes_back_by").to_owned();
+            if count > 0 {
+                tail += &tr!("dialog_time_s_today_already", count_today = count);
+            }
+            job.append(&format!("{tail}."), 0.0, body.text_format(s.on_surface));
+            para(ui, job);
+            ui.add_space(16.0);
+            text(ui, TypeRole::LabelMedium, tr("dialog_type_the_phrase_by_hand_character"), s.on_surface_variant);
+            ui.add_space(8.0);
+            // The phrase to copy, by eye.
+            egui::Frame::new().fill(s.surface_container_highest).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                text(ui, TypeRole::BodyLarge, &cfg.emergency_phrase, s.on_surface);
+            });
+            ui.add_space(16.0);
+            let mut count_line = format!("{same} {} {}", tr("dialog_of"), target.len());
+            let wrong = same < typed.len();
+            if wrong {
+                count_line += &format!("{}{}", tr("dialog_mistake_at_character"), same + 1);
+            }
+            let field = TextField::new(&mut self.phrase, tr("dialog_phrase")).outlined().request_focus(true).id_salt("cm-emergency-phrase");
+            let field = if wrong { field.error(count_line) } else { field.supporting(count_line) };
+            let _ = field.show(ui);
+            let open_for = format!("{} {} {}", tr("dialog_open_for"), cfg.emergency_min, tr("overlay_min"));
+            let acts = [(tr("dialog_never_mind_back_to_work"), None, Look::Text, true), (open_for.as_str(), Some(Icon::LockOpen), Look::Filled, ok)];
+            match actions(ui, "cm-emergency-act", &acts, true, false) {
+                Some(0) => self.open = false,
+                Some(_) => {
+                    let phrase = self.phrase.clone();
+                    c.run(move |s| app::emergency(s, phrase).map(|_| ()));
+                    self.open = false;
+                }
+                None => {}
+            }
+        });
+        if out.dismissed || !self.open {
             open = false;
         }
         self.open = open;
     }
 }
 
-/// The phrase as compared: case, spaces and «ё» don't matter (as in the backend).
-fn normalize(s: &str) -> String {
-    s.to_lowercase().replace('ё', "е").split_whitespace().collect::<Vec<_>>().join(" ")
+/// The phrase as compared: spaces don't matter (as in the backend).
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A one-off day end for today: "HH:MM" typed in.
+/// A one-off day end for today, later when there is no time or earlier to finish sooner: the
+/// time, a reason for the log, and whether the rest of the plan fits before it.
 #[derive(Default)]
 pub struct DayEndDialog {
     open: bool,
     time: String,
+    reason: String,
 }
 
 impl DayEndDialog {
-    pub fn open(&mut self, now: &str) {
+    pub fn open(&mut self, v: &View) {
         self.open = true;
-        self.time = now.to_owned();
+        self.time = v.day_end.clone();
+        self.reason.clear();
     }
 
     pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
-        if !self.open {
-            return;
-        }
         let v = &c.snap.view;
+        // Minutes after the day's midnight; up to 02:00 counts as the night after.
+        let midnight = v.day_end_at - i64::from(v.day_end_min) * MIN;
+        let target = clock::parse_hm(self.time.trim()).map(|m| midnight + i64::from(if m <= 120 { m + 1440 } else { m }) * MIN);
+        let f = &v.forecast;
+        let (fit, bad) = match target {
+            None => (tr("dialog_enter_a_time").to_owned(), true),
+            Some(ts) if ts <= v.now => (tr("dialog_that_time_has_passed").to_owned(), true),
+            Some(_) if f.work_left_ms <= 0 => (tr("dialog_todays_plan_is_already_closed").to_owned(), false),
+            Some(ts) => {
+                let margin = ts - f.finish_at;
+                let fit = if margin >= 0 { tr!("dialog_fits_spare", spare = dur(margin)) } else { tr!("dialog_too_long", over = dur(-margin)) };
+                (tr!("dialog_left_of_study_of_breaks", work_left_ms = dur(f.work_left_ms), breaks_left_ms = dur(f.breaks_left_ms), fit = fit), false)
+            }
+        };
         let mut open = self.open;
         let supporting = format!("{} {}{}", tr("dialog_today_only_the_setting_stays"), v.day_end_base, tr("dialog_the_lock_the_timers_and_the"));
-        let out = Dialog::new("cm-dayend", tr("dialog_day_end"))
-            .icon(Icon::Alarm)
-            .supporting(supporting)
-            .action(tr("ui_cancel"))
-            .action(tr("overlay_save"))
-            .show_with(ctx, &mut open, |ui: &mut Ui| {
-                let _ = TextField::new(&mut self.time, tr("dialog_day_end")).outlined().placeholder("23:00").show(ui);
-            });
-        if out.action == Some(1) {
-            let time = self.time.trim().to_owned();
+        let mut submit: Option<String> = None;
+        let out = Dialog::new("cm-dayend", tr("dialog_day_end")).supporting(supporting).show_with(ctx, &mut open, |ui| {
+            let s = Theme::get(ui.ctx()).scheme;
+            ui.add_space(16.0);
+            let half = ((ui.available_width() - 16.0) * 0.5).max(160.0);
+            let out = TextField::new(&mut self.time, tr("dialog_day_end_field")).outlined().placeholder("23:00").supporting(tr("dialog_later_than_now_and_no_later")).width(half.min(ui.available_width())).request_focus(true).id_salt("cm-dayend-time").show(ui);
+            ui.add_space(12.0);
+            let _ = TextField::new(&mut self.reason, tr("dialog_reason_for_the_log_optional")).outlined().id_salt("cm-dayend-reason").show(ui);
+            ui.add_space(12.0);
+            text(ui, TypeRole::BodyMedium, &fit, if bad { s.error } else { s.on_surface });
+            let back = format!("{} {}", tr("dialog_back_to"), v.day_end_base);
+            let mut acts: Vec<(&str, Option<Icon>, Look, bool)> = vec![];
+            if v.day_end_changed {
+                acts.push((&back, None, Look::Text, true));
+            }
+            acts.push((tr("ui_cancel"), None, Look::Text, true));
+            acts.push((tr("overlay_save"), Some(Icon::Check), Look::Filled, !bad));
+            let n = acts.len();
+            match actions(ui, "cm-dayend-act", &acts, false, v.day_end_changed) {
+                Some(i) if i + 1 == n => submit = Some(self.time.trim().to_owned()),
+                Some(0) if v.day_end_changed => submit = Some(v.day_end_base.clone()),
+                Some(_) => self.open = false,
+                None if out.submitted && !bad => submit = Some(self.time.trim().to_owned()),
+                None => {}
+            }
+        });
+        if let Some(time) = submit {
+            let reason = Some(self.reason.trim().to_owned()).filter(|r| !r.is_empty());
             c.run_say(move |s| {
-                let r = app::set_day_end(s, time, None)?;
+                let r = app::set_day_end(s, time, reason)?;
+                let changed = r.get("changed").and_then(serde_json::Value::as_bool).unwrap_or(true);
+                if !changed {
+                    return Ok(tr("today_the_day_end_didnt_change").to_owned());
+                }
                 let new = r.get("new").and_then(|x| x.as_str()).unwrap_or_default().to_owned();
-                Ok(tr!("today_todays_day_end_settings_untouched", new = new, r = ""))
+                let night = r.get("new_is_next_day").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                Ok(tr!("today_todays_day_end_settings_untouched", new = new, r = if night { tr("settings_night") } else { "" }))
             });
+            self.open = false;
+        }
+        if out.dismissed || !self.open {
             open = false;
         }
         self.open = open;
     }
+}
+
+/// "Один таймер": no day plan, work and a break in rounds until stopped.
+pub struct SingleDialog {
+    open: bool,
+    work: String,
+    brk: String,
+    has_break: bool,
+    block: bool,
+}
+
+impl Default for SingleDialog {
+    fn default() -> Self {
+        Self { open: false, work: "45".into(), brk: "10".into(), has_break: true, block: true }
+    }
+}
+
+impl SingleDialog {
+    pub fn open(&mut self) {
+        *self = Self { open: true, ..Self::default() };
+    }
+
+    pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
+        let mut open = self.open;
+        let mut start = false;
+        let out = Dialog::new("cm-single", tr("dialog_single_timer")).supporting(tr("dialog_no_day_plan_work_a_break")).show_with(ctx, &mut open, |ui| {
+            let s = Theme::get(ui.ctx()).scheme;
+            ui.add_space(16.0);
+            let half = ((ui.available_width() - 16.0) * 0.5).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let _ = TextField::new(&mut self.work, tr("dialog_work_min")).outlined().width(half).request_focus(true).id_salt("cm-single-work").show(ui);
+                let _ = TextField::new(&mut self.brk, tr("dialog_break_min")).outlined().width(half).enabled(self.has_break).id_salt("cm-single-break").show(ui);
+            });
+            ui.add_space(16.0);
+            toggle_line(ui, tr("dialog_break_after_work"), &mut self.has_break, "cm-single-hb", &s);
+            ui.add_space(8.0);
+            toggle_line(ui, tr("dialog_block_distractions"), &mut self.block, "cm-single-block", &s);
+            let acts = [(tr("ui_cancel"), None, Look::Text, true), (tr("mini_start"), Some(Icon::Play), Look::Filled, true)];
+            match actions(ui, "cm-single-act", &acts, false, false) {
+                Some(0) => self.open = false,
+                Some(_) => start = true,
+                None => {}
+            }
+        });
+        if start {
+            match self.work.trim().parse::<u32>() {
+                Ok(work) if (1..=240).contains(&work) => {
+                    let break_min = if self.has_break { self.brk.trim().parse::<u32>().unwrap_or(10).clamp(1, 120) } else { 0 };
+                    let cfg = SingleCfg { work_min: work, break_min, block: self.block };
+                    c.run(move |s| app::start_single(s, cfg));
+                    self.open = false;
+                }
+                _ => c.say(tr("dialog_work_is_1_to_240_minutes")),
+            }
+        }
+        if out.dismissed || !self.open {
+            open = false;
+        }
+        self.open = open;
+    }
+}
+
+/// A label with a switch at the right end.
+fn toggle_line(ui: &mut Ui, label: &str, on: &mut bool, id: &str, s: &ColorScheme) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(40.0);
+        ui.label(TypeRole::BodyLarge.style().rich(label, s.on_surface));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(Switch::new(on).label(label).id_salt(id));
+        });
+    });
 }
