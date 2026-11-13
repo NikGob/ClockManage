@@ -4,7 +4,7 @@ import { applyTheme } from '../theme.js';
 import { run, snack, menu, WEEKDAYS, WEEKDAYS_FULL, KINDS, kindLabel, planSummary, hm, isoShift, rangeLabel } from '../ui.js';
 import { tr, LOCALE, dec } from '../i18n.js';
 import { NIKGOB } from '../logo.js';
-import { utcLabel, tzOptions } from './dialogs.js';
+import { utcLabel, tzOptions, autolockLaterDialog } from './dialogs.js';
 
 const SWATCHES = [
   ['#2E7D32', tr('settings_green')], ['#00796B', tr('settings_teal')], ['#1565C0', tr('settings_blue')], ['#5E35B1', tr('settings_purple')],
@@ -307,7 +307,11 @@ export function mountSettings(root, ctx) {
             const k = KINDS.find((x) => x.id === id);
             const p = cfg.profiles[id];
             const label = `${tr('settings_autolock_before_the_start')}: ${k.label}`;
-            return `<div class="setting sub"><div class="grow"><div class="t">${k.label}</div>${p.block ? '' : `<div class="d">${tr('settings_no_lock_on_such_a_day')}</div>`}</div>
+            // A later one (or off) typed in with the phrase waits for the next day.
+            const next = p.autolock_next;
+            const nextLine = next ? `<div class="d">${next.min == null ? tr('settings_from_the_next_day_off') : tr('settings_from_the_next_day_time', { time: hm(next.min) })}
+              <button class="btn text interactive" data-autolock-cancel="${id}" aria-label="${esc(tr('settings_cancel_the_change_for_the_next'))}">${tr('ui_cancel')}</button></div>` : '';
+            return `<div class="setting sub"><div class="grow"><div class="t">${k.label}</div>${p.block ? '' : `<div class="d">${tr('settings_no_lock_on_such_a_day')}</div>`}${nextLine}</div>
               ${p.autolock ? `<div class="field"><input type="time" data-autolock="${id}" value="${hm(p.autolock_min)}" aria-label="${esc(label)}"></div>` : ''}
               ${sw(`profiles.${id}.autolock`, p.autolock, label, 'autolock')}</div>`;
           }).join('')}
@@ -515,6 +519,9 @@ export function mountSettings(root, ctx) {
       const to = box.querySelector('#off-to');
       if (to && offFrom) { to.min = offFrom; if (to.value < offFrom) { to.value = offFrom; offTo = offFrom; } }
     } else if (t.dataset.sw) {
+      const off = /^profiles\.(full|light)\.autolock$/.exec(t.dataset.sw);
+      // Turning the autolock off takes the phrase and waits for the next day.
+      if (off && !t.checked) { autolockLater(off[1], null); return; }
       pulse = `[data-sw="${t.dataset.sw}"]`;
       save((c) => setPath(c, t.dataset.sw, t.checked));
     } else if (t.dataset.segname !== undefined) {
@@ -550,6 +557,8 @@ export function mountSettings(root, ctx) {
     if (t.id === 'dayend') [cur, set] = [cfg.day_end_min, (c, v) => { c.day_end_min = v; }];
     else if (t.dataset.autolock) {
       const id = t.dataset.autolock;
+      // Later takes the phrase and waits for the next day; earlier saves at once.
+      if (m > cfg.profiles[id].autolock_min) { t.defaultValue = t.value; autolockLater(id, m); return; }
       [cur, set] = [cfg.profiles[id].autolock_min, (c, v) => { c.profiles[id].autolock_min = v; }];
     } else if (t.id === 'nightuntil') [cur, set] = [cfg.night_start.until_min, (c, v) => { c.night_start.until_min = v; }];
     else return;
@@ -559,6 +568,17 @@ export function mountSettings(root, ctx) {
     if (v !== cur) save((c) => set(c, v));
     else if (hm(cur) !== t.value) render();
   }
+  // A later autolock (or off, `min` null): the phrase dialog; cancelled, the screen shows today's again.
+  let asking = false;
+  async function autolockLater(id, min) {
+    if (asking) return;
+    asking = true;
+    const saved = await autolockLaterDialog(cfg, id, KINDS.find((x) => x.id === id).label, min);
+    asking = false;
+    if (saved) { cfg = saved; snack(tr('settings_the_autolock_changes_from_the_next')); }
+    render();
+  }
+
   box.addEventListener('focusout', (e) => {
     // A field a re-render removed loses focus too: that is not the user leaving it.
     if (e.target.type === 'time' && e.target.isConnected) commitTime(e.target);
@@ -572,6 +592,10 @@ export function mountSettings(root, ctx) {
     if (t.dataset.day !== undefined) pickKind(t);
     else if (t.id === 'off-add') addTimeOff();
     else if (t.dataset.offDel) dropTimeOff(t.dataset.offDel);
+    else if (t.dataset.autolockCancel) {
+      const saved = await run(() => call('autolock_cancel', { profile: t.dataset.autolockCancel }), t);
+      if (saved) { cfg = saved; snack(tr('settings_the_change_for_the_next_day')); render(); }
+    }
     else if (t.dataset.step) {
       const path = t.dataset.step;
       pulse = `[data-step="${path}"][data-d="${t.dataset.d}"]`;

@@ -107,7 +107,7 @@ A small always-on-top pill with the countdown and one button that does the right
 
 ### Autolock before the day starts
 
-Most time gets lost *before* the first block: one more video, one more chat. So on Full and Light days the block list goes on by itself at **13:00** if you haven't pressed **Start day** yet — sites, apps and the paired phone, as during a block. Five minutes before, a notice warns you. It holds until **Start day** (then the day's usual rules take over) or the day end, which meanwhile only moves later; only emergency access opens it early. Start before 13:00 and nothing happens. The day log records when it went on and how many minutes later the day started — the *start delay*. A restart or a power cut doesn't drop it. The time, or off, is set per profile in *Settings → Study day → Autolock before the start*, or ask Claude (`set_autolock`); a day off never has one.
+Most time gets lost *before* the first block: one more video, one more chat. So on Full and Light days the block list goes on by itself at **13:00** if you haven't pressed **Start day** yet — sites, apps and the paired phone, as during a block. Five minutes before, a notice warns you. It holds until **Start day** (then the day's usual rules take over) or the day end, which meanwhile only moves later; only emergency access opens it early. Start before 13:00 and nothing happens. The day log records when it went on and how many minutes later the day started — the *start delay*. A restart or a power cut doesn't drop it. The time is set per profile in *Settings → Study day → Autolock before the start*, or ask Claude (`set_autolock`); a day off never has one. An earlier time applies at once. A later time, or turning it off, takes the emergency phrase typed by hand and starts only the next day: today keeps its time, the change goes to the day's log, and until then *Settings* shows it under the profile with **Cancel**. Claude can only move it earlier.
 
 ### Food that fits your diet
 
@@ -148,14 +148,14 @@ Then just talk:
 | Tool | What it does |
 |---|---|
 | `get_session_state` | what's running now: block, part, break or segment, time left, whether the lock is on |
-| `get_today_stats` | actual time per block, journal hours, pauses, segments, notes, the autolock and the start delay — today or any `date` |
+| `get_today_stats` | actual time per block, journal hours, pauses, segments, notes, the autolock, the start delay and later autolocks set with the phrase — today or any `date` |
 | `get_week_stats` | journal hours for a week by subject and day, with a ready TSV |
 | `get_plan` | today's plan, all templates (with their autolock time), the weekday schedule, the next 7 days (time off shows as such), today's autolock and the time off ahead |
 | `set_plan` | replace today's plan or set one for a future date; reorder anything, close a started block "as is" |
 | `set_template` · `set_week_schedule` | edit the Full / Light / Day off templates and which weekday gets which |
 | `set_day_end` | move today's day end once, with a reason for the log |
 | `set_night_start` | the night start guard: until when it's night, whether after the day end too, how long to hold — or off |
-| `set_autolock` | the autolock of the Full or Light profile: a time like 13:00, or off |
+| `set_autolock` | the autolock of the Full or Light profile, earlier only: a time like 13:00 (later or off is yours, with the emergency phrase) |
 | `set_time_off` | time off from study for any dates — days off with no plan and no lock — or take it out again |
 | `set_block_note` | save your line about a block |
 | `finish_block` | close the current block at the time worked — two steps, needs your explicit "yes" |
@@ -173,6 +173,8 @@ The rules hold for the agent too: it can't erase worked time, can't shrink the b
 ## Android companion
 
 A native app under a megabyte. Pair it on the same Wi-Fi: **Settings → Phone → Pair a phone** on the PC, **Find PC** and the PIN on the phone. It looks like the PC and speaks its language — the same colours, light or dark, and four pages under a navigation bar (swipe or tap): **Today** with the timer in a wavy ring on a card that changes colour with the phase, **Plan** with the current block highlighted, **Blocking** and **Settings** (the PC, notifications, the language, the version). It shows the timer and the plan, pauses and starts parts, opens access during a lunch, keeps counting when offline, rings at the end of a break, has a home-screen widget — and blocks the chosen apps and the PC's sites on the phone through Accessibility (the app walks you through turning it on, including Android 13+'s *Allow restricted settings* for an app installed outside Google Play). While the phone's screen is on it stays connected to the PC, so a lock started there closes the app on screen within a second; the autolock and the end of an access window come on time even offline. When you update the desktop app, the phone offers the update itself over Wi-Fi.
+
+Google Play Protect may refuse an APK opened from a browser, a messenger or a file manager (*App blocked to protect your device*): it blocks apps from those sources that ask for Accessibility. Install it from the PC over USB instead: turn on *USB debugging* in the phone's *Developer options*, connect the cable and run `adb install ClockManage-android-<version>.apk`. Or turn off *Play Store → Play Protect → ⚙ → Scan apps with Play Protect* for the install and turn it back on afterwards.
 
 ## iPhone companion
 
@@ -231,7 +233,7 @@ What works differently from Windows:
 - Browsers check the block list when a page loads: a page that was already open when the lock started, or Shorts opened by a click inside YouTube, may show until the next navigation or refresh.
 - **No start by accident at night**: before 05:00, or after the day end, **Start day** works only in the app window and takes a 2-second hold. The tray, the mini timer and the phone don't start a day then. The times and the hold are in *Settings → Study day → Start at night*, or ask Claude (`set_night_start`).
 - **Time off** (*Settings → Week*, or `set_time_off`) runs from one date through another, up to a year at once; stretches that overlap or touch merge into one, and taking out days in the middle leaves two. Time off that takes in today turns today into a day off only while it hasn't started; a running day, or one the autolock holds, stays as it is. A plan set ahead for a date in time off waits until those days are taken out.
-- **Autolock**: on Full and Light days the block list goes on at 13:00 when the day hasn't started — see [Autolock before the day starts](#autolock-before-the-day-starts). Once it is on today, changing the setting only affects the days ahead. A phone that has lost the PC learns about it on the next sync.
+- **Autolock**: on Full and Light days the block list goes on at 13:00 when the day hasn't started — see [Autolock before the day starts](#autolock-before-the-day-starts). Once it is on today, changing the setting only affects the days ahead. Later or off waits for the next day and takes the emergency phrase, whoever asks — Claude with *always* access too. A phone that has lost the PC learns about it on the next sync.
 - An administrator can undo anything by hand. The point is to make distraction inconvenient, not impossible.
 - Your data stays on your computer: `%APPDATA%\com.nikgob.clockmanage` on Windows, `~/.local/share/com.nikgob.clockmanage` on Linux (`config.json` and one JSON file per day). The day is saved every few seconds and survives a power cut: after a restart it comes back paused, and the time the PC was off is not counted. The Android phone talks to the PC over your local network only. Requests to the internet: the update check on GitHub; once you turn on Meals, Wolt's pages (the restaurants near your address) and OpenStreetMap's geocoder (when you press **Find** for an address); once you pair an iPhone, ntfy.sh (end-to-end encrypted: the day, and the picks and the diet while Meals is on) and Apple's push service.
 

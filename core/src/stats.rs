@@ -119,6 +119,21 @@ pub struct DayStats {
     pub focus_locks: Vec<FocusStats>,
     /// The autolock, when it went on this day (`None`: the day started before its time, or off).
     pub autolock: Option<AutoLockStats>,
+    /// Later autolocks (or off) typed in with the emergency phrase on this day.
+    pub autolock_changes: Vec<AutoLockChangeStats>,
+}
+
+/// A later autolock typed in with the emergency phrase.
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoLockChangeStats {
+    pub at: String,
+    pub profile: DayKind,
+    /// "13:00"; `None`: it was off.
+    pub from: Option<String>,
+    /// "15:00"; `None`: off.
+    pub to: Option<String>,
+    /// The first day it holds, "2026-09-29".
+    pub from_date: String,
 }
 
 /// "Автоблокировка с 13:00" as it ran.
@@ -253,6 +268,17 @@ pub fn day_stats(d: &DayState, tz: i32, now: clock::Ts) -> DayStats {
             day_started_at: a.started_at.map(iso),
             start_delay_min: a.start_delay_ms().map(worked_min),
         }),
+        autolock_changes: d
+            .autolock_changes
+            .iter()
+            .map(|c| AutoLockChangeStats {
+                at: iso(c.ts),
+                profile: c.profile,
+                from: c.from_min.map(fmt_hm),
+                to: c.to_min.map(fmt_hm),
+                from_date: c.from_date.format("%Y-%m-%d").to_string(),
+            })
+            .collect(),
     }
 }
 

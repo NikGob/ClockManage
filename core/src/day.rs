@@ -407,6 +407,19 @@ impl AutoLock {
     }
 }
 
+/// A later autolock (or none) typed in with the emergency phrase on this day.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AutoLockChange {
+    pub ts: Ts,
+    pub profile: DayKind,
+    /// The autolock before, minutes after midnight; `None`: off.
+    pub from_min: Option<u32>,
+    /// The new one; `None`: off.
+    pub to_min: Option<u32>,
+    /// The first day it holds.
+    pub from_date: NaiveDate,
+}
+
 /// Warn this long before the autolock goes on.
 pub const AUTOLOCK_WARN_MS: i64 = 5 * MIN;
 
@@ -551,6 +564,9 @@ pub struct DayState {
     /// The "lock in 5 minutes" warning was given for the autolock due at this time.
     #[serde(default)]
     pub autolock_warned_for: Option<Ts>,
+    /// Later autolocks typed in with the emergency phrase on this day.
+    #[serde(default)]
+    pub autolock_changes: Vec<AutoLockChange>,
     /// Events raised by a command (not by the clock), handed out with the next tick.
     #[serde(skip)]
     pub pending_events: Vec<Event>,
@@ -683,6 +699,7 @@ impl DayState {
             focus: vec![],
             autolock: None,
             autolock_warned_for: None,
+            autolock_changes: vec![],
             pending_events: vec![],
         }
     }
@@ -1329,6 +1346,32 @@ impl DayState {
         };
         self.log(now, "emergency", text);
         Ok(until)
+    }
+
+    /// The autolock of profile `k` later, or off (`min` = `None`): only with the emergency phrase,
+    /// and only from the next day (it waits in `autolock_next`). An earlier one is a plain
+    /// settings change that applies at once. Returns the first day it holds.
+    pub fn autolock_later(&mut self, now: Ts, cfg: &mut Config, k: DayKind, min: Option<u32>, phrase: &str) -> Result<NaiveDate, String> {
+        if k == DayKind::Off {
+            return Err(tr!("mcp_a_day_off_has_no_autolock"));
+        }
+        let min = min.map(|m| m.min(24 * 60 - 1));
+        let cur = cfg.autolock_min(k);
+        if !crate::config::autolock_is_later(cur, min) {
+            return Err(tr!("day_this_autolock_isnt_later_save_it"));
+        }
+        if norm_phrase(phrase) != norm_phrase(&cfg.emergency_phrase) {
+            return Err(tr!("day_the_phrase_doesnt_match_type_it"));
+        }
+        let from_date = self.date.succ_opt().unwrap_or(self.date);
+        cfg.profiles.get_mut(k).autolock_next = Some(crate::config::AutoLockNext { from: from_date, min });
+        self.autolock_changes.push(AutoLockChange { ts: now, profile: k, from_min: cur, to_min: min, from_date });
+        let text = match min {
+            Some(m) => tr!("day_autolock_later_from_the_next_day", profile = k.label(), time = fmt_hm(m)),
+            None => tr!("day_autolock_off_from_the_next_day", profile = k.label()),
+        };
+        self.log(now, "autolock", text);
+        Ok(from_date)
     }
 
     /// Block from now for `minutes`, any day. A running focus lock only moves later: a shorter
@@ -3251,5 +3294,46 @@ mod autolock_tests {
         assert!(autolock_events(&d.tick(at("13:00"), &c)).is_empty());
         assert_eq!(autolock_events(&d.tick(at("13:55"), &c)), [&Event::AutoLockSoon { left_ms: 5 * MIN, at: at("14:00") }]);
         assert!(autolock_events(&d.tick(at("13:56"), &c)).is_empty());
+    }
+
+    #[test]
+    fn later_takes_the_phrase_and_waits_for_the_next_day() {
+        let mut c = cfg();
+        let phrase = c.emergency_phrase.clone();
+        let mut d = DayState::new(at("09:00"), &c);
+        // A settings save can't move it later or turn it off, lock or not; earlier is free.
+        let unlocked = crate::config::EditContext { locked: false };
+        let mut later = c.clone();
+        later.profiles.full.autolock_min = 15 * 60;
+        assert!(c.check_update(&later, unlocked).is_err());
+        let mut off = c.clone();
+        off.profiles.light.autolock = false;
+        assert!(c.check_update(&off, unlocked).is_err());
+        let mut earlier = c.clone();
+        earlier.profiles.full.autolock_min = 12 * 60;
+        assert!(c.check_update(&earlier, crate::config::EditContext { locked: true }).is_ok());
+        // With the phrase: refused when it isn't later or the phrase is wrong.
+        assert!(d.autolock_later(at("09:00"), &mut c, DayKind::Full, Some(12 * 60), &phrase).is_err());
+        assert!(d.autolock_later(at("09:00"), &mut c, DayKind::Full, Some(15 * 60), "nope").is_err());
+        assert!(d.autolock_later(at("09:00"), &mut c, DayKind::Off, None, &phrase).is_err());
+        assert!(c.profiles.full.autolock_next.is_none() && d.autolock_changes.is_empty());
+        let from = d.autolock_later(at("09:30"), &mut c, DayKind::Full, Some(15 * 60), &phrase).unwrap();
+        assert_eq!(from, d.date.succ_opt().unwrap());
+        assert_eq!(d.autolock_changes.len(), 1);
+        assert!(d.events.iter().any(|e| e.kind == "autolock" && e.text.contains("15:00")));
+        assert_eq!(crate::stats::day_stats(&d, c.tz_offset_min, at("09:30")).autolock_changes[0].to.as_deref(), Some("15:00"));
+        // Today keeps 13:00.
+        assert_eq!(c.autolock_min(DayKind::Full), Some(13 * 60));
+        assert_eq!(autolock_events(&d.tick(at("13:00"), &c)), [&Event::AutoLockOn { at: at("13:00") }]);
+        // The next day takes 15:00.
+        assert!(!c.apply_autolock_next(d.date));
+        assert!(c.apply_autolock_next(from));
+        assert_eq!(c.autolock_min(DayKind::Full), Some(15 * 60));
+        assert!(c.profiles.full.autolock_next.is_none());
+        // Off works the same way.
+        d.autolock_later(at("10:00"), &mut c, DayKind::Light, None, &phrase).unwrap();
+        assert!(c.autolock_min(DayKind::Light).is_some());
+        c.apply_autolock_next(from);
+        assert_eq!(c.autolock_min(DayKind::Light), None);
     }
 }

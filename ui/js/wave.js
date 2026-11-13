@@ -3,6 +3,13 @@
 
 const R = 88;
 const WAVES = 22;
+// The wave is decoration: 30 frames a second are plenty, and it stands still while the window
+// isn't focused (`.still` from main.js). Drawn at full rate all day, a window left open behind
+// others kept the GPU busy and made dragging any window stutter.
+const FRAME_MS = 33;
+const still = () => document.documentElement.classList.contains('still');
+const rings = new Set();
+addEventListener('focus', () => rings.forEach((r) => r.kick()));
 
 export class WaveRing {
   constructor(svg) {
@@ -19,6 +26,7 @@ export class WaveRing {
     this.raf = 0;
     this.last = 0;
     this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    rings.add(this);
   }
 
   set(frac, running) {
@@ -33,15 +41,18 @@ export class WaveRing {
 
   frame(t) {
     this.raf = 0;
+    if (!this.svg.isConnected) { rings.delete(this); return; }
+    if (this.last && t - this.last < FRAME_MS - 4) { this.kick(); return; }
     const dt = this.last ? Math.min(64, t - this.last) : 16;
     this.last = t;
+    const awake = !still();
     // Ease displayed progress and amplitude toward targets.
     const k = this.reduced ? 1 : 1 - Math.pow(0.001, dt / 600);
     this.shown += (this.frac - this.shown) * (Math.abs(this.frac - this.shown) > 0.5 ? 1 : k);
     this.amp += (this.targetAmp - this.amp) * k;
-    if (!this.reduced) this.phase += dt * 0.0022;
+    if (!this.reduced && awake) this.phase += dt * 0.0022;
     this.draw();
-    const moving = Math.abs(this.frac - this.shown) > 0.0005 || Math.abs(this.targetAmp - this.amp) > 0.01 || this.targetAmp > 0;
+    const moving = Math.abs(this.frac - this.shown) > 0.0005 || Math.abs(this.targetAmp - this.amp) > 0.01 || (this.targetAmp > 0 && awake && !this.reduced);
     if (moving && !document.hidden) this.kick();
     else this.last = 0;
   }

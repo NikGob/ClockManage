@@ -56,7 +56,14 @@ pub struct ApkInfo {
 
 pub const APK_FILE: &str = "ClockManage-android.apk";
 
+/// The APK ships with this build and never changes while it runs, and the state that carries
+/// this goes out every second: the files are read once.
 pub fn apk_info(dir: Option<&std::path::Path>) -> ApkInfo {
+    static CACHE: std::sync::OnceLock<ApkInfo> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| read_apk_info(dir)).clone()
+}
+
+fn read_apk_info(dir: Option<&std::path::Path>) -> ApkInfo {
     let Some(dir) = dir else { return ApkInfo::default() };
     let meta: Value = std::fs::read_to_string(dir.join("apk.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
     let size = std::fs::metadata(dir.join(APK_FILE)).map(|m| m.len()).unwrap_or(0);

@@ -1,7 +1,7 @@
 //! Shared state, the ticker loop, reactions to timer events and Tauri commands.
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use clockmanage_core::clock::{self, Ts, MIN};
@@ -53,6 +53,16 @@ pub struct TrayItems {
     pub mini: MenuItem<Wry>,
     pub action: MenuItem<Wry>,
     pub quit: MenuItem<Wry>,
+}
+
+/// What the tray shows now: only what changes is set again.
+#[derive(Clone, PartialEq)]
+struct TrayShown {
+    action: String,
+    enabled: bool,
+    quit: String,
+    quit_enabled: bool,
+    tip: String,
 }
 
 pub struct Shared {
@@ -277,10 +287,11 @@ impl Shared {
     }
 
     pub fn update_tray(&self, v: &View) {
-        // Menu setters called off the main thread wait for the main thread. Sync commands run
-        // on the main thread and call this too, so no lock may be held across the setters:
-        // the ticker holding `tray` while waiting for the main thread, and a command waiting
-        // for `tray` on the main thread, froze the whole app (a click on "Обед" just hung).
+        // Menu setters called off the main thread wait for the main thread, and every one of
+        // them a second held the timer whenever the window was busy (dragged, drawing). So only
+        // what changed is set, all at once on the main thread, and nobody waits for it. No lock
+        // may be held across the setters either: the ticker holding `tray` while waiting for the
+        // main thread, and a command waiting for `tray` there, froze the whole app.
         let Some(items) = self.tray.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let (label, enabled) = if v.can.resume {
             (tr("app_resume"), true)
@@ -298,16 +309,6 @@ impl Shared {
         } else {
             (tr("day_pause"), false)
         };
-        // The static items only change with the language (each setter waits for the main thread).
-        static TRAY_LANG: AtomicU8 = AtomicU8::new(u8::MAX);
-        let lang = clockmanage_core::i18n::get() as u8;
-        if TRAY_LANG.swap(lang, Ordering::Relaxed) != lang {
-            let _ = items.open.set_text(tr("app_open"));
-            let _ = items.mini.set_text(tr("app_mini_timer"));
-        }
-        let _ = items.action.set_text(label);
-        let _ = items.action.set_enabled(enabled);
-        let _ = items.quit.set_enabled(!v.lock.base);
         let quit = if !v.lock.base {
             tr("app_quit")
         } else if v.lock.reason == "autolock" {
@@ -317,10 +318,42 @@ impl Shared {
         } else {
             tr("app_quit_is_unavailable_during_study")
         };
-        let _ = items.quit.set_text(quit);
-        if let Some(t) = self.app.tray_by_id("main") {
-            let _ = t.set_tooltip(Some(tray_tooltip(v)));
+        let next = TrayShown { action: label.into(), enabled, quit: quit.into(), quit_enabled: !v.lock.base, tip: tray_tooltip(v) };
+        // The static items only change with the language.
+        static TRAY_LANG: AtomicU8 = AtomicU8::new(u8::MAX);
+        let lang = clockmanage_core::i18n::get() as u8;
+        let statics = (TRAY_LANG.swap(lang, Ordering::Relaxed) != lang).then(|| (String::from(tr("app_open")), String::from(tr("app_mini_timer"))));
+        static SHOWN: Mutex<Option<TrayShown>> = Mutex::new(None);
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if statics.is_none() && shown.as_ref() == Some(&next) {
+            return;
         }
+        let prev = shown.replace(next.clone());
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some((open, mini)) = statics {
+                let _ = items.open.set_text(open);
+                let _ = items.mini.set_text(mini);
+            }
+            let prev = prev.as_ref();
+            if prev.map(|p| &p.action) != Some(&next.action) {
+                let _ = items.action.set_text(&next.action);
+            }
+            if prev.map(|p| p.enabled) != Some(next.enabled) {
+                let _ = items.action.set_enabled(next.enabled);
+            }
+            if prev.map(|p| &p.quit) != Some(&next.quit) {
+                let _ = items.quit.set_text(&next.quit);
+            }
+            if prev.map(|p| p.quit_enabled) != Some(next.quit_enabled) {
+                let _ = items.quit.set_enabled(next.quit_enabled);
+            }
+            if prev.map(|p| &p.tip) != Some(&next.tip) {
+                if let Some(t) = app.tray_by_id("main") {
+                    let _ = t.set_tooltip(Some(&next.tip));
+                }
+            }
+        });
     }
 
     fn react(&self, events: &[Event], snap: &Snapshot) {
@@ -598,29 +631,63 @@ pub fn load_today(store: &Store, cfg: &Config, now: Ts) -> DayState {
     day
 }
 
+/// What the system should be held to. The ticker hands it over every tick; the enforcer
+/// applies it on its own thread, so hosts, DNS, policies and process scans never hold the timer.
+#[derive(Clone, PartialEq)]
+struct Want {
+    blocked: bool,
+    sites: Vec<String>,
+    apps: Vec<String>,
+    restart_ff: bool,
+    /// For the "closed until …" notice.
+    reason: String,
+    focus_until: Option<Ts>,
+    tz: i32,
+}
+
+#[derive(Default)]
+struct Handover {
+    want: Option<Want>,
+    resync: bool,
+}
+
+type HandoverCell = Arc<(Mutex<Handover>, Condvar)>;
+
 pub fn spawn_ticker(shared: Arc<Shared>) {
+    let cell: HandoverCell = Arc::default();
+    let (s, c) = (shared.clone(), cell.clone());
+    std::thread::Builder::new()
+        .name("enforcer".into())
+        .spawn(move || enforcer(s, c))
+        .expect("spawn enforcer");
     std::thread::Builder::new()
         .name("ticker".into())
-        .spawn(move || ticker(shared))
+        .spawn(move || ticker(shared, cell))
         .expect("spawn ticker");
 }
 
-fn ticker(shared: Arc<Shared>) {
+/// The moment (ms within a second) the shown time changes: the timer's own seconds, not the
+/// wall clock's. Ticking on wall seconds showed a fresh "25:00" for up to two seconds.
+fn display_anchor(p: &view::PhaseView, now: Ts) -> Ts {
+    let at = match p.kind.as_str() {
+        "segment" if p.stopwatch => now - p.elapsed_ms,
+        "work" | "break" | "lunch_break" | "segment" => now + p.remaining_ms,
+        "lunch" => now - p.elapsed_ms,
+        "await" => now - p.waiting_ms,
+        _ => 0,
+    };
+    at.rem_euclid(1000)
+}
+
+fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
     let mut last_blocked: Option<bool> = None;
-    let mut last_verify: Ts = 0;
-    let mut last_kill: Ts = 0;
     let mut last_tray: Ts = 0;
-    let mut last_nope: Ts = 0;
-    let mut last_tab_check: Ts = 0;
-    let mut last_tab_hit: Option<(String, Ts)> = None;
-    let mut last_beat: Ts = 0;
-    let mut last_beat_blocked = false;
-    let mut last_attempts: Ts = 0;
     let mut last_ring: Ts = 0;
+    let mut nap_ms: i64 = 0;
     loop {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(nap_ms as u64));
         let now = clock::now_ts();
-        let (events, snap, emit, blocked, sites, apps, killed_note, restart_ff, resync) = {
+        let (events, snap, emit, want, resync) = {
             let mut g = shared.lock();
             let g = &mut *g;
             let resync = std::mem::take(&mut g.resync);
@@ -629,7 +696,8 @@ fn ticker(shared: Arc<Shared>) {
                 shared.store.save_day(&g.day);
                 let prev = std::mem::replace(&mut g.day, DayState::new(now, &g.cfg));
                 g.day.carry_focus(&prev, now, &g.cfg);
-                if g.cfg.drop_overrides_through(g.day.date) {
+                // `|` not `||`: both run.
+                if g.cfg.drop_overrides_through(g.day.date) | g.cfg.apply_autolock_next(g.day.date) {
                     shared.store.save_config(&g.cfg);
                 }
                 g.force_emit = true;
@@ -638,16 +706,46 @@ fn ticker(shared: Arc<Shared>) {
             if !events.is_empty() || now - g.last_save > 10_000 {
                 shared.save_day(g, now);
             }
-            let sec = now / 1000;
+            let mut snap = shared.snapshot_locked(g, now);
+            let blocked = snap.view.lock.blocked;
+            if last_blocked.is_some() && last_blocked != Some(blocked) {
+                let text = if blocked { tr!("app_tray_lock_on") } else { tr!("app_lock_off", reason = snap.view.lock.reason) };
+                g.day.log(now, "lock", text);
+                g.force_emit = true;
+                snap = shared.snapshot_locked(g, now);
+            }
+            last_blocked = Some(blocked);
+            let anchor = display_anchor(&snap.view.phase, now);
+            let sec = (now - anchor).div_euclid(1000);
             let emit = g.force_emit || !events.is_empty() || sec != g.last_emit_sec;
             g.force_emit = false;
             g.last_emit_sec = sec;
-            let snap = shared.snapshot_locked(g, now);
-            let killed_note = now - g.last_kill_note > 20_000;
-            let blocked = snap.view.lock.blocked;
-            (events, snap, emit, blocked, g.cfg.blocklist.sites.clone(), g.cfg.blocklist.apps.clone(), killed_note, g.cfg.restart_firefox, resync)
+            // Wake right after the next change of the shown time, and at least 5 times a second.
+            nap_ms = (1000 - (now - anchor).rem_euclid(1000) + 3).min(200);
+            let want = Want {
+                blocked,
+                sites: g.cfg.blocklist.sites.clone(),
+                apps: g.cfg.blocklist.apps.clone(),
+                restart_ff: g.cfg.restart_firefox,
+                reason: snap.view.lock.reason.clone(),
+                focus_until: snap.view.lock.focus_until,
+                tz: g.cfg.tz_offset_min,
+            };
+            (events, snap, emit, want, resync)
         };
+        {
+            let (m, cv) = &*cell;
+            let mut h = m.lock().unwrap_or_else(|e| e.into_inner());
+            if h.want.as_ref() != Some(&want) || resync {
+                h.want = Some(want);
+                h.resync |= resync;
+                cv.notify_one();
+            }
+        }
 
+        if emit {
+            let _ = shared.app.emit("state", &snap);
+        }
         if !events.is_empty() {
             shared.react(&events, &snap);
         }
@@ -658,22 +756,63 @@ fn ticker(shared: Arc<Shared>) {
             last_ring = now;
             sound::play(Sound::Alarm);
         }
+        if emit && now - last_tray >= 900 {
+            last_tray = now;
+            shared.update_tray(&snap.view);
+        }
+    }
+}
 
-        // Enforcement: apply on change, verify/repair every 30 s.
+/// Holds the system to what the ticker wants: the hosts section and browser policies, the
+/// launch guard, closing blocked apps, the finger wag on a blocked tab.
+fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
+    let mut seen: Option<Want> = None;
+    let mut last_blocked: Option<bool> = None;
+    let mut last_verify: Ts = 0;
+    let mut last_kill: Ts = 0;
+    let mut last_nope: Ts = 0;
+    let mut last_tab_check: Ts = 0;
+    let mut last_tab_hit: Option<(String, Ts)> = None;
+    let mut last_beat: Ts = 0;
+    let mut last_beat_blocked = false;
+    let mut last_attempts: Ts = 0;
+    loop {
+        let (want, resync) = {
+            let (m, cv) = &*cell;
+            let mut h = m.lock().unwrap_or_else(|e| e.into_inner());
+            if h.want == seen && !h.resync {
+                h = cv.wait_timeout(h, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            (h.want.clone(), std::mem::take(&mut h.resync))
+        };
+        let Some(want) = want else { continue };
+        seen = Some(want.clone());
+        let now = clock::now_ts();
+        let blocked = want.blocked;
+
+        // Apply on change, verify/repair every 30 s.
         if last_blocked != Some(blocked) || now - last_verify > 30_000 || resync {
             let (note, status) = {
                 let mut b = shared.blocker.lock().unwrap_or_else(|e| e.into_inner());
-                let note = b.sync(blocked.then_some(sites.as_slice()), last_blocked.is_none(), restart_ff);
+                let note = b.sync(blocked.then_some(want.sites.as_slice()), last_blocked.is_none(), want.restart_ff);
                 (note, b.status())
             };
-            *shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+            let changed = {
+                let mut cur = shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = cur.error != status.error || cur.active != status.active;
+                *cur = status;
+                changed
+            };
+            if changed {
+                shared.lock().force_emit = true;
+            }
             if let Some(n) = note {
                 shared.lock().day.log(now, "firefox", n.clone());
                 shared.notify("Firefox", &n);
             }
             let restart_ff_now = {
                 let mut b = shared.blocker.lock().unwrap_or_else(|e| e.into_inner());
-                b.sync_launch_guard(blocked.then_some(apps.as_slice()), last_blocked == Some(blocked));
+                b.sync_launch_guard(blocked.then_some(want.apps.as_slice()), last_blocked == Some(blocked));
                 b.take_firefox_restart()
             };
             if restart_ff_now {
@@ -689,17 +828,11 @@ fn ticker(shared: Arc<Shared>) {
                 });
             }
             last_verify = now;
-            if last_blocked.is_some() && last_blocked != Some(blocked) {
-                let mut g = shared.lock();
-                let text = if blocked { tr!("app_tray_lock_on") } else { tr!("app_lock_off", reason = snap.view.lock.reason) };
-                g.day.log(now, "lock", text);
-                g.force_emit = true;
-            }
             last_blocked = Some(blocked);
         }
         if blocked && now - last_kill >= 1_000 {
             last_kill = now;
-            let killed = shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).kill_apps(&apps);
+            let killed = shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).kill_apps(&want.apps);
             if !killed.is_empty() {
                 let mut names: Vec<String> = vec![];
                 for k in &killed {
@@ -714,14 +847,12 @@ fn ticker(shared: Arc<Shared>) {
                 }
                 let mut g = shared.lock();
                 g.day.log(now, "app_killed", tr!("app_closed_list", v = killed.join(", ")));
-                if killed_note {
+                if now - g.last_kill_note > 20_000 {
                     g.last_kill_note = now;
                     drop(g);
-                    let (title, until) = match snap.view.lock.focus_until {
-                        _ if snap.view.lock.reason == "autolock" => (tr("app_autolock_on"), tr!("app_locked_until_start_day")),
-                        Some(u) if snap.view.lock.reason != "study" => {
-                            (tr("app_focus_lock"), tr!("app_locked_until", clock = clock::hm(u, snap.meta.tz_offset_min)))
-                        }
+                    let (title, until) = match want.focus_until {
+                        _ if want.reason == "autolock" => (tr("app_autolock_on"), tr!("app_locked_until_start_day")),
+                        Some(u) if want.reason != "study" => (tr("app_focus_lock"), tr!("app_locked_until", clock = clock::hm(u, want.tz))),
                         _ => (tr("app_study_time"), tr!("app_locked_until_the_days_blocks_are")),
                     };
                     shared.notify(title, &tr!("app_is_closed", v = killed.join(", "), until = until));
@@ -766,7 +897,7 @@ fn ticker(shared: Arc<Shared>) {
         // Foreground browser tab showing a blocked site -> wag a finger (once per site per 20 s).
         if blocked && now - last_tab_check >= 800 {
             last_tab_check = now;
-            let hit = shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).blocked_tab(&sites);
+            let hit = shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).blocked_tab(&want.sites);
             match hit {
                 Some(site) if last_tab_hit.as_ref().map(|(s, t)| s != &site || now - t > 20_000).unwrap_or(true) => {
                     last_tab_hit = Some((site.clone(), now));
@@ -776,14 +907,6 @@ fn ticker(shared: Arc<Shared>) {
                 }
                 _ => {}
             }
-        }
-
-        if emit {
-            let _ = shared.app.emit("state", &snap);
-        }
-        if now - last_tray >= 1_000 {
-            last_tray = now;
-            shared.update_tray(&snap.view);
         }
     }
 }
@@ -1059,6 +1182,10 @@ impl McpHost for McpBridge {
 
     fn set_autolock(&self, profile: DayKind, min: Option<u32>) -> Result<Value, String> {
         let mut next = self.0.lock().cfg.clone();
+        // Later or off takes the user's emergency phrase in the app.
+        if clockmanage_core::config::autolock_is_later(next.autolock_min(profile), min) {
+            return Err(tr("app_only_the_user_can_move_the_autolock").into());
+        }
         let p = next.profiles.get_mut(profile);
         p.autolock = min.is_some();
         if let Some(m) = min {
@@ -1079,7 +1206,7 @@ impl McpHost for McpBridge {
             };
             self.0.notice(tr("app_the_agent_changed_the_autolock"), &text);
         }
-        let mut res = json!({ "ok": true, "changed": changed, "profile": profile, "autolock": time, "today": today });
+        let mut res = json!({ "ok": true, "changed": changed, "profile": profile, "autolock": time, "autolock_next": autolock_next_json(&saved, profile), "today": today });
         if changed && held {
             res["note"] = json!(tr("app_todays_autolock_is_already_on"));
         }
@@ -1319,9 +1446,18 @@ fn templates_json(cfg: &Config) -> Value {
             "plan": cfg.profile(k).plan,
             "blocking": cfg.profile(k).block,
             "autolock": cfg.autolock_min(k).map(clockmanage_core::config::fmt_hm),
+            "autolock_next": autolock_next_json(cfg, k),
         });
     }
     v
+}
+
+/// A later autolock (or off) waiting for its day, typed in by the user with the emergency phrase.
+fn autolock_next_json(cfg: &Config, k: DayKind) -> Value {
+    match cfg.profile(k).autolock_next {
+        Some(n) => json!({ "from": n.from.format("%Y-%m-%d").to_string(), "time": n.min.map(clockmanage_core::config::fmt_hm) }),
+        None => Value::Null,
+    }
 }
 
 /// Today's autolock for the agent: still ahead, holding, or handed over to the day.
@@ -1588,6 +1724,12 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         // a phone was paired must not drop its token. Plans set ahead for dates come from MCP.
         cfg.phone.devices = g.cfg.phone.devices.clone();
         cfg.plan_overrides = g.cfg.plan_overrides.clone();
+        // A later autolock waiting for the next day comes only with the phrase; an autolock
+        // changed now (earlier) replaces it.
+        for k in DayKind::ALL {
+            let keep = cfg.autolock_min(k) == g.cfg.autolock_min(k);
+            cfg.profiles.get_mut(k).autolock_next = g.cfg.profile(k).autolock_next.filter(|_| keep);
+        }
         // The iPhone link and the push keys change only through pairing.
         let i = &g.cfg.iphone;
         (cfg.iphone.link, cfg.iphone.subscription, cfg.iphone.vapid_key, cfg.iphone.relay_seen) = (i.link.clone(), i.subscription.clone(), i.vapid_key.clone(), i.relay_seen);
@@ -1935,6 +2077,35 @@ pub fn finish_block(s: S, name: Option<String>) -> Result<Value, String> {
 #[tauri::command(async)]
 pub fn emergency(s: S, phrase: String) -> Result<Ts, String> {
     s.mutate(|g, now| g.day.emergency(now, &g.cfg, &phrase))
+}
+
+/// The autolock of a profile later, or off (`min` = null): with the emergency phrase, from the
+/// next day.
+#[tauri::command(async)]
+pub fn autolock_later(s: S, profile: DayKind, min: Option<u32>, phrase: String) -> Result<Config, String> {
+    autolock_next_change(s.inner(), |g, now| {
+        let (day, cfg) = (&mut g.day, &mut g.cfg);
+        day.autolock_later(now, cfg, profile, min, &phrase).map(|_| ())
+    })
+}
+
+/// Drop a later autolock still waiting for its day: today's stays.
+#[tauri::command(async)]
+pub fn autolock_cancel(s: S, profile: DayKind) -> Result<Config, String> {
+    autolock_next_change(s.inner(), |g, _| {
+        g.cfg.profiles.get_mut(profile).autolock_next = None;
+        Ok(())
+    })
+}
+
+fn autolock_next_change(shared: &Arc<Shared>, f: impl FnOnce(&mut Inner, Ts) -> Result<(), String>) -> Result<Config, String> {
+    let cfg = shared.mutate(|g, now| {
+        f(g, now)?;
+        shared.store.save_config(&g.cfg);
+        Ok(g.cfg.clone())
+    })?;
+    let _ = shared.app.emit("config", ());
+    Ok(cfg)
 }
 
 #[tauri::command(async)]

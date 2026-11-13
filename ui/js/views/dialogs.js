@@ -73,24 +73,56 @@ export function emergencyDialog(cfg, countToday) {
       <button class="btn text interactive" data-close autofocus>${tr('dialog_never_mind_back_to_work')}</button>
       <button class="btn filled danger interactive" data-ok disabled>${icon('lock_open')}${tr('dialog_open_for')} ${cfg.emergency_min} ${tr('overlay_min')}</button>
     </div>`, (d, close) => {
-    const ta = d.querySelector('#e-in');
-    const ok = d.querySelector('[data-ok]');
-    const m = d.querySelector('#e-match');
-    const norm = (s) => s.trim().split(/\s+/).join(' ');
-    // No shortcuts: paste and drop are disabled.
-    ['paste', 'drop'].forEach((ev) => ta.addEventListener(ev, (e) => { e.preventDefault(); snack(tr('dialog_pasting_is_off_type_it_by')); }));
-    ta.addEventListener('input', () => {
-      const a = norm(ta.value);
-      const target = norm(phrase);
-      let i = 0;
-      while (i < a.length && a[i] === target[i]) i++;
-      m.textContent = `${i} ${tr('dialog_of')} ${target.length}${i < a.length ? tr('dialog_mistake_at_character') + (i + 1) : ''}`;
-      d.querySelector('.field').classList.toggle('invalid', i < a.length);
-      ok.disabled = a !== target;
-    });
-    ok.addEventListener('click', async (e) => {
+    const ta = wirePhrase(d, phrase);
+    d.querySelector('[data-ok]').addEventListener('click', async (e) => {
       const r = await run(() => call('emergency', { phrase: ta.value }).then(() => true), e.currentTarget);
       if (r) close(true);
+    });
+  });
+}
+
+/** The phrase typed by hand: the counter, no paste, OK only on a full match. Returns the field. */
+function wirePhrase(d, phrase) {
+  const ta = d.querySelector('#e-in');
+  const ok = d.querySelector('[data-ok]');
+  const m = d.querySelector('#e-match');
+  const norm = (s) => s.trim().split(/\s+/).join(' ');
+  // No shortcuts: paste and drop are disabled.
+  ['paste', 'drop'].forEach((ev) => ta.addEventListener(ev, (e) => { e.preventDefault(); snack(tr('dialog_pasting_is_off_type_it_by')); }));
+  ta.addEventListener('input', () => {
+    const a = norm(ta.value);
+    const target = norm(phrase);
+    let i = 0;
+    while (i < a.length && a[i] === target[i]) i++;
+    m.textContent = `${i} ${tr('dialog_of')} ${target.length}${i < a.length ? tr('dialog_mistake_at_character') + (i + 1) : ''}`;
+    d.querySelector('.field').classList.toggle('invalid', i < a.length);
+    ok.disabled = a !== target;
+  });
+  return ta;
+}
+
+/** The autolock of `profile` later, or off (`min` null): the emergency phrase, from the next
+ *  day. Resolves to the saved config, or nothing when cancelled. */
+export function autolockLaterDialog(cfg, profile, label, min) {
+  const phrase = cfg.emergency_phrase;
+  const hhmm = (v) => `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`;
+  const from = hhmm(cfg.profiles[profile].autolock_min);
+  const to = min == null ? tr('dialog_autolock_off') : hhmm(min);
+  return dialog(`
+    <h2>${tr('dialog_a_later_autolock')}</h2>
+    <p class="body-m">${esc(tr('dialog_profile_autolock_from_to', { profile: label, from, to }))}</p>
+    <p class="label-m muted">${tr('dialog_type_the_phrase_by_hand_character')}</p>
+    <div class="phrase" aria-label="${tr('dialog_phrase')}">${esc(phrase)}</div>
+    <div class="field"><label for="e-in">${tr('dialog_phrase')}</label><textarea id="e-in" rows="3" autocomplete="off" spellcheck="false"></textarea>
+      <span class="support match" id="e-match">${tr('dialog_0_of')} ${phrase.length}</span></div>
+    <div class="actions">
+      <button class="btn text interactive" data-close autofocus>${tr('ui_cancel')}</button>
+      <button class="btn filled danger interactive" data-ok disabled>${icon('schedule')}${tr('dialog_change_from_the_next_day')}</button>
+    </div>`, (d, close) => {
+    const ta = wirePhrase(d, phrase);
+    d.querySelector('[data-ok]').addEventListener('click', async (e) => {
+      const saved = await run(() => call('autolock_later', { profile, min, phrase: ta.value }), e.currentTarget);
+      if (saved) close(saved);
     });
   });
 }

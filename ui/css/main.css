@@ -139,7 +139,8 @@ body { background: var(--md-sys-color-surface); overflow: hidden; }
 .dial .big { font: 300 76px/80px var(--font-display); letter-spacing: -1.5px; }
 .dial .big span { display: inline-block; }
 .dial .big span.tick { animation: digit 320ms var(--ease-emph-decel); }
-@keyframes digit { from { transform: translateY(-35%); opacity: 0; filter: blur(2px); } }
+/* No blur: a filter repaints the digits on every frame of every second. */
+@keyframes digit { from { transform: translateY(-35%); opacity: 0; } }
 .dial .state { font: 600 12px/16px var(--font); letter-spacing: .8px; text-transform: uppercase; opacity: .8; min-height: 16px; }
 .hero[data-paused="true"] .dial .big { opacity: .55; }
 /* Fixed box so the doodle never changes size while it draws in. */
@@ -504,6 +505,9 @@ table.t td:first-child .body-s { white-space: normal; max-width: 260px; }
 .chip { animation: chip-in var(--dur-spring) var(--spring-fast) both; }
 @keyframes chip-in { from { opacity: 0; transform: scale(.8); } }
 .seg-queue .arrow { animation: chip-in var(--dur-spring) var(--spring-fast) both; display: inline-block; }
+/* Endless loops wait while the window isn't focused (`.still`, main.js). */
+.still .hero[data-over="true"], .still .hero[data-over="true"] .big, .still .doodle.settled,
+.still .resting .zzz .z { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .hero[data-over="true"], .hero[data-over="true"] .big, .chip, .seg-queue .arrow { animation: none; }
   .btn.filled.xl:hover::after, .btn.filled.lg:hover::after { animation: none; }

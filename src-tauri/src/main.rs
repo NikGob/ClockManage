@@ -88,7 +88,7 @@ fn main() {
                 let _ = day.set_plan(now, plan, false);
             }
             store.save_day(&day);
-            if cfg.drop_overrides_through(day.date) {
+            if cfg.drop_overrides_through(day.date) | cfg.apply_autolock_next(day.date) {
                 store.save_config(&cfg);
             }
             let autostart = cfg.autostart;
@@ -174,6 +174,8 @@ fn main() {
             app::set_plan,
             app::set_day_end,
             app::emergency,
+            app::autolock_later,
+            app::autolock_cancel,
             app::end_access,
             app::list_days,
             app::day_stats,

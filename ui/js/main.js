@@ -40,6 +40,13 @@ const ctx = {
 installRipples();
 installTooltips();
 
+// Endless decorations (the wave, a floating doodle) stand still while the window isn't
+// focused: a window left open behind others kept the GPU busy all day.
+const still = () => document.documentElement.classList.toggle('still', !document.hasFocus());
+addEventListener('focus', still);
+addEventListener('blur', still);
+still();
+
 // Meals is optional: hidden until the state says it is on.
 nav.innerHTML = ROUTES.map((r) => `
   <button class="dest" data-route="${r.id}" aria-label="${r.label}" ${r.id === 'meals' ? 'hidden' : ''}>

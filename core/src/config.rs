@@ -147,16 +147,39 @@ pub struct DayProfile {
     pub autolock: bool,
     /// Minutes after midnight.
     pub autolock_min: u32,
+    /// A later autolock (or none), typed in with the emergency phrase: it takes the place of
+    /// `autolock` / `autolock_min` when a day of `from` or later begins. Set only by
+    /// `DayState::autolock_later`, never by a settings save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autolock_next: Option<AutoLockNext>,
 }
 
 impl Default for DayProfile {
     fn default() -> Self {
-        Self { plan: vec![], block: false, autolock: true, autolock_min: DEFAULT_AUTOLOCK_MIN }
+        Self { plan: vec![], block: false, autolock: true, autolock_min: DEFAULT_AUTOLOCK_MIN, autolock_next: None }
     }
 }
 
 /// "Автоблокировка с 13:00" unless the profile says otherwise.
 pub const DEFAULT_AUTOLOCK_MIN: u32 = 13 * 60;
+
+/// The autolock a profile takes from the day `from` on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoLockNext {
+    pub from: NaiveDate,
+    /// Minutes after midnight; `None`: off.
+    pub min: Option<u32>,
+}
+
+/// An autolock at `new` lets the day go longer unlocked than one at `old` (`None`: off). That
+/// takes the emergency phrase and waits for the next day; an earlier one applies at once.
+pub fn autolock_is_later(old: Option<u32>, new: Option<u32>) -> bool {
+    match (old, new) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(a), Some(b)) => b > a,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -413,7 +436,18 @@ pub enum AgentSettings {
 
 /// Settings the agent never changes: its own access, its connection, pairings and keys, the
 /// command the app runs for Meals and the page the iPhone opens.
-pub const AGENT_FIXED: [&str; 7] = ["agent_settings", "mcp_enabled", "mcp_port", "plan_overrides", "phone.devices", "meals.agent", "meals.agent_cmd"];
+pub const AGENT_FIXED: [&str; 10] = [
+    "agent_settings",
+    "mcp_enabled",
+    "mcp_port",
+    "plan_overrides",
+    "phone.devices",
+    "meals.agent",
+    "meals.agent_cmd",
+    "profiles.full.autolock_next",
+    "profiles.light.autolock_next",
+    "profiles.off.autolock_next",
+];
 /// The paired iPhone: never changed by the agent (`iphone` is fixed as a whole) and left out of
 /// what it reads (its keys).
 const AGENT_IPHONE: &str = "iphone";
@@ -658,6 +692,30 @@ impl Config {
         (k != DayKind::Off && p.autolock).then_some(p.autolock_min)
     }
 
+    /// A profile whose autolock `new` moves later or turns off.
+    pub fn autolock_later_in(&self, new: &Config) -> Option<DayKind> {
+        DayKind::ALL.into_iter().find(|&k| autolock_is_later(self.autolock_min(k), new.autolock_min(k)))
+    }
+
+    /// The later autolocks due by `date` take their place (a day of `date` begins). Returns
+    /// whether any did.
+    pub fn apply_autolock_next(&mut self, date: NaiveDate) -> bool {
+        let mut changed = false;
+        for k in DayKind::ALL {
+            let p = self.profiles.get_mut(k);
+            let Some(n) = p.autolock_next.filter(|n| n.from <= date) else {
+                continue;
+            };
+            p.autolock = n.min.is_some();
+            if let Some(m) = n.min {
+                p.autolock_min = m;
+            }
+            p.autolock_next = None;
+            changed = true;
+        }
+        changed
+    }
+
     /// The segment type called `name` (case-insensitive).
     pub fn segment_type(&self, name: &str) -> Option<&SegmentType> {
         let n = name.trim();
@@ -686,8 +744,12 @@ impl Config {
         for k in DayKind::ALL {
             let p = self.profiles.get_mut(k);
             p.autolock_min = p.autolock_min.min(24 * 60 - 1);
+            if let Some(n) = &mut p.autolock_next {
+                n.min = n.min.map(|m| m.min(24 * 60 - 1));
+            }
         }
         self.profiles.off.autolock = false;
+        self.profiles.off.autolock_next = None;
         self.blocklist.sites = normalize_list(&self.blocklist.sites, normalize_site);
         self.blocklist.apps = normalize_list(&self.blocklist.apps, normalize_app);
         // Configs from before 0.3 have no segment types: start from the defaults, lunch keeps
@@ -732,6 +794,10 @@ impl Config {
 
     /// Validate a config change against the lock rules. Returns a human readable refusal.
     pub fn check_update(&self, new: &Config, ctx: EditContext) -> Result<(), String> {
+        // Always, lock or not: a later autolock takes the phrase (`DayState::autolock_later`).
+        if let Some(k) = self.autolock_later_in(new) {
+            return Err(tr!("config_the_autolock_of_moves_later_or", profile = k.label()));
+        }
         if !ctx.locked {
             return Ok(());
         }

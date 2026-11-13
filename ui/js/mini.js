@@ -15,6 +15,7 @@ el('open').innerHTML = icon('open');
 el('close').innerHTML = icon('close');
 
 let prevTime = '';
+let prevFrac = null;
 // The single button changes meaning (pause → start the next part): clicks that keep coming
 // right after it changed are ignored until they stop for a moment.
 let btnSig = '';
@@ -106,7 +107,10 @@ function render(s) {
         btn = start ? ['play', tr('app_start_day')] : null;
       }
   }
-  el('bar').style.strokeDashoffset = String(100 - Math.min(1, Math.max(0, frac)) * 100);
+  const f = Math.min(1, Math.max(0, frac));
+  el('bar').classList.toggle('glide', prevFrac !== null && Math.abs(f - prevFrac) > 0.01);
+  el('bar').style.strokeDashoffset = String(100 - f * 100);
+  prevFrac = f;
   el('label').textContent = label;
   el('label').title = label;
   b.hidden = !btn;
