@@ -398,13 +398,13 @@ fn empty(ui: &mut Ui, c: &mut Ctx<'_>) {
     });
 }
 
-/// `.chip.input` without a remove button: an icon and a label in an outline.
+/// `.chip.input` without a remove button: an icon and a label in an outlined pill.
 fn chip(ui: &mut Ui, icon: Icon, label: &str) {
     let s = Theme::get(ui.ctx()).scheme;
-    let label = text(ui, strong(TypeRole::LabelLarge), label, s.on_surface, f32::INFINITY);
+    let label = text(ui, TypeRole::LabelLarge.style(), label, s.on_surface, f32::INFINITY);
     let size = Vec2::new(12.0 + 18.0 + 8.0 + label.size().x + 12.0, 32.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, s.outline_variant), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, s.outline_variant), egui::StrokeKind::Inside);
     let ir = Rect::from_center_size(Pos2::new(rect.left() + 12.0 + 9.0, rect.center().y), Vec2::splat(18.0));
     icon.widget(false, s.on_surface, 18.0).paint_at(ui, ir);
     label.paint(ui.painter(), Pos2::new(ir.right() + 8.0, rect.center().y - label.size().y / 2.0), s.on_surface);

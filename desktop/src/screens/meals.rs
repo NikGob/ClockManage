@@ -260,7 +260,8 @@ fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead<'_>
         Lead::None => {}
         Lead::Badge(icon) => paint_badge(ui, lead_rect, icon),
         Lead::Busy => {
-            ui.put(lead_rect, LoadingIndicator::new().size(40.0));
+            // In a child: `put` would move this row's cursor back up to the indicator.
+            ui.new_child(UiBuilder::new().id_salt(("busy", id)).max_rect(lead_rect)).add(LoadingIndicator::new().size(40.0));
         }
         Lead::Photo(url, icon) => {
             let mut child = ui.new_child(UiBuilder::new().max_rect(lead_rect));
@@ -392,7 +393,7 @@ fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, mo
         .vertical_align(Align::Center)
         .min_size(rect.size())
         .desired_width(rect.width());
-    let resp = ui.put(rect, edit);
+    let resp = ui.new_child(UiBuilder::new().id_salt(("cm-meals-field-box", salt)).max_rect(rect)).add(edit);
     outline(ui, rect, &resp);
     resp
 }
