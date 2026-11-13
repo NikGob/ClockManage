@@ -828,6 +828,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "embed-resource",
  "fastframe-instance",
  "fastframe-text",
  "fastframe-tray",
