@@ -45,7 +45,17 @@ pub fn run() -> eframe::Result {
 
     let bridge = Arc::new(host::Bridge::default());
     let asked = Arc::new(AtomicBool::new(false));
-    let slot = fastframe_instance::Slot::new(if demo.is_some() { "com.nikgob.clockmanage.demo" } else { INSTANCE });
+    // Each preview folder is an app of its own: previews run side by side.
+    let slot_id = match &demo {
+        Some(dir) => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            dir.hash(&mut h);
+            format!("{INSTANCE}.demo.{:x}", h.finish())
+        }
+        None => INSTANCE.to_owned(),
+    };
+    let slot = fastframe_instance::Slot::new(&slot_id);
     let _guard = {
         let (b, asked) = (bridge.clone(), asked.clone());
         match slot.claim(if background { "background" } else { "show" }, move |request| {
