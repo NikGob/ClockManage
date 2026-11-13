@@ -10,7 +10,7 @@ strip = true
 
 # The egui app (`desktop/`) and its design system (`kit/`, from music.nikgob).
 [workspace.package]
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 rust-version = "1.98"
 license = "PolyForm-Strict-1.0.0"

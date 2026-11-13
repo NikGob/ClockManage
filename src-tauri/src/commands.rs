@@ -36,11 +36,6 @@ pub fn save_config(s: S, cfg: Config) -> Result<Config, String> {
 }
 
 #[tauri::command(async)]
-pub fn regenerate_port(s: S) -> Result<u16, String> {
-    app::regenerate_port(&s)
-}
-
-#[tauri::command(async)]
 pub fn start_day(s: S, night: Option<bool>) -> Result<(), String> {
     app::start_day(&s, night)
 }

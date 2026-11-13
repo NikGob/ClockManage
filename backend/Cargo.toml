@@ -1,6 +1,6 @@
 [package]
 name = "clockmanage-backend"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 description = "ClockManage's desktop backend: the timer, blocking, MCP, phone and iPhone sync, Meals. Any window shell drives it through `Host`."
 

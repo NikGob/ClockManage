@@ -1784,11 +1784,7 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         system::set_autostart(saved.autostart)?;
     }
     if mcp_changed {
-        let port = shared.mcp.start(shared.clone(), saved.mcp_enabled, saved.mcp_port);
-        if port != saved.mcp_port {
-            shared.lock().cfg.mcp_port = port;
-            shared.store.save_config(&shared.lock().cfg);
-        }
+        shared.mcp.start(shared.clone(), saved.mcp_enabled, saved.mcp_port);
     }
     if phone_changed {
         shared.phone.start(shared.clone(), &saved);
@@ -1822,20 +1818,6 @@ pub fn check_update(s: S) {
 /// "Restart and update" in Settings. Off the UI thread: on Linux a .deb waits for the password.
 pub fn install_update(s: S) -> Result<(), String> {
     s.updates.install(s, false)
-}
-
-pub fn regenerate_port(s: S) -> Result<u16, String> {
-    let shared = s.clone();
-    let enabled = shared.lock().cfg.mcp_enabled;
-    let port = shared.mcp.start(shared.clone(), enabled, crate::mcp_server::random_port());
-    {
-        let mut g = shared.lock();
-        g.cfg.mcp_port = port;
-        shared.store.save_config(&g.cfg);
-    }
-    shared.host.event(UiEvent::Config);
-    shared.host.state(&shared.snapshot());
-    Ok(port)
 }
 
 #[derive(Serialize)]

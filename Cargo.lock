@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "clockmanage"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "clockmanage-backend",
  "clockmanage-core",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "clockmanage-backend"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "clockmanage-core",
  "dirs",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "clockmanage-core"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "clockmanage-desktop"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "base64 0.22.1",
  "clockmanage-backend",
@@ -3448,7 +3448,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nikgob-md3e"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "egui",
  "egui_extras",
@@ -3461,11 +3461,11 @@ dependencies = [
 
 [[package]]
 name = "nikgob-motion"
-version = "0.6.3"
+version = "0.6.4"
 
 [[package]]
 name = "nikgob-shapes"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "egui",
 ]

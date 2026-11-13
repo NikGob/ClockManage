@@ -129,7 +129,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     let before_lang = cfg.clone();
     cfg.follow_lang();
     if cfg.mcp_port == 0 {
-        cfg.mcp_port = mcp_server::random_port();
+        cfg.mcp_port = mcp_server::free_port(cfg.phone.port);
     }
     store.save_config(&cfg);
     let now = clock::now_ts();
@@ -167,12 +167,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
         phone_theme: Mutex::new(phone_theme),
     });
 
-    let port = shared.mcp.start(shared.clone(), mcp_enabled, mcp_port);
-    if port != mcp_port {
-        let mut g = shared.lock();
-        g.cfg.mcp_port = port;
-        shared.store.save_config(&g.cfg);
-    }
+    shared.mcp.start(shared.clone(), mcp_enabled, mcp_port);
     let cfg = shared.lock().cfg.clone();
     shared.phone.start(shared.clone(), &cfg);
     std::thread::spawn(move || {

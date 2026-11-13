@@ -6,7 +6,7 @@ use clockmanage_core::config::AgentSettings;
 use clockmanage_core::i18n::{tr, LangPref};
 use clockmanage_core::{tr, Config};
 use egui::Ui;
-use nikgob_md3e::components::{IconButton, Size, Style};
+use nikgob_md3e::components::{IconButton, Size, Style, TextField};
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
 use super::{btn, choice, copy, row, section, switch, tip, Settings};
@@ -109,13 +109,27 @@ impl Settings {
                     }
                 });
             }
-            let r = btn(ui, tr("settings_new_random_port"), Some(Icon::Refresh), Style::Text, true);
-            tip(&r, tr("settings_if_another_program_uses_the_port"));
-            if r.clicked() {
-                c.run_say(|s| {
-                    let port = app::regenerate_port(s)?;
-                    Ok(tr!("settings_new_port_update_the_address_in", port = port))
-                });
+            // The port stays the same after restarts; a saved one restarts the server.
+            let mut typed = None;
+            row(ui, tr("settings_port"), None, Some(tr("settings_stays_the_same_after_restarts")), |ui| {
+                let key = "mcp-port".to_owned();
+                let buf = self.edits.entry(key.clone()).or_insert_with(|| cfg.mcp_port.to_string());
+                let out = TextField::new(buf, tr("settings_port")).outlined().width(96.0).id_salt("cm-mcp-port").show(ui);
+                if out.submitted || out.response.lost_focus() {
+                    typed = Some(buf.trim().to_owned());
+                    self.edits.remove(&key);
+                } else if !out.response.has_focus() {
+                    *buf = cfg.mcp_port.to_string();
+                }
+            });
+            if let Some(t) = typed.filter(|t| *t != cfg.mcp_port.to_string()) {
+                match t.parse::<u16>().ok().filter(|p| clockmanage_core::config::MCP_PORTS.contains(p)) {
+                    Some(port) => {
+                        cfg.mcp_port = port;
+                        self.save(c, cfg, Some(tr!("settings_new_port_update_the_address_in", port = port)));
+                    }
+                    None => c.say(tr("settings_the_port_is_a_number_from")),
+                }
             }
             // How far the agent changes settings; during the lock only a stricter one.
             let cur = cfg.agent_settings;

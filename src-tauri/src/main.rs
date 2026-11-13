@@ -64,7 +64,6 @@ fn main() {
             commands::get_state,
             commands::get_config,
             commands::save_config,
-            commands::regenerate_port,
             commands::start_day,
             commands::set_day_kind,
             commands::extend_day_end,
