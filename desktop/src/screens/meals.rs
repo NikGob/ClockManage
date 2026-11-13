@@ -21,7 +21,7 @@ use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos
 use nikgob_md3e::components::{anim, tooltip, Button, LoadingIndicator, Size, Style};
 use nikgob_md3e::{lerp_color, with_opacity, Icon, Theme, TypeRole, TypeStyle};
 
-use super::log::seg::{lay, segmented, state_layer, strong, text, Text};
+use super::log::seg::{lay, segmented, state_layer, text, Text};
 use crate::app::{Ctx, Loader};
 use crate::widgets;
 use money::money;
@@ -207,6 +207,7 @@ fn para(ui: &mut Ui, t: &str, style: TypeStyle, color: Color32) {
 fn rich(ui: &Ui, t: &str, style: TypeStyle, color: Color32, width: f32) -> Text {
     let s = Theme::get(ui.ctx()).scheme;
     let mut job = LayoutJob::default();
+    // The markers come in pairs: the parts between them alternate text, code, text…
     let mut code = false;
     for part in t.split([CODE_ON, CODE_OFF]) {
         if !part.is_empty() {
@@ -220,7 +221,6 @@ fn rich(ui: &Ui, t: &str, style: TypeStyle, color: Color32, width: f32) -> Text 
         }
         code = !code;
     }
-    // A split always alternates: text, code, text… whichever marker came.
     job.wrap.max_width = width;
     lay(ui, job, style)
 }
@@ -304,8 +304,8 @@ fn col(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// A round icon button `size` wide (the stepper's 36, the time chip's 32).
-fn round_icon(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: Icon, size: f32, icon_size: f32, enabled: bool, color: Color32, tip: &str) -> Response {
+/// A round icon button, `(its size, the icon's)`: the stepper's (36, 20), the time chip's (32, 18).
+fn round_icon(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: Icon, (size, icon_size): (f32, f32), enabled: bool, color: Color32, tip: &str) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let id = ui.id().with(("cm-meals-ib", salt));
@@ -331,7 +331,7 @@ fn stepper(ui: &mut Ui, salt: &str, value: f64, lim: &Step, unit: &str) -> Optio
     let mut out = None;
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink(2.0)).layout(Layout::left_to_right(Align::Center)));
     child.spacing_mut().item_spacing.x = 2.0;
-    if round_icon(&mut child, (salt, "less"), Icon::Remove, 36.0, 20.0, value - lim.step >= lim.min - 1e-9, s.on_surface_variant, tr("settings_less")).clicked() {
+    if round_icon(&mut child, (salt, "less"), Icon::Remove, (36.0, 20.0), value - lim.step >= lim.min - 1e-9, s.on_surface_variant, tr("settings_less")).clicked() {
         out = Some(-1.0);
     }
     let (vr, _) = child.allocate_exact_size(Vec2::new(value_w, 36.0), Sense::hover());
@@ -340,7 +340,7 @@ fn stepper(ui: &mut Ui, salt: &str, value: f64, lim: &Step, unit: &str) -> Optio
     let base = vr.center().y + num.size().y / 2.0;
     num.paint(ui.painter(), Pos2::new(x, base - num.size().y), s.on_surface);
     small.paint(ui.painter(), Pos2::new(x + num.size().x, base - small.size().y - 3.0), s.on_surface_variant);
-    if round_icon(&mut child, (salt, "more"), Icon::Add, 36.0, 20.0, value + lim.step <= lim.max + 1e-9, s.on_surface_variant, tr("settings_more")).clicked() {
+    if round_icon(&mut child, (salt, "more"), Icon::Add, (36.0, 20.0), value + lim.step <= lim.max + 1e-9, s.on_surface_variant, tr("settings_more")).clicked() {
         out = Some(1.0);
     }
     out
@@ -349,7 +349,7 @@ fn stepper(ui: &mut Ui, salt: &str, value: f64, lim: &Step, unit: &str) -> Optio
 /// `.chip` of the ready diets: an outlined pill, filled when chosen.
 fn pill(ui: &mut Ui, salt: &str, label: &str, on: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
-    let t = text(ui, strong(TypeRole::LabelLarge).with_weight(500), label, s.on_surface, f32::INFINITY);
+    let t = text(ui, TypeRole::LabelLarge.style(), label, s.on_surface, f32::INFINITY);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(t.size().x + 28.0, 32.0), Sense::click());
     let k = anim::fraction(ui.ctx(), ui.id().with(("cm-meals-pill", salt)), if on { 1.0 } else { 0.0 }, Theme::get(ui.ctx()).motion.fast_effects).clamp(0.0, 1.0);
     let fg = lerp_color(s.on_surface, s.on_secondary_container, k);
@@ -374,10 +374,10 @@ fn time_chip(ui: &mut Ui, t: u32) -> bool {
     label.paint(ui.painter(), Pos2::new(rect.left() + 14.0, rect.center().y - label.size().y / 2.0), s.on_secondary_container);
     let x = Rect::from_min_size(Pos2::new(rect.right() - 34.0, rect.top() + 2.0), Vec2::splat(32.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(x));
-    round_icon(&mut child, ("untime", t), Icon::Close, 32.0, 18.0, true, s.on_secondary_container, &tr!("meals_remove_time", time = fmt_hm(t))).clicked()
+    round_icon(&mut child, ("untime", t), Icon::Close, (32.0, 18.0), true, s.on_secondary_container, &tr!("meals_remove_time", time = fmt_hm(t))).clicked()
 }
 
-/// `.field input`: an outlined box `height` tall, the text 14 px in from its sides.
+/// `.field input`: an outlined box 40 tall, the text 14 px in from its sides.
 fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, mono: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
