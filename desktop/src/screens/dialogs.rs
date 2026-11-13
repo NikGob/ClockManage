@@ -141,6 +141,22 @@ impl SegmentDialog {
                 let n = self.picks.len();
                 for (i, p) in self.picks.iter_mut().enumerate() {
                     at += i64::from(if p.stopwatch { 0 } else { p.prep } + p.minutes) * MIN;
+                    let label = if p.stopwatch {
+                        format!("{} {}", p.name, tr("mini_untimed"))
+                    } else {
+                        let prep = if p.prep > 0 { tr!("dialog_to_get_ready", prep_min = p.prep) } else { String::new() };
+                        format!("{} {} {}{prep}", p.name, p.minutes, tr("overlay_min"))
+                    };
+                    let until = tr!("dialog_until", time = widgets::hm(at, tz));
+                    // A chip that doesn't fit the rest of the row starts the next one.
+                    let width = |t: &str, st: TypeStyle| ui.painter().layout_job(st.job(t.to_owned(), Color32::WHITE)).size().x;
+                    let mut w = 12.0 + width(&label, TypeStyle::new(14.0, 20.0, 500, 0.1)) + 6.0 + 48.0 + 4.0;
+                    if !p.stopwatch {
+                        w += width(&until, TypeRole::BodySmall.style()) + 6.0 + 2.0 * (48.0 + 6.0);
+                    }
+                    if i > 0 && ui.available_width() < w + 8.0 {
+                        ui.end_row();
+                    }
                     let r = egui::Frame::new()
                         .stroke(Stroke::new(1.0, s.outline_variant))
                         .corner_radius(egui::CornerRadius::same(8))
@@ -148,15 +164,9 @@ impl SegmentDialog {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                let label = if p.stopwatch {
-                                    format!("{} {}", p.name, tr("mini_untimed"))
-                                } else {
-                                    let prep = if p.prep > 0 { tr!("dialog_to_get_ready", prep_min = p.prep) } else { String::new() };
-                                    format!("{} {} {}{prep}", p.name, p.minutes, tr("overlay_min"))
-                                };
-                                ui.label(TypeStyle::new(14.0, 20.0, 500, 0.1).rich(label, s.on_surface));
+                                ui.label(TypeStyle::new(14.0, 20.0, 500, 0.1).rich(&label, s.on_surface));
                                 if !p.stopwatch {
-                                    ui.label(TypeRole::BodySmall.style().rich(tr!("dialog_until", time = widgets::hm(at, tz)), s.on_surface_variant));
+                                    ui.label(TypeRole::BodySmall.style().rich(&until, s.on_surface_variant));
                                     let less = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).enabled(p.minutes > 5).tooltip(tr!("today_minus_min", min = 5)).id_salt(("less", i)));
                                     let more = ui.add(IconButton::new(Icon::Add).size(Size::Xs).enabled(p.minutes < p.max).tooltip(tr!("today_plus_min", min = 5)).id_salt(("more", i)));
                                     if less.clicked() {
