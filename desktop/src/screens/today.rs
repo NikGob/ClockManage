@@ -57,9 +57,11 @@ impl Today {
             let hero_w = if wide { (w * 0.58).min(720.0) } else { w };
             if wide {
                 ui.horizontal_top(|ui| {
-                    ui.allocate_ui(egui::vec2(hero_w, 0.0), |ui| self.hero(ui, c, &v));
+                    // Columns: each one top to bottom (a child takes the row's left-to-right).
+                    let col = egui::Layout::top_down(egui::Align::Min);
+                    ui.allocate_ui_with_layout(egui::vec2(hero_w, 0.0), col, |ui| self.hero(ui, c, &v));
                     ui.add_space(16.0);
-                    ui.allocate_ui(egui::vec2(ui.available_width(), 0.0), |ui| self.side(ui, c, &v));
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), col, |ui| self.side(ui, c, &v));
                 });
             } else {
                 self.hero(ui, c, &v);

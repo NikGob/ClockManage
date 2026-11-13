@@ -125,10 +125,12 @@ pub struct App {
     mini: crate::mini::Mini,
     overlay: crate::overlay::Overlay,
     tz_dialog: crate::screens::settings::TimeZoneDialog,
+    shot: Option<crate::shot::Shot>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, bridge: Arc<Bridge>, hidden: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, bridge: Arc<Bridge>, hidden: bool, mut shot: Option<crate::shot::Shot>) -> Self {
+        let route = shot.as_mut().and_then(|s| s.route.take()).unwrap_or(Route::Today);
         bridge.attach(&cc.egui_ctx);
         let cfg = shared.lock().cfg.clone();
         let snap = Some(shared.snapshot());
@@ -140,13 +142,14 @@ impl App {
             bridge,
             snap,
             cfg,
-            route: Route::Today,
+            route,
             screens: screens::Screens::default(),
             snacks: vec![],
             snack_id: 0,
             theme_key: None,
             titlebar: crate::titlebar::TitleBar::default(),
             hidden,
+            shot,
             tz_dialog: Default::default(),
         }
     }
@@ -190,6 +193,12 @@ impl eframe::App for App {
     /// The mini timer and the card are see-through around their shapes.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(s) = &mut self.shot {
+            s.raw_input(raw);
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -240,6 +249,16 @@ impl eframe::App for App {
         // The timer's seconds: the backend wakes us on every change; a slow tick keeps
         // animations honest when nothing else does.
         ctx.request_repaint_after(Duration::from_secs(1));
+        if let Some(s) = &mut self.shot {
+            match s.frame(ctx, &self.shared) {
+                Some(crate::shot::Ask::Route(r)) => {
+                    self.route = r;
+                    self.screens.entered(r);
+                }
+                Some(crate::shot::Ask::Mini) => self.mini.toggle(),
+                None => {}
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

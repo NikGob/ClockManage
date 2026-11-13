@@ -98,6 +98,9 @@ pub struct Paths {
     pub data: PathBuf,
     /// The bundled Android APK and apk.json, served to paired phones.
     pub apk: Option<PathBuf>,
+    /// A preview for development: the timer and the windows run on `data`, but nothing touches
+    /// the system (no blocking, no autostart) and no server opens a port.
+    pub demo: bool,
 }
 
 /// The app's data folder: `%APPDATA%\com.nikgob.clockmanage` on Windows,
@@ -165,8 +168,13 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
         meals: Mutex::new(Default::default()),
         iphone: Mutex::new(Default::default()),
         phone_theme: Mutex::new(phone_theme),
+        demo: paths.demo,
     });
 
+    if shared.demo {
+        app::spawn_ticker(shared.clone());
+        return shared;
+    }
     shared.mcp.start(shared.clone(), mcp_enabled, mcp_port);
     let cfg = shared.lock().cfg.clone();
     shared.phone.start(shared.clone(), &cfg);

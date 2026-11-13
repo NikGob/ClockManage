@@ -66,6 +66,8 @@ pub struct Shared {
     pub iphone: Mutex<crate::iphone::IphoneRt>,
     /// The PC's colours for the phone app (`set_phone_theme`), kept in `phone-theme.json`.
     pub phone_theme: Mutex<Option<Value>>,
+    /// A development preview (`Paths::demo`): no blocking, autostart or servers.
+    pub demo: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -307,7 +309,7 @@ impl Shared {
                 _ => tr!("tray_a_study_day_is_running_the"),
             });
         }
-        {
+        if !self.demo {
             let mut b = self.blocker.lock().unwrap_or_else(|e| e.into_inner());
             b.sync(None, true, false);
             b.sync_launch_guard(None, false);
@@ -649,10 +651,12 @@ type HandoverCell = Arc<(Mutex<Handover>, Condvar)>;
 pub fn spawn_ticker(shared: Arc<Shared>) {
     let cell: HandoverCell = Arc::default();
     let (s, c) = (shared.clone(), cell.clone());
-    std::thread::Builder::new()
-        .name("enforcer".into())
-        .spawn(move || enforcer(s, c))
-        .expect("spawn enforcer");
+    if !shared.demo {
+        std::thread::Builder::new()
+            .name("enforcer".into())
+            .spawn(move || enforcer(s, c))
+            .expect("spawn enforcer");
+    }
     std::thread::Builder::new()
         .name("ticker".into())
         .spawn(move || ticker(shared, cell))
@@ -1780,6 +1784,11 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         shared.store.save_config(&g.cfg);
         Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, g.cfg.clone()))
     })?;
+    if shared.demo {
+        shared.host.event(UiEvent::Config);
+        shared.host.state(&shared.snapshot());
+        return Ok(saved);
+    }
     if autostart_changed {
         system::set_autostart(saved.autostart)?;
     }
@@ -2233,6 +2242,9 @@ pub fn get_overlay(s: S) -> Option<Value> {
 }
 
 pub fn restart_firefox(s: S) -> Result<(), String> {
+    if s.demo {
+        return Ok(());
+    }
     // Takes seconds (waits for Firefox to close and come back). Restart without holding the
     // blocker lock, so the timer thread keeps ticking.
     let r = crate::blocker::restart_firefox();

@@ -31,7 +31,7 @@ pub struct Mini {
     state: Arc<Mutex<State>>,
 }
 
-fn id() -> ViewportId {
+pub fn id() -> ViewportId {
     ViewportId::from_hash_of("cm-mini")
 }
 
@@ -51,6 +51,9 @@ impl Mini {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !st.open {
                 return;
+            }
+            if crate::shot::offscreen() {
+                st.pos = Some(crate::shot::OFFSCREEN + Vec2::new(2000.0, 0.0));
             }
             *st.pos.get_or_insert_with(|| {
                 // The top-right corner of the screen the main window is on.
@@ -80,6 +83,7 @@ impl Mini {
 
 fn draw(ui: &mut egui::Ui, shared: &Arc<Shared>, bridge: &Bridge, state: &Mutex<State>) {
     let ctx = ui.ctx().clone();
+    crate::shot::catch(&ctx, id());
     let (close, outer) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().outer_rect));
     {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());

@@ -34,7 +34,7 @@ pub struct Overlay {
     state: Arc<Mutex<State>>,
 }
 
-fn id() -> ViewportId {
+pub fn id() -> ViewportId {
     ViewportId::from_hash_of("cm-overlay")
 }
 
@@ -86,16 +86,21 @@ impl Overlay {
             }
         }
         self.bridge.overlay_visible.store(true, Ordering::Relaxed);
-        let builder = ViewportBuilder::default()
+        let mut builder = ViewportBuilder::default()
             .with_title(tr("overlay_clockmanage_alarm"))
             .with_decorations(false)
             .with_transparent(true)
-            .with_fullscreen(true)
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false)
             .with_mouse_passthrough(card.passive)
             .with_active(!card.passive);
+        // A picture run keeps it off the screen, at a laptop's size.
+        builder = if crate::shot::offscreen() {
+            builder.with_position(crate::shot::OFFSCREEN + egui::vec2(4000.0, 0.0)).with_inner_size([1280.0, 800.0]).with_active(false)
+        } else {
+            builder.with_fullscreen(true)
+        };
         let (shared, bridge, state) = (self.shared.clone(), self.bridge.clone(), self.state.clone());
         ctx.show_viewport_deferred(id(), builder, move |ui, class| {
             if class == ViewportClass::EmbeddedWindow {
@@ -121,6 +126,7 @@ enum Act {
 
 fn draw(ui: &mut egui::Ui, card: &Card, shared: &Arc<Shared>, bridge: &Bridge, state: &Mutex<State>) {
     let ctx = ui.ctx().clone();
+    crate::shot::catch(&ctx, id());
     let c = &card.card;
     let kind = s_str(c, "kind");
     let passive = card.passive;

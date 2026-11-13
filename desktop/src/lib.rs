@@ -9,6 +9,7 @@ mod notify;
 mod overlay;
 mod photos;
 mod screens;
+mod shot;
 mod titlebar;
 mod tray;
 mod updater;
@@ -39,10 +40,12 @@ pub fn run() -> eframe::Result {
     }
     // The watchdog task relaunches us every few minutes with --background: then nothing shows.
     let background = std::env::args().any(|a| a == "--background");
+    // `--demo <folder>`: a preview on its own data for development, next to the real app.
+    let demo = demo_dir();
 
     let bridge = Arc::new(host::Bridge::default());
     let asked = Arc::new(AtomicBool::new(false));
-    let slot = fastframe_instance::Slot::new(INSTANCE);
+    let slot = fastframe_instance::Slot::new(if demo.is_some() { "com.nikgob.clockmanage.demo" } else { INSTANCE });
     let _guard = {
         let (b, asked) = (bridge.clone(), asked.clone());
         match slot.claim(if background { "background" } else { "show" }, move |request| {
@@ -61,28 +64,41 @@ pub fn run() -> eframe::Result {
     };
 
     let shared_cell = Arc::new(Mutex::new(None));
-    let tray = tray::start(shared_cell.clone(), bridge.clone());
+    let tray = if demo.is_some() { Arc::default() } else { tray::start(shared_cell.clone(), bridge.clone()) };
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-    let paths = Paths { data: clockmanage_backend::data_dir(), apk: exe_dir.map(|d| d.join("resources").join("android")) };
+    let paths = Paths {
+        data: demo.clone().unwrap_or_else(clockmanage_backend::data_dir),
+        apk: exe_dir.map(|d| d.join("resources").join("android")),
+        demo: demo.is_some(),
+    };
     let host = host::EguiHost { bridge: bridge.clone(), tray };
     let updates = updater::EguiUpdater::default();
     let shared = clockmanage_backend::start(paths, Box::new(host), Box::new(updates.clone()));
     *shared_cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.clone());
-    updater::spawn(updates, shared.clone());
+    if demo.is_none() {
+        updater::spawn(updates, shared.clone());
+    }
+    let shot = demo.as_ref().and_then(|_| shot::Shot::from_args());
     shared.host.state(&shared.snapshot());
 
     let icon = egui::IconData { rgba: tray::icon_rgba(64), width: 64, height: 64 };
     let hidden = background && !asked.load(Ordering::Relaxed);
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ClockManage")
             .with_app_id("com.nikgob.clockmanage")
             .with_icon(Arc::new(icon))
-            .with_inner_size([1180.0, 780.0])
+            .with_inner_size(shot::window_size().unwrap_or([1180.0, 780.0]))
             .with_min_inner_size([420.0, 560.0])
-            .with_visible(!hidden),
+            .with_visible(!hidden)
+            // The mini timer and the card are see-through: the windows share one GL setup, and
+            // only a see-through root gets one with alpha (else they come out black).
+            .with_transparent(true),
         ..Default::default()
     };
+    if shot::offscreen() {
+        options.viewport = options.viewport.with_position(shot::OFFSCREEN).with_active(false).with_taskbar(false);
+    }
     eframe::run_native(
         "ClockManage",
         options,
@@ -91,7 +107,31 @@ pub fn run() -> eframe::Result {
             nikgob_md3e::typography::install_fonts(&mut fonts);
             cc.egui_ctx.set_fonts(fonts);
             nikgob_md3e::icons::install(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(cc, shared, bridge, hidden)))
+            Ok(Box::new(app::App::new(cc, shared, bridge, hidden, shot)))
         }),
     )
+}
+
+/// `--demo <folder>`: the data folder of a preview. A new one starts without the autolock, the
+/// servers and autostart, so nothing in it waits for the system.
+fn demo_dir() -> Option<std::path::PathBuf> {
+    let mut args = std::env::args().skip_while(|a| a != "--demo").skip(1);
+    let dir = std::path::PathBuf::from(args.next()?);
+    let file = dir.join("config.json");
+    if !file.exists() {
+        let mut cfg = clockmanage_core::Config::default();
+        cfg.autostart = false;
+        cfg.mcp_enabled = false;
+        cfg.phone.enabled = false;
+        cfg.auto_update = false;
+        cfg.ask_time_zone = false;
+        // Every day a full study day: the preview always has a plan to show.
+        cfg.week = [clockmanage_core::config::DayKind::Full; 7];
+        for k in clockmanage_core::config::DayKind::ALL {
+            cfg.profiles.get_mut(k).autolock = false;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&file, serde_json::to_string_pretty(&cfg).unwrap_or_default());
+    }
+    Some(dir)
 }

@@ -40,6 +40,7 @@ fn main() {
             let paths = Paths {
                 data: handle.path().app_data_dir().expect("app data dir"),
                 apk: handle.path().resource_dir().ok().map(|d| d.join("resources").join("android")),
+                demo: false,
             };
             let tray = Arc::new(Mutex::new(None));
             let updates = updater::TauriUpdater::new(handle.clone());
