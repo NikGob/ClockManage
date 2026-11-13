@@ -536,8 +536,13 @@ impl Meals {
 fn venue_card(ui: &mut Ui, c: &Ctx<'_>, v: &PickVenue, service: &str) {
     let s = Theme::get(ui.ctx()).scheme;
     widgets::surface(ui, s.surface_container, |ui| {
-        // Photos are not loaded here (no image fetching in the desktop app yet): the badge
-        // stands in for the venue's picture, as on the web when a venue has none.
+        // The venue's photo over the card; the badge below stands in while it loads.
+        if !v.image.is_empty() {
+            let w = ui.available_width();
+            if crate::photos::show(ui, &v.image, egui::vec2(w, (w * 0.3).min(160.0)), 20) {
+                ui.add_space(12.0);
+            }
+        }
         setting(ui, Some(if v.store { Icon::Cart } else { Icon::Restaurant }), Some(&v.name), Some(&tr!("meals_km_min", km = widgets::dec(v.km, 2), eta = v.eta)), |ui| {
             if ui.add(Button::new(tr!("meals_open_in_service", service = service)).icon(Icon::Open).style(Style::Tonal).size(Size::S)).clicked() {
                 open(c, v.url.clone());
@@ -553,13 +558,16 @@ fn venue_card(ui: &mut Ui, c: &Ctx<'_>, v: &PickVenue, service: &str) {
                 .scope_builder(UiBuilder::new().id_salt(("dish", i)).sense(Sense::click()), |ui| {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(TypeRole::TitleSmall.style().rich(money(d.price, &d.currency), s.on_surface));
-                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                                widgets::text(ui, TypeRole::BodyLarge, &d.name, s.on_surface);
-                                if !d.why.is_empty() {
-                                    widgets::muted(ui, &d.why);
-                                }
+                        ui.horizontal(|ui| {
+                            crate::photos::show(ui, &d.image, egui::vec2(56.0, 56.0), 12);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(TypeRole::TitleSmall.style().rich(money(d.price, &d.currency), s.on_surface));
+                                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                    widgets::text(ui, TypeRole::BodyLarge, &d.name, s.on_surface);
+                                    if !d.why.is_empty() {
+                                        widgets::muted(ui, &d.why);
+                                    }
+                                });
                             });
                         });
                     });

@@ -8,6 +8,7 @@ mod host;
 mod mini;
 mod notify;
 mod overlay;
+mod photos;
 mod screens;
 mod titlebar;
 mod tray;

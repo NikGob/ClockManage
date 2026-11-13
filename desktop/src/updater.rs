@@ -77,7 +77,8 @@ impl Updates {
     }
 }
 
-fn http() -> &'static reqwest::blocking::Client {
+/// The app's HTTP client (the updater, the Meals photos).
+pub fn http() -> &'static reqwest::blocking::Client {
     static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
