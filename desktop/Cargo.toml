@@ -7,9 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "clockmanage_desktop"
+path = "src/lib.rs"
+
 [[bin]]
 name = "clockmanage-egui"
 path = "src/main.rs"
+# The binary carries the administrator manifest: its (empty) test harness would need an
+# elevated shell.
+test = false
 
 [dependencies]
 clockmanage-core = { path = "../core" }
