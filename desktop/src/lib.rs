@@ -71,7 +71,7 @@ pub fn run() -> eframe::Result {
         apk: exe_dir.map(|d| d.join("resources").join("android")),
         demo: demo.is_some(),
     };
-    let host = host::EguiHost { bridge: bridge.clone(), tray };
+    let host = host::EguiHost { bridge: bridge.clone(), tray, demo: demo.is_some() };
     let updates = updater::EguiUpdater::default();
     let shared = clockmanage_backend::start(paths, Box::new(host), Box::new(updates.clone()));
     *shared_cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.clone());
@@ -125,6 +125,8 @@ fn demo_dir() -> Option<std::path::PathBuf> {
         cfg.phone.enabled = false;
         cfg.auto_update = false;
         cfg.ask_time_zone = false;
+        // Quiet: no sounds from a preview.
+        cfg.sound = false;
         // Every day a full study day: the preview always has a plan to show.
         cfg.week = [clockmanage_core::config::DayKind::Full; 7];
         for k in clockmanage_core::config::DayKind::ALL {

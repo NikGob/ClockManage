@@ -102,6 +102,8 @@ impl Bridge {
 pub struct EguiHost {
     pub bridge: Arc<Bridge>,
     pub tray: crate::tray::TrayCell,
+    /// A preview (`--demo`): no system notifications.
+    pub demo: bool,
 }
 
 impl Host for EguiHost {
@@ -116,7 +118,9 @@ impl Host for EguiHost {
     }
 
     fn notify(&self, title: &str, body: &str) {
-        crate::notify::show(title, body);
+        if !self.demo {
+            crate::notify::show(title, body);
+        }
     }
 
     fn show_overlay(&self, card: &Value, passive: bool) {

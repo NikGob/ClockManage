@@ -171,7 +171,7 @@ impl Shared {
     }
 
     fn play(&self, s: Sound) {
-        if self.lock().cfg.sound {
+        if self.lock().cfg.sound && !self.demo {
             sound::play(s);
         }
     }
@@ -754,7 +754,7 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
         // Nap over: the alarm rings back to back until "Встал" — even with sounds turned off,
         // it is the alarm clock.
         let p = &snap.view.phase;
-        if p.kind == "segment" && p.alarm && !p.prep && !p.stopwatch && p.remaining_ms <= 0 && now - last_ring >= 3_400 {
+        if !shared.demo && p.kind == "segment" && p.alarm && !p.prep && !p.stopwatch && p.remaining_ms <= 0 && now - last_ring >= 3_400 {
             last_ring = now;
             sound::play(Sound::Alarm);
         }

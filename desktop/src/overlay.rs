@@ -81,7 +81,8 @@ impl Overlay {
                 st.serial = card.serial;
                 st.shown_at = now;
                 st.note.clear();
-                st.focus = !card.passive;
+                // A picture run never takes the focus from the user's windows.
+                st.focus = !card.passive && !crate::shot::offscreen();
                 st.hide_at = card.passive.then(|| now + c.get("auto_hide_ms").and_then(Value::as_f64).unwrap_or(5000.0) / 1000.0);
             }
         }
