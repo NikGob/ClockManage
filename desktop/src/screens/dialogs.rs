@@ -154,7 +154,7 @@ impl SegmentDialog {
                     if !p.stopwatch {
                         w += width(&until, TypeRole::BodySmall.style()) + 6.0 + 2.0 * (48.0 + 6.0);
                     }
-                    if i > 0 && ui.available_width() < w + 8.0 {
+                    if i > 0 && ui.available_rect_before_wrap().width() < w + 8.0 {
                         ui.end_row();
                     }
                     let r = egui::Frame::new()
