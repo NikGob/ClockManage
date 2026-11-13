@@ -330,6 +330,8 @@ pub struct Button {
     pressed_radii: Option<Radii>,
     id_salt: Option<Id>,
     emphasized: bool,
+    /// Metrics between the sizes: height, side padding, icon, label.
+    metrics: Option<(f32, f32, f32, crate::TypeStyle)>,
 }
 
 impl Button {
@@ -348,7 +350,24 @@ impl Button {
             pressed_radii: None,
             id_salt: None,
             emphasized: false,
+            metrics: None,
         }
+    }
+
+    /// Its own metrics, for a button between two sizes (a 72 dp call to
+    /// action): height, side padding, icon size and the label's style.
+    /// Corners and gaps still come from [`Self::size`].
+    pub fn metrics(mut self, height: f32, padding: f32, icon: f32, label: crate::TypeStyle) -> Self {
+        self.metrics = Some((height, padding, icon, label));
+        self
+    }
+
+    fn padding(&self) -> f32 {
+        self.metrics.map_or(self.size.side_padding(), |m| m.1)
+    }
+
+    fn icon_side(&self) -> f32 {
+        self.metrics.map_or(self.size.button_icon(), |m| m.2)
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -410,29 +429,30 @@ impl Button {
 
     fn job(&self, color: Color32) -> LayoutJob {
         let role = self.size.label();
-        let style = if self.emphasized {
-            role.emphasized()
-        } else {
-            role.style()
+        let style = match self.metrics {
+            Some(m) => m.3,
+            None if self.emphasized => role.emphasized(),
+            None => role.style(),
         };
         style.job(self.label.clone(), color)
     }
 
-    /// Natural width without group adjustments.
-    pub(crate) fn natural_width(&self, ui: &Ui) -> f32 {
+    /// Natural width without group adjustments (to lay a row out before
+    /// drawing it).
+    pub fn natural_width(&self, ui: &Ui) -> f32 {
         let galley = ui.painter().layout_job(self.job(Color32::WHITE));
-        let mut w = galley.size().x + 2.0 * self.size.side_padding();
+        let mut w = galley.size().x + 2.0 * self.padding();
         if self.icon.is_some() {
-            w += self.size.button_icon() + self.size.gap();
+            w += self.icon_side() + self.size.gap();
         }
-        w.max(self.min_width).max(self.size.height())
+        w.max(self.min_width).max(self.height())
     }
 }
 
 impl Widget for Button {
     fn ui(self, ui: &mut Ui) -> Response {
         let natural = self.natural_width(ui);
-        let size = vec2(natural + self.width_delta, self.size.height());
+        let size = vec2(natural + self.width_delta, self.height());
         // The id before the allocation: afterwards `next_auto_id` is the
         // next widget's, whose rect would replace this button's hit area.
         let id = self
@@ -465,14 +485,14 @@ impl Widget for Button {
             );
             let galley = ui.painter().layout_job(self.job(content));
             let icon_w = if self.icon.is_some() {
-                self.size.button_icon() + self.size.gap()
+                self.icon_side() + self.size.gap()
             } else {
                 0.0
             };
             let total = icon_w + galley.size().x;
             let mut x = visual.center().x - total * 0.5;
             if let Some(icon) = self.icon {
-                let s = self.size.button_icon();
+                let s = self.icon_side();
                 let r = Rect::from_min_size(egui::pos2(x, visual.center().y - s * 0.5), Vec2::splat(s));
                 icon.widget(self.toggle == Some(true), content, s)
                     .paint_at(ui, r);
@@ -706,7 +726,7 @@ impl Widget for IconButton {
 
 impl Button {
     pub(crate) fn height(&self) -> f32 {
-        self.size.height()
+        self.metrics.map_or(self.size.height(), |m| m.0)
     }
 }
 

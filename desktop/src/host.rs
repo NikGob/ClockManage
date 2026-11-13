@@ -1,7 +1,7 @@
 //! The backend's [`Host`] on egui: what the backend says is kept here, and the windows read it
 //! on their next frame. Nothing here waits for the UI thread.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use clockmanage_backend::{Host, Snapshot, TrayView, UiEvent};
@@ -24,6 +24,8 @@ pub struct Card {
 #[derive(Default)]
 pub struct Bridge {
     snap: Mutex<Option<Snapshot>>,
+    /// Counts the states the backend sent: the windows see a new one by it.
+    version: AtomicU64,
     events: Mutex<Vec<UiEvent>>,
     card: Mutex<Option<Card>>,
     serial: Mutex<u64>,
@@ -51,6 +53,11 @@ impl Bridge {
     /// The latest state (`None` until the backend sent one).
     pub fn snapshot(&self) -> Option<Snapshot> {
         lock(&self.snap).clone()
+    }
+
+    /// Goes up with every state the backend sends.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Relaxed)
     }
 
     pub fn take_events(&self) -> Vec<UiEvent> {
@@ -109,6 +116,7 @@ pub struct EguiHost {
 impl Host for EguiHost {
     fn state(&self, snap: &Snapshot) {
         *lock(&self.bridge.snap) = Some(snap.clone());
+        self.bridge.version.fetch_add(1, Ordering::Relaxed);
         self.bridge.wake();
     }
 

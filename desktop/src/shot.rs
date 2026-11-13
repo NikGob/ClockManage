@@ -17,8 +17,10 @@
 //!   `lay_down`, `untimed` (the running segment counts up),
 //!   `segment:Name[:minutes]`, `queue:Name[:minutes]`, `minutes:n` (the running segment's
 //!   length), `ago:n` (the running phase and a pause started n minutes earlier),
-//!   `card:await|break|block|nope` (a preview of the card), `mini` (the mini timer on),
-//!   `meals_wake` (the Meals thread on: it reads the picks saved in the folder's `meals.json`).
+//!   `card:await|break|block|nope` (a preview of the card), `show_card:wake|prep|
+//!   segment|ask|day` (the other cards, as previews: their buttons do nothing), `mini` (the
+//!   mini timer on), `meals_wake` (the Meals thread on: it reads the picks saved in the
+//!   folder's `meals.json`).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -26,6 +28,8 @@ use std::sync::{Arc, Mutex};
 
 use clockmanage_backend::{app, Shared};
 use clockmanage_core::day::Phase;
+use clockmanage_core::i18n::tr;
+use clockmanage_core::tr;
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, ViewportId};
 
 use crate::screens::Route;
@@ -314,6 +318,26 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
                 }
                 Ok(())
             })
+        }
+        "show_card" => {
+            let nap = tr("config_nap");
+            let lunch = tr("config_lunch");
+            let card = match a {
+                "wake" => serde_json::json!({"kind": "wake", "force": true, "title": tr("app_wake_up"), "text": tr!("app_is_over", name = nap), "action": tr("app_im_up")}),
+                "prep" => serde_json::json!({"kind": "prep", "title": tr("app_time_to_lie_down"), "text": tr!("app_times_up_for_getting_ready_and", name = nap), "action": tr("app_in_bed")}),
+                "segment" => serde_json::json!({"kind": "segment", "title": tr!("app_is_over", name = lunch), "text": tr("day_lunch_over"), "action": tr!("app_done_with", name = lunch.to_lowercase())}),
+                "ask" => {
+                    let types: Vec<_> = s.lock().cfg.segments.iter().map(|t| serde_json::json!({"name": t.name, "minutes": t.minutes})).collect();
+                    serde_json::json!({"kind": "ask", "title": tr("app_what_now"), "text": tr("app_what_now_pick_timer"), "types": types})
+                }
+                "day" => serde_json::json!({"kind": "day", "title": tr("view_day_closed"), "text": tr("app_the_lock_is_off")}),
+                other => return Err(format!("no card {other}")),
+            };
+            let mut card = card;
+            card["passive"] = false.into();
+            card["preview"] = true.into();
+            s.host.show_overlay(&card, false);
+            Ok(())
         }
         other => Err(format!("unknown step {other}")),
     }

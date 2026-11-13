@@ -17,6 +17,7 @@
 pub mod color;
 pub mod components;
 pub mod icons;
+pub mod system;
 pub mod theme;
 pub mod tokens;
 pub mod typography;
@@ -27,6 +28,8 @@ pub use color::{
 };
 pub use icons::Icon;
 pub use nikgob_motion::{Animated, Spring};
+/// Shapes and their egui painting (fills of concave outlines among them).
+pub use nikgob_shapes as shapes;
 pub use theme::Theme;
 pub use tokens::{Elevation, Motion, SizeClass, size_class};
 pub use typography::{TypeRole, TypeStyle};

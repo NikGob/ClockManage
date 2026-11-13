@@ -16,5 +16,9 @@ material-colors.workspace = true
 fastframe-icons.workspace = true
 log.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The system's "animation effects" switch (reduced motion).
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [lints]
 workspace = true
