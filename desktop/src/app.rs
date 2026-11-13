@@ -394,7 +394,9 @@ impl eframe::App for App {
         }
 
         // The screen. A new one rises and fades in on the slow spatial spring.
-        let area = Rect::from_min_max(pos2(main.left() + pad_l, y), pos2(main.right() - pad_r, main.bottom()));
+        // The web keeps a scroll bar's width free on the right (`scrollbar-gutter: stable`).
+        let gutter = if narrow { 0.0 } else { 16.0 };
+        let area = Rect::from_min_max(pos2(main.left() + pad_l, y), pos2(main.right() - pad_r - gutter, main.bottom()));
         let t = (now - self.route_at) as f32;
         let (dy, alpha) = if reduced || t > 1.2 {
             (0.0, 1.0)

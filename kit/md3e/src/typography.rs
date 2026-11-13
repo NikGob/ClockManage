@@ -1,18 +1,16 @@
-//! The M3 type scale on Roboto Flex.
+//! The M3 type scale on a variable font: the system's Segoe UI Variable on Windows (the face
+//! the web UI and the rest of Windows use), Roboto Flex elsewhere.
 //!
-//! One variable font file is registered once per weight we use, each as its
-//! own `FontFamily::Name("roboto-flex-<weight>")` with the `wght` axis pinned
-//! through `FontData::tweak.coords`. egui has no per-text weight selection
-//! except through such families (or `TextFormat::coords`).
+//! One variable font file is registered once per weight we use, each as its own
+//! `FontFamily::Name("ui-<weight>")` with the `wght` axis pinned through
+//! `FontData::tweak.coords`; large text gets its own families ("ui-d-<weight>") with the
+//! `opsz` axis at the display size, as the web's "Segoe UI Variable Display". egui has no
+//! per-text weight selection except through such families (or `TextFormat::coords`).
 //!
-//! Tabular figures: Roboto Flex's default digits are already tabular (all ten
-//! share one advance; the font's only figure feature is the opt-in `pnum`),
-//! so time labels do not jitter. egui cannot select OpenType features anyway.
-//!
-//! Only `wght` is varied. `opsz` stays at the font's default (14), so large
-//! display text is not optically adjusted.
+//! Tabular figures: the digits of both faces are tabular by default (all ten share one
+//! advance), so time labels do not jitter. egui cannot select OpenType features anyway.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use egui::{
     Align, Color32, FontData, FontDefinitions, FontFamily, FontId, RichText, TextFormat,
@@ -25,10 +23,14 @@ use egui::{
 static ROBOTO_FLEX: &[u8] = include_bytes!("../assets/fonts/RobotoFlex-VF.ttf");
 
 /// The weights registered as families.
-pub const WEIGHTS: [u16; 4] = [400, 500, 600, 700];
+pub const WEIGHTS: [u16; 5] = [300, 400, 500, 600, 700];
 
-fn font_key(weight: u16) -> String {
-    format!("roboto-flex-{weight}")
+/// From this size on text takes the display optical size (the web's display face starts at
+/// the 22 px titles).
+pub const DISPLAY_FROM: f32 = 22.0;
+
+fn font_key(weight: u16, display: bool) -> String {
+    if display { format!("ui-d-{weight}") } else { format!("ui-{weight}") }
 }
 
 /// The registered weight closest to `weight`.
@@ -39,40 +41,62 @@ pub fn snap_weight(weight: u16) -> u16 {
         .unwrap_or(&400)
 }
 
-/// The font family for `weight` (snapped to 400/500/600/700). It exists once
+/// The font family for `weight` (snapped to a registered one) at text size. It exists once
 /// [`install_fonts`] has run.
 pub fn family(weight: u16) -> FontFamily {
-    FontFamily::Name(font_key(snap_weight(weight)).into())
+    FontFamily::Name(font_key(snap_weight(weight), false).into())
 }
 
-/// Registers Roboto Flex: one family per weight, each falling back to the
-/// fonts egui already had for `Proportional` (symbols, emoji, CJK...), and
-/// the 400 face as the first proportional font.
+/// The family for `weight` at `size`: the display cut from [`DISPLAY_FROM`] on.
+pub fn family_for(weight: u16, size: f32) -> FontFamily {
+    FontFamily::Name(font_key(snap_weight(weight), size >= DISPLAY_FROM).into())
+}
+
+/// The interface face: Segoe UI Variable from Windows' fonts when it is there.
+fn face() -> (&'static [u8], f32, f32) {
+    static SYSTEM: OnceLock<Option<&'static [u8]>> = OnceLock::new();
+    let system = SYSTEM.get_or_init(|| {
+        if !cfg!(windows) {
+            return None;
+        }
+        let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+        std::fs::read(dir.join("Fonts").join("SegUIVar.ttf")).ok().map(|b| &*Box::leak(b.into_boxed_slice()))
+    });
+    match system {
+        // Segoe UI Variable: "Text" is opsz 10.5, "Display" 36.
+        Some(bytes) => (bytes, 10.5, 36.0),
+        // Roboto Flex: its default 14 for text, a display size for headings.
+        None => (ROBOTO_FLEX, 14.0, 36.0),
+    }
+}
+
+/// Registers the interface face: one family per weight and optical size, each falling back
+/// to the fonts egui already had for `Proportional` (symbols, emoji, CJK...), and the 400 text
+/// face as the first proportional font.
 pub fn install_fonts(defs: &mut FontDefinitions) {
     let fallbacks = defs
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
+    let (bytes, text_opsz, display_opsz) = face();
     for weight in WEIGHTS {
-        let key = font_key(weight);
-        let mut data = FontData::from_static(ROBOTO_FLEX);
-        data.tweak.coords = VariationCoords::new([(b"wght", f32::from(weight))]);
-        defs.font_data.insert(key.clone(), Arc::new(data));
+        for display in [false, true] {
+            let key = font_key(weight, display);
+            let mut data = FontData::from_static(bytes);
+            let opsz = if display { display_opsz } else { text_opsz };
+            data.tweak.coords = VariationCoords::new([(b"wght", f32::from(weight)), (b"opsz", opsz)]);
+            defs.font_data.insert(key.clone(), Arc::new(data));
 
-        let mut stack = vec![key.clone()];
-        stack.extend(
-            fallbacks
-                .iter()
-                .filter(|f| !f.starts_with("roboto-flex-"))
-                .cloned(),
-        );
-        defs.families
-            .insert(FontFamily::Name(key.clone().into()), stack);
+            let mut stack = vec![key.clone()];
+            stack.extend(fallbacks.iter().filter(|f| !f.starts_with("ui-")).cloned());
+            defs.families
+                .insert(FontFamily::Name(key.clone().into()), stack);
+        }
     }
     let proportional = defs.families.entry(FontFamily::Proportional).or_default();
-    proportional.retain(|f| !f.starts_with("roboto-flex-"));
-    proportional.insert(0, font_key(400));
+    proportional.retain(|f| !f.starts_with("ui-"));
+    proportional.insert(0, font_key(400, false));
 }
 
 /// One entry of the type scale: size, line height and tracking in points
@@ -100,7 +124,7 @@ impl TypeStyle {
     }
 
     pub fn font_id(&self) -> FontId {
-        FontId::new(self.size, family(self.weight))
+        FontId::new(self.size, family_for(self.weight, self.size))
     }
 
     /// For `LayoutJob`s: font, tracking as letter spacing, line height.

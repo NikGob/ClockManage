@@ -130,12 +130,12 @@ pub fn face(ui: &Ui, rect: Rect, f: &Face<'_>) {
         let g = painter.layout_job(state_style.job(f.state.to_uppercase(), f.color.gamma_multiply(0.8)));
         painter.galley(Pos2::new(rect.center().x - g.size().x * 0.5, top + 8.0 - g.size().y * 0.5), g, f.color);
     }
-    // Light digits (Roboto Flex at weight 300), tight like the web's display face.
+    // Light digits in the display cut (weight 300), tight like the web's display face.
     let pulse = if f.pulse && !reduced { 1.0 + 0.04 * (0.5 - 0.5 * ((now as f32) * TAU / 2.6).cos()) } else { 1.0 };
     let color = f.big_color.gamma_multiply(f.big_alpha);
     let fmt = TextFormat {
-        font_id: FontId::new(size * pulse, nikgob_md3e::typography::family(400)),
-        coords: VariationCoords::new([(b"wght", 250.0)]),
+        font_id: FontId::new(size * pulse, nikgob_md3e::typography::family_for(300, size)),
+        coords: VariationCoords::new([(b"wght", 300.0), (b"opsz", 36.0)]),
         color,
         valign: Align::Center,
         ..Default::default()
