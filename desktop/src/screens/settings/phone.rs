@@ -6,11 +6,11 @@ use std::sync::atomic::Ordering;
 use clockmanage_backend::{app, iphone};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::{tr, Config, Ts};
-use egui::{Frame, Margin, Ui};
-use nikgob_md3e::components::{IconButton, Size, Style, TextField};
+use egui::{vec2, Id, Label, Rect, Sense, Ui};
+use nikgob_md3e::components::Style;
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
-use super::{btn, copy, row, section, switch, tip, Settings};
+use super::{badge_row, btn, code_line, field, item, row, section, switch, Badge, Settings};
 use crate::app::Ctx;
 use crate::widgets::{self, dec};
 
@@ -89,11 +89,7 @@ impl Settings {
                     None => String::new(),
                 };
                 let mut forget = false;
-                ui.horizontal(|ui| {
-                    ui.add(Icon::Phone.widget(false, s.on_surface_variant, 24.0));
-                    ui.add_space(4.0);
-                    row(ui, &d.name, None, Some(&format!("{ago}{lock}")), |ui| forget = btn(ui, tr("settings_unpair"), None, Style::Text, true).clicked());
-                });
+                badge_row(ui, Badge::soft(ui, Icon::Phone), &d.name, None, Some(&format!("{ago}{lock}")), |ui| forget = btn(ui, tr("settings_unpair"), None, Style::Text, true).clicked());
                 if forget {
                     let id = d.id.clone();
                     c.run_say(move |s| {
@@ -104,15 +100,14 @@ impl Settings {
             }
             // The PIN a phone pairs with.
             if let Some(pin) = &ph.pin {
-                Frame::new().fill(s.secondary_container).corner_radius(16).inner_margin(Margin::same(16)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.vertical_centered(|ui| {
-                        ui.label(TypeRole::TitleSmall.style().rich(tr("settings_pin_for_the_phone"), s.on_secondary_container));
-                        let (a, b) = pin.split_at(pin.len().min(3));
-                        ui.label(TypeRole::DisplayMedium.style().rich(format!("{a} {b}"), s.on_secondary_container));
-                        let until = ph.pin_until.map(|u| widgets::hm(u, tz)).unwrap_or_default();
-                        widgets::text(ui, TypeRole::BodyMedium, &format!("{} {until}.", tr("settings_open_clockmanage_on_the_phone_in")), s.on_secondary_container);
-                    });
+                item(ui, false, |ui| {
+                    ui.label(TypeRole::BodyLarge.style().rich(tr("settings_pin_for_the_phone"), s.on_surface));
+                    ui.add_space(8.0);
+                    let (a, b) = pin.split_at(pin.len().min(3));
+                    ui.label(TypeRole::DisplayMedium.style().with_weight(500).rich(format!("{a} {b}"), s.primary));
+                    ui.add_space(8.0);
+                    let until = ph.pin_until.map(|u| widgets::hm(u, tz)).unwrap_or_default();
+                    ui.add(Label::new(TypeRole::BodyMedium.style().rich(format!("{} {until}.", tr("settings_open_clockmanage_on_the_phone_in")), s.on_surface_variant)).wrap());
                 });
             }
             // The phone app this build carries.
@@ -123,19 +118,12 @@ impl Settings {
             }
             if on {
                 let mut pair = false;
-                egui::Sides::new().shrink_left().wrap().height(48.0).show(
-                    ui,
-                    |ui| {
-                        widgets::muted(ui, tr("settings_the_phone_and_the_pc_must"));
-                    },
-                    |ui| pair = btn(ui, tr("settings_pair_a_phone"), Some(Icon::Add), Style::Tonal, true).clicked(),
-                );
+                row(ui, "", None, Some(tr("settings_the_phone_and_the_pc_must")), |ui| pair = btn(ui, tr("settings_pair_a_phone"), Some(Icon::Add), Style::Tonal, true).clicked());
                 if pair {
                     c.run(|s| app::phone_pin(s).map(|_| ()));
                 }
             }
             if let Some(ip) = &iphone {
-                ui.add_space(4.0);
                 self.iphone_rows(ui, c, cfg, ip);
             }
         });
@@ -152,16 +140,13 @@ impl Settings {
             desc += &format!(" · {e}");
         }
         let (mut pair, mut unpair) = (false, false);
-        ui.horizontal(|ui| {
-            ui.add(Icon::Phone.widget(false, s.on_surface_variant, 24.0));
-            ui.add_space(4.0);
-            row(ui, title, None, Some(&desc), |ui| {
-                let label = if ip.paired { tr("meals_pair_again") } else { tr("meals_pair_an_iphone") };
-                pair = btn(ui, label, Some(Icon::Add), Style::Tonal, true).clicked();
-                if ip.linked {
-                    unpair = btn(ui, tr("settings_unpair"), None, Style::Text, true).clicked();
-                }
-            });
+        badge_row(ui, Badge::soft(ui, Icon::Phone), title, None, Some(&desc), |ui| {
+            // Right to left: pairing last on the line, unpairing before it.
+            let label = if ip.paired { tr("meals_pair_again") } else { tr("meals_pair_an_iphone") };
+            pair = btn(ui, label, Some(Icon::Add), Style::Tonal, true).clicked();
+            if ip.linked {
+                unpair = btn(ui, tr("settings_unpair"), None, Style::Text, true).clicked();
+            }
         });
         if pair || unpair {
             let dirty = self.iphone_dirty.clone();
@@ -178,48 +163,47 @@ impl Settings {
         }
         // Pairing: the QR code, the code and the link.
         if let Some(p) = &ip.pairing {
-            Frame::new().fill(s.surface_container).corner_radius(16).inner_margin(Margin::same(16)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    ui.label(TypeRole::TitleSmall.style().rich(tr("meals_scan_with_the_iphone_camera"), s.on_surface));
-                    ui.add_space(8.0);
-                    ui.add(egui::Image::from_bytes(format!("bytes://cm-iphone-qr-{}.svg", p.code), p.qr.clone().into_bytes()).fit_to_exact_size(egui::vec2(220.0, 220.0)));
-                    ui.add_space(8.0);
-                    widgets::text(ui, TypeRole::BodyMedium, tr("meals_then_share_add_to_home_screen"), s.on_surface_variant);
-                    ui.horizontal(|ui| {
-                        widgets::muted(ui, tr("meals_or_type_the_code_in_the"));
-                        ui.label(TypeRole::TitleLarge.style().rich(&p.code, s.on_surface));
-                    });
-                    widgets::muted(ui, &tr!("meals_the_code_works_until", time = widgets::hm(p.until, tz)));
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&p.url).monospace().color(s.on_surface));
-                        if ui.add(IconButton::new(Icon::Copy).size(Size::Xs).id_salt("cm-iphone-copy").tooltip(tr("settings_copied"))).clicked() {
-                            copy(ui, c, &p.url);
-                        }
-                    });
+            item(ui, false, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(TypeRole::BodyLarge.style().rich(tr("meals_scan_with_the_iphone_camera"), s.on_surface));
+                let qr = egui::Image::from_bytes(format!("bytes://cm-iphone-qr-{}.svg", p.code), p.qr.clone().into_bytes()).fit_to_exact_size(vec2(220.0, 220.0)).corner_radius(8);
+                ui.add(qr);
+                ui.add(Label::new(TypeRole::BodyMedium.style().rich(tr("meals_then_share_add_to_home_screen"), s.on_surface_variant)).wrap());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(TypeRole::BodyMedium.style().rich(tr("meals_or_type_the_code_in_the"), s.on_surface_variant));
+                    ui.label(TypeRole::HeadlineMedium.style().with_weight(500).rich(&p.code, s.primary));
                 });
+                ui.label(TypeRole::BodyMedium.style().rich(tr!("meals_the_code_works_until", time = widgets::hm(p.until, tz)), s.on_surface_variant));
+                code_line(ui, c, &p.url, tr("settings_copied"), "iphone");
             });
         }
         // Where the web app lives (a fork can host its own).
-        let r = btn(ui, tr("meals_web_app_address"), Some(if self.pwa_open { Icon::ExpandLess } else { Icon::ExpandMore }), Style::Text, true);
-        if r.clicked() {
-            self.pwa_open = !self.pwa_open;
-        }
-        if self.pwa_open {
-            let key = "pwa";
-            let buf = self.edits.entry(key.to_owned()).or_insert_with(|| cfg.iphone.pwa_url.clone());
-            let out = TextField::new(buf, tr("meals_web_app_address")).outlined().id_salt("cm-pwa").show(ui);
-            tip(&out.response, tr("meals_web_app_address"));
-            if out.submitted || out.response.lost_focus() {
-                let url = buf.trim().to_owned();
-                self.edits.remove(key);
-                if url != cfg.iphone.pwa_url {
-                    cfg.iphone.pwa_url = url;
-                    self.save(c, cfg, None);
-                }
-            } else if !out.response.has_focus() {
-                *buf = cfg.iphone.pwa_url.clone();
+        item(ui, false, |ui| {
+            let r = ui.add(Label::new(TypeRole::BodyLarge.style().rich(tr("meals_web_app_address"), s.on_surface)).sense(Sense::click()));
+            let icon = if self.pwa_open { Icon::ExpandLess } else { Icon::ExpandMore };
+            let at = Rect::from_min_size(egui::pos2(r.rect.right() + 8.0, r.rect.center().y - 12.0), vec2(24.0, 24.0));
+            icon.widget(false, s.on_surface, 24.0).paint_at(ui, at);
+            let r = r.union(ui.interact(at, Id::new("cm-pwa-more"), Sense::click()));
+            if r.clicked() {
+                self.pwa_open = !self.pwa_open;
             }
-        }
+            if self.pwa_open {
+                ui.add_space(12.0);
+                let key = "pwa";
+                let buf = self.edits.entry(key.to_owned()).or_insert_with(|| cfg.iphone.pwa_url.clone());
+                let out = field(ui, Id::new("cm-pwa"), buf, ui.available_width(), None, true);
+                if out.lost_focus() {
+                    let url = buf.trim().to_owned();
+                    self.edits.remove(key);
+                    if url != cfg.iphone.pwa_url {
+                        cfg.iphone.pwa_url = url;
+                        self.save(c, cfg, None);
+                    }
+                } else if !out.has_focus() {
+                    *buf = cfg.iphone.pwa_url.clone();
+                }
+            }
+        });
     }
 }

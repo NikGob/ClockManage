@@ -4,10 +4,11 @@
 use clockmanage_core::config::{SchemeVariant, ThemeMode};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::Config;
-use egui::{Color32, Sense, Stroke, Ui};
+use egui::{vec2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
+use nikgob_md3e::components::anim;
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
-use super::{choice, row, section, switch, tip, Settings};
+use super::{item, row, section, segmented, switch, tip, Settings};
 use crate::app::Ctx;
 
 const SWATCHES: [&str; 7] = ["#2E7D32", "#00796B", "#1565C0", "#5E35B1", "#C2185B", "#E65100", "#6D4C41"];
@@ -47,54 +48,55 @@ impl Settings {
     pub(super) fn look(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config) {
         section(ui, Some(tr("settings_appearance")), None, |ui| {
             let s = Theme::get(ui.ctx()).scheme;
-            ui.label(TypeRole::BodyLarge.style().rich(tr("settings_main_colour"), s.on_surface));
-            ui.add_space(4.0);
             let seed = cfg.appearance.seed.clone();
             let custom = !SWATCHES.iter().any(|c| c.eq_ignore_ascii_case(&seed));
             let mut pick: Option<String> = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for (i, sw) in SWATCHES.iter().enumerate() {
-                    let col = parse(sw);
-                    let on = sw.eq_ignore_ascii_case(&seed);
-                    let r = dot(ui, col, on, false);
-                    tip(&r, swatch_name(i));
-                    if r.clicked() && !on {
-                        pick = Some((*sw).to_owned());
+            item(ui, false, |ui| {
+                ui.label(TypeRole::BodyLarge.style().rich(tr("settings_main_colour"), s.on_surface));
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
+                    for (i, sw) in SWATCHES.iter().enumerate() {
+                        let col = parse(sw);
+                        let on = sw.eq_ignore_ascii_case(&seed);
+                        let r = dot(ui, ("cm-swatch", i), col, on, false);
+                        tip(&r, swatch_name(i));
+                        if r.clicked() && !on {
+                            pick = Some((*sw).to_owned());
+                        }
                     }
-                }
-                // Any colour: the picker opens under the swatches.
-                let col = self.picking.unwrap_or_else(|| parse(&seed));
-                let r = dot(ui, col, custom || self.picking.is_some(), !custom && self.picking.is_none());
-                tip(&r, tr("settings_custom_colour"));
-                if r.clicked() {
-                    self.custom_open = !self.custom_open;
+                    // Any colour: the picker opens under the swatches.
+                    let col = self.picking.unwrap_or_else(|| parse(&seed));
+                    let r = dot(ui, "cm-swatch-any", col, custom || self.picking.is_some(), !custom && self.picking.is_none());
+                    tip(&r, tr("settings_custom_colour"));
+                    if r.clicked() {
+                        self.custom_open = !self.custom_open;
+                    }
+                });
+                if self.custom_open {
+                    ui.add_space(12.0);
+                    let mut col = self.picking.unwrap_or_else(|| parse(&seed));
+                    if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
+                        self.picking = Some(col);
+                    }
+                    // Saved once the pointer lets go, not on every step of a drag.
+                    if let Some(p) = self.picking.filter(|_| !ui.input(|i| i.pointer.any_down())) {
+                        self.picking = None;
+                        if !hex(p).eq_ignore_ascii_case(&seed) {
+                            pick = Some(hex(p));
+                        }
+                    }
                 }
             });
-            if self.custom_open {
-                ui.add_space(8.0);
-                let mut col = self.picking.unwrap_or_else(|| parse(&seed));
-                if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
-                    self.picking = Some(col);
-                }
-                // Saved once the pointer lets go, not on every step of a drag.
-                if let Some(p) = self.picking.filter(|_| !ui.input(|i| i.pointer.any_down())) {
-                    self.picking = None;
-                    if !hex(p).eq_ignore_ascii_case(&seed) {
-                        pick = Some(hex(p));
-                    }
-                }
-            }
             if let Some(seed) = pick {
                 cfg.appearance.seed = seed;
                 self.save(c, cfg, None);
             }
-            ui.add_space(4.0);
 
             let mode_tip = if cfg!(target_os = "linux") { tr("settings_like_the_system") } else { tr("settings_like_windows") };
             let mut mode = None;
             row(ui, tr("settings_theme"), None, None, |ui| {
-                mode = choice(
+                mode = segmented(
                     ui,
                     "mode",
                     cfg.appearance.mode,
@@ -111,7 +113,7 @@ impl Settings {
             }
             let mut variant = None;
             row(ui, tr("settings_colourfulness"), None, None, |ui| {
-                variant = choice(
+                variant = segmented(
                     ui,
                     "variant",
                     cfg.appearance.variant,
@@ -138,30 +140,42 @@ impl Settings {
     }
 }
 
-/// A round swatch; `rainbow` draws the "any colour" one before a colour is picked.
-fn dot(ui: &mut Ui, col: Color32, on: bool, rainbow: bool) -> egui::Response {
-    let s = Theme::get(ui.ctx()).scheme;
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::click());
+/// A swatch (the web's `.swatch`): a circle that squares up with a ring when picked;
+/// `rainbow` draws the "any colour" one before a colour is picked.
+fn dot(ui: &mut Ui, salt: impl egui::AsId, col: Color32, on: bool, rainbow: bool) -> egui::Response {
+    let theme = Theme::get(ui.ctx());
+    let s = theme.scheme;
+    let (rect, r) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+    let id = egui::Id::new(salt);
+    // Picked: the corners go from round (24) to 14 on a spring; hovered, it grows a little.
+    let k = anim::fraction(ui.ctx(), id.with("on"), if on { 1.0 } else { 0.0 }, theme.motion.fast_spatial);
+    let grow = anim::fraction(ui.ctx(), id.with("hover"), if r.hovered() { 1.0 } else { 0.0 }, theme.motion.fast_spatial);
+    let rect = Rect::from_center_size(rect.center(), vec2(48.0, 48.0) * (1.0 + 0.06 * grow));
+    let radius = 24.0 + (14.0 - 24.0) * k.clamp(0.0, 1.2);
     let p = ui.painter();
     let c = rect.center();
-    let rad = if r.hovered() { 20.0 } else { 18.0 };
+    if k > 0.01 {
+        // The ring: a gap in the page's colour, then the swatch's.
+        let ring = |grow: f32| CornerRadius::same((radius + grow).round().clamp(0.0, 255.0) as u8);
+        p.rect_stroke(rect.expand(3.0), ring(3.0), Stroke::new(2.0 * k.min(1.0), if rainbow { s.on_surface } else { col }), egui::StrokeKind::Outside);
+    }
     if rainbow {
         // A hue wheel in slices.
-        let n = 24;
-        for k in 0..n {
-            let a0 = k as f32 / n as f32 * std::f32::consts::TAU;
-            let a1 = (k + 1) as f32 / n as f32 * std::f32::consts::TAU;
-            let hue = egui::ecolor::Hsva::new(k as f32 / n as f32, 0.85, 0.95, 1.0);
+        let rad = rect.width() / 2.0;
+        let n = 36;
+        for i in 0..n {
+            let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+            let hue = egui::ecolor::Hsva::new(i as f32 / n as f32, 0.85, 0.95, 1.0);
             let pts = vec![c, c + rad * egui::vec2(a0.cos(), a0.sin()), c + rad * egui::vec2(a1.cos(), a1.sin())];
             p.add(egui::Shape::convex_polygon(pts, Color32::from(hue), Stroke::NONE));
         }
     } else {
-        p.circle_filled(c, rad, col);
+        p.rect_filled(rect, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8), col);
     }
     if on {
-        p.circle_stroke(c, rad + 3.0, Stroke::new(2.0, s.on_surface));
-        let check = egui::Rect::from_center_size(c, egui::vec2(22.0, 22.0));
+        let check = Rect::from_center_size(c, vec2(22.0, 22.0));
         Icon::Check.widget(false, on_color(col), 22.0).paint_at(ui, check);
     }
-    r
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

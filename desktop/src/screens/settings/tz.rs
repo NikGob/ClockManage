@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use clockmanage_backend::app;
 use clockmanage_core::i18n::tr;
-use egui::{Context, Ui};
-use nikgob_md3e::components::{Button, Dialog, DialogAction, IconButton, Menu, MenuItem, Size, Style};
+use egui::{pos2, vec2, Align, CornerRadius, Layout, Rect, Sense, Stroke, Ui};
+use nikgob_md3e::components::{Button, Dialog, Menu, MenuItem, Size, Style};
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
 use crate::app::Ctx;
@@ -27,10 +27,24 @@ fn offsets(cur: i32) -> Vec<i32> {
     v
 }
 
-/// The picker: the current zone on a button, the zones in a menu (grouped, so it fits the
-/// window). `Some(offset)` once another one is picked.
+/// The picker: the current zone in a field like the web's `<select>`, the zones in a menu
+/// (grouped, so it fits the window). `Some(offset)` once another one is picked.
 pub fn picker(ui: &mut Ui, cur: i32, enabled: bool) -> Option<i32> {
-    let b = ui.add(Button::new(utc_label(cur)).icon(Icon::ExpandMore).style(Style::Outlined).size(Size::S).enabled(enabled).id_salt("cm-tz"));
+    let s = Theme::get(ui.ctx()).scheme;
+    let (rect, b) = ui.allocate_exact_size(vec2(148.0, 40.0), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    let stroke = if !enabled {
+        Stroke::new(1.0, s.on_surface.gamma_multiply(0.12))
+    } else if b.hovered() {
+        Stroke::new(1.0, s.on_surface)
+    } else {
+        Stroke::new(1.0, s.outline)
+    };
+    p.rect_stroke(rect, CornerRadius::same(4), stroke, egui::StrokeKind::Inside);
+    let fg = if enabled { s.on_surface } else { s.on_surface.gamma_multiply(0.38) };
+    p.text(pos2(rect.left() + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, utc_label(cur), TypeRole::BodyLarge.font_id(), fg);
+    let icon = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(20.0, 20.0));
+    Icon::ExpandMore.widget(false, if enabled { s.on_surface_variant } else { fg }, 20.0).paint_at(ui, icon);
     if !enabled {
         return None;
     }
@@ -58,39 +72,37 @@ pub struct TimeZoneDialog {
 }
 
 impl TimeZoneDialog {
-    pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
+    pub fn show(&mut self, ctx: &egui::Context, c: &Ctx<'_>) {
         if !c.cfg.ask_time_zone || self.dismissed {
             return;
         }
         let mut open = !self.busy.load(Ordering::Relaxed);
         let mut pick = self.pick.unwrap_or(c.cfg.tz_offset_min);
         let all = offsets(pick);
-        let out = Dialog::new("cm-tz-first", tr("dialog_your_time_zone"))
-            .icon(Icon::Schedule)
-            .supporting(tr("dialog_the_day_end_the_autolock_and"))
-            .action_with(DialogAction::new(tr("overlay_save")))
-            .show_with(ctx, &mut open, |ui| {
-                let s = Theme::get(ui.ctx()).scheme;
-                ui.add_space(16.0);
-                ui.label(TypeRole::LabelLarge.style().rich(tr("settings_time_zone"), s.on_surface_variant));
-                ui.add_space(4.0);
-                // A stepper, not a menu: menus open under a dialog.
-                let i = all.iter().position(|o| *o == pick).unwrap_or(0);
-                ui.horizontal(|ui| {
-                    if ui.add(IconButton::new(Icon::Remove).style(Style::Tonal).size(Size::S).enabled(i > 0).id_salt("cm-tz-down")).clicked() {
-                        pick = all[i - 1];
-                    }
-                    ui.add_sized([128.0, 40.0], egui::Label::new(TypeRole::TitleMedium.style().rich(utc_label(pick), s.on_surface)));
-                    if ui.add(IconButton::new(Icon::Add).style(Style::Tonal).size(Size::S).enabled(i + 1 < all.len()).id_salt("cm-tz-up")).clicked() {
-                        pick = all[i + 1];
-                    }
-                });
+        let mut save = false;
+        let out = Dialog::new("cm-tz-first", tr("dialog_your_time_zone")).supporting(tr("dialog_the_day_end_the_autolock_and")).max_width(440.0).show_with(ctx, &mut open, |ui| {
+            let s = Theme::get(ui.ctx()).scheme;
+            ui.add_space(20.0);
+            ui.label(TypeRole::LabelMedium.emphasized().rich(tr("settings_time_zone"), s.on_surface_variant));
+            ui.add_space(6.0);
+            // A stepper, not a menu: menus open under a dialog.
+            let i = all.iter().position(|o| *o == pick).unwrap_or(0);
+            let (down, up) = super::pill(ui, "tz-first", &utc_label(pick), "", 132.0, (i > 0, utc_label(all[i.saturating_sub(1)])), (i + 1 < all.len(), utc_label(all[(i + 1).min(all.len() - 1)])));
+            if down {
+                pick = all[i - 1];
+            } else if up {
+                pick = all[i + 1];
+            }
+            ui.add_space(24.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                save = ui.add(Button::new(tr("overlay_save")).icon(Icon::Check).style(Style::Filled).size(Size::S).id_salt("cm-tz-save")).clicked();
             });
+        });
         self.pick = Some(pick);
         if out.dismissed {
             self.dismissed = true;
         }
-        if out.action == Some(0) {
+        if save {
             let mut cfg = c.cfg.clone();
             cfg.tz_offset_min = pick;
             cfg.ask_time_zone = false;

@@ -9,12 +9,11 @@ use std::sync::{Arc, Mutex};
 use clockmanage_backend::{app, Shared};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::Config;
-use egui::{Color32, Frame, Label, Margin, Response, Ui};
-use nikgob_md3e::components::{Button, FilterChip, IconButton, Size, Style, Switch, TextField};
-use nikgob_md3e::{Icon, Theme, TypeRole};
+use egui::{pos2, vec2, Align, Color32, CornerRadius, Frame, Id, Label, Layout, Margin, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2};
+use nikgob_md3e::components::{Button, IconButton, Size, Style, Switch};
+use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole};
 
 use crate::app::{Ctx, Loader};
-use crate::widgets;
 
 mod about;
 mod alerts;
@@ -74,23 +73,25 @@ impl Settings {
         let mut cfg = self.draft.take().unwrap_or_else(|| c.cfg.clone());
         let ctx = ui.ctx().clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let w = ui.available_width().min(860.0);
-            ui.vertical_centered(|ui| {
-                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(w);
-                    self.lock_note(ui, c);
-                    self.week(ui, c, &mut cfg);
-                    self.study_day(ui, c, &mut cfg);
-                    self.segments(ui, c, &mut cfg);
-                    self.alerts(ui, c, &mut cfg);
-                    self.look(ui, c, &mut cfg);
-                    self.phone(ui, c, &mut cfg);
-                    self.meals(ui, c, &mut cfg);
-                    self.mcp(ui, c, &mut cfg);
-                    self.system(ui, c, &mut cfg);
-                    self.about(ui, c, &mut cfg);
-                    about::signature(ui);
-                });
+            // Left-aligned under the title, as wide as reads well; in a narrow window the
+            // scroll bar keeps a gutter of its own.
+            let w = (ui.available_width() - 12.0).min(READABLE);
+            ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.data_mut(|d| d.insert_temp(sections_id(), 0u32));
+                self.lock_note(ui, c);
+                self.week(ui, c, &mut cfg);
+                self.study_day(ui, c, &mut cfg);
+                self.segments(ui, c, &mut cfg);
+                self.alerts(ui, c, &mut cfg);
+                self.look(ui, c, &mut cfg);
+                self.phone(ui, c, &mut cfg);
+                self.meals(ui, c, &mut cfg);
+                self.mcp(ui, c, &mut cfg);
+                self.system(ui, c, &mut cfg);
+                self.about(ui, c, &mut cfg);
+                about::signature(ui);
             });
         });
         self.autolock.show(&ctx, c, &cfg);
@@ -152,76 +153,243 @@ impl Settings {
         let text = if v.autolock.as_ref().is_some_and(|a| a.on) { tr("settings_the_autolock_is_on_until") } else { tr("settings_a_study_day_is_running_time") };
         Frame::new().fill(s.secondary_container).corner_radius(16).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add(Icon::Lock.widget(false, s.on_secondary_container, 20.0));
+            ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.add(Icon::Lock.widget(true, s.on_secondary_container, 20.0));
                 ui.add(Label::new(TypeRole::BodyMedium.style().rich(text, s.on_secondary_container)).wrap());
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(12.0);
     }
 }
 
-// ---- pieces the sections share ----
+// ---- the page's layout: sections of rows, as the web UI's `.section`, `.surface` and `.setting` ----
 
-/// A group of settings: a heading, a line under it and the rows on a surface.
+/// The widest the settings get (the web UI's `.readable`).
+const READABLE: f32 = 760.0;
+/// A row's padding and the gap between its parts.
+const PAD_X: f32 = 20.0;
+const PAD_Y: f32 = 16.0;
+const GAP: f32 = 16.0;
+/// Narrower than this, a row's text goes above its controls instead of beside them.
+const MIN_TEXT: f32 = 180.0;
+
+fn sections_id() -> Id {
+    Id::new("cm-set-sections")
+}
+
+fn first_row_id() -> Id {
+    Id::new("cm-set-first-row")
+}
+
+/// The primary colour mixed into a surface: the web UI's `--tint-soft` (9 %) and
+/// `--tint-strong` (22 %).
+fn tint(s: &ColorScheme, strong: bool) -> Color32 {
+    s.surface_container_high.lerp_to_gamma(s.primary, if strong { 0.22 } else { 0.09 })
+}
+
+/// A group of settings: its heading, a line about it and its rows on one surface, a thin line
+/// between the rows.
 fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnce(&mut Ui)) {
     let s = Theme::get(ui.ctx()).scheme;
-    ui.add_space(20.0);
+    let n = ui.data_mut(|d| {
+        let n = d.get_temp_mut_or(sections_id(), 0u32);
+        *n += 1;
+        *n - 1
+    });
+    if n > 0 {
+        ui.add_space(24.0);
+    }
     if let Some(t) = title {
-        widgets::heading(ui, t);
-        ui.add_space(4.0);
+        ui.add_space(8.0);
+        ui.label(TypeRole::TitleSmall.emphasized().rich(t, s.primary));
+        ui.add_space(if desc.is_some() { 8.0 } else { 12.0 });
     }
     if let Some(d) = desc {
-        widgets::muted(ui, d);
+        ui.add(Label::new(TypeRole::BodyMedium.style().rich(d, s.on_surface_variant)).wrap());
         ui.add_space(8.0);
     }
-    widgets::surface(ui, s.surface_container_low, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
+    Frame::new().fill(s.surface_container_low).corner_radius(28).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.data_mut(|d| d.insert_temp(first_row_id(), true));
         add(ui);
     });
 }
 
-/// One setting: its name (with an info tooltip), a line under it, the controls on the right.
-/// The right side is laid out right to left: add its controls last first.
-fn row(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+/// One row of a section: its padding, the line above it and, for the options of the row above
+/// (`sub`), the indent with a guide line.
+fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let s = Theme::get(ui.ctx()).scheme;
-    egui::Sides::new().shrink_left().wrap().height(48.0).show(
-        ui,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(TypeRole::BodyLarge.style().rich(title, s.on_surface));
-                    if let Some(t) = info_tip {
-                        info(ui, t);
-                    }
-                });
-                if let Some(d) = desc.filter(|d| !d.is_empty()) {
-                    widgets::muted(ui, d);
-                }
-            });
-        },
-        right,
-    );
+    let first = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(first_row_id(), true), false));
+    let across = ui.max_rect().x_range();
+    let top = ui.cursor().top();
+    if !first {
+        ui.painter().hline(across, top + 0.5, Stroke::new(1.0, s.outline_variant));
+    }
+    let left = if sub { 36 } else { PAD_X as i8 };
+    let out = Frame::new().inner_margin(Margin { left, right: PAD_X as i8, top: PAD_Y as i8, bottom: PAD_Y as i8 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    });
+    if sub {
+        let r = out.response.rect;
+        ui.painter().vline(r.left() + 21.0, r.y_range(), Stroke::new(2.0, s.outline_variant));
+    }
+    out.inner
 }
 
-/// The "i" whose tooltip holds the longer explanation.
-fn info(ui: &mut Ui, text: &str) {
+/// The square tile with an icon at the start of a row.
+#[derive(Clone, Copy)]
+struct Badge {
+    icon: Icon,
+    fill: Color32,
+    fg: Color32,
+}
+
+impl Badge {
+    /// The usual one: a soft tint of the primary colour.
+    fn soft(ui: &Ui, icon: Icon) -> Self {
+        let s = Theme::get(ui.ctx()).scheme;
+        Self { icon, fill: tint(&s, false), fg: s.on_surface_variant }
+    }
+
+    fn paint(self, ui: &Ui, rect: Rect) {
+        ui.painter().rect_filled(rect, CornerRadius::same(14), self.fill);
+        self.icon.widget(false, self.fg, 20.0).paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+    }
+}
+
+/// The two sides of a row, both centred on it (the web's `align-items: center`): the text on the
+/// left takes what the controls on the right leave. The right side is laid out right to left,
+/// so add its controls last first. When the controls leave the text too little room, they go
+/// under it. Heights come from the last pass; a change redoes the pass at once.
+fn sides<L, R>(ui: &mut Ui, badge: Option<Badge>, left: impl FnOnce(&mut Ui) -> L, right: impl FnOnce(&mut Ui) -> R) -> (L, R) {
+    sides_min(ui, badge, MIN_TEXT, left, right)
+}
+
+/// [`sides`] whose left side may get as narrow as `min_text` before the controls go under it.
+fn sides_min<L, R>(ui: &mut Ui, badge: Option<Badge>, min_text: f32, left: impl FnOnce(&mut Ui) -> L, right: impl FnOnce(&mut Ui) -> R) -> (L, R) {
+    let id = ui.next_auto_id().with("cm-sides");
+    let prev: Option<(f32, f32, bool)> = ui.data(|d| d.get_temp(id));
+    let (lh0, rh0, stack0) = prev.unwrap_or((24.0, 0.0, false));
+    let avail = ui.available_rect_before_wrap();
+    let (x0, x1, top) = (avail.left(), avail.right(), avail.top());
+    let badge_w = if badge.is_some() { 40.0 + GAP } else { 0.0 };
+    let badge_h = if badge.is_some() { 40.0 } else { 0.0 };
+    let head = lh0.max(badge_h);
+    let h = if stack0 { head } else { head.max(rh0) };
+    // The controls: centred on the row's middle in a band as high as they were last pass (a
+    // taller control grows it; a shorter one never shrinks it, which is unseen). Under the
+    // text, the first line of them is 40 high, and what doesn't fit goes on to the next.
+    let band = if stack0 {
+        Rect::from_x_y_ranges(x0..=x1, (top + head + 12.0)..=(top + head + 52.0))
+    } else {
+        Rect::from_x_y_ranges(x0..=x1, (top + (h - rh0) / 2.0)..=(top + (h + rh0) / 2.0))
+    };
+    let mut rui = ui.new_child(UiBuilder::new().id_salt(id.with("r")).max_rect(band).layout(Layout::right_to_left(Align::Center).with_main_wrap(stack0)));
+    rui.spacing_mut().item_spacing.y = 8.0;
+    rui.spacing_mut().item_spacing.x = GAP;
+    let r = right(&mut rui);
+    let rr = rui.min_rect();
+    let (rw, rh) = (rr.width(), rr.height());
+    // (Controls that went on to a second line keep it under the text.)
+    let stack = rw > 0.0 && (avail.width() - badge_w - rw - GAP < min_text || (stack0 && rh > 56.0));
+    // The text, centred too.
+    let lw = if stack0 || rw <= 0.0 { avail.width() - badge_w } else { (avail.width() - badge_w - rw - GAP).max(0.0) };
+    let ly = if stack0 { top + (head - lh0) / 2.0 } else { top + (h - lh0) / 2.0 };
+    let lrect = Rect::from_min_size(pos2(x0 + badge_w, ly), vec2(lw, lh0.max(1.0)));
+    let mut lui = ui.new_child(UiBuilder::new().id_salt(id.with("l")).max_rect(lrect).layout(Layout::top_down(Align::Min)));
+    lui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    lui.spacing_mut().item_spacing.y = 2.0;
+    let l = left(&mut lui);
+    let lh = lui.min_rect().height();
+    if let Some(b) = badge {
+        let by = if stack0 { top + (head - 40.0) / 2.0 } else { top + (h - 40.0) / 2.0 };
+        b.paint(ui, Rect::from_min_size(pos2(x0, by), vec2(40.0, 40.0)));
+    }
+    let head_now = lh.max(badge_h);
+    let total = if stack { head_now + if rw > 0.0 { 12.0 + rh } else { 0.0 } } else { head_now.max(rh) };
+    ui.advance_cursor_after_rect(Rect::from_min_size(avail.min, vec2(avail.width(), total)));
+    let moved = prev.is_none_or(|(a, b, c)| (a - lh).abs() > 0.5 || (b - rh).abs() > 0.5 || c != stack);
+    if moved {
+        ui.data_mut(|d| d.insert_temp(id, (lh, rh, stack)));
+        ui.ctx().request_discard("settings row size");
+    }
+    (l, r)
+}
+
+/// A row's title (with the "i" of a longer explanation) and the line under it.
+fn texts(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, sub: bool) {
     let s = Theme::get(ui.ctx()).scheme;
-    let r = ui.add(Icon::Info.widget(false, s.on_surface_variant, 18.0));
+    let (role, color) = if sub { (TypeRole::BodyMedium, s.on_surface_variant) } else { (TypeRole::BodyLarge, s.on_surface) };
+    if !title.is_empty() {
+        let r = ui.add(Label::new(role.style().rich(title, color)).wrap());
+        if let Some(t) = info_tip {
+            info(ui, r.rect, t);
+        }
+    }
+    if let Some(d) = desc.filter(|d| !d.is_empty()) {
+        ui.add(Label::new(TypeRole::BodyMedium.style().rich(d, s.on_surface_variant)).wrap());
+    }
+}
+
+/// One setting: its name, a line under it, the controls on the right (added last first).
+fn row(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+    item(ui, false, |ui| sides(ui, None, |ui| texts(ui, title, info_tip, desc, false), right));
+}
+
+/// A row with a tile in front.
+fn badge_row(ui: &mut Ui, badge: Badge, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+    item(ui, false, |ui| sides(ui, Some(badge), |ui| texts(ui, title, info_tip, desc, false), right));
+}
+
+/// An option of the row above: indented, with a guide line.
+fn sub_row(ui: &mut Ui, title: &str, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+    item(ui, true, |ui| sides(ui, None, |ui| texts(ui, title, None, desc, true), right));
+}
+
+/// The "i" after a text: its tooltip holds the longer explanation.
+fn info(ui: &mut Ui, after: Rect, text: &str) {
+    let rect = Rect::from_min_size(pos2(after.right() + 6.0, after.center().y - 8.0), vec2(16.0, 16.0));
+    info_at(ui, rect, text);
+}
+
+/// The "i" in the flow of a line of text.
+fn info_inline(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::hover());
+    info_at(ui, Rect::from_min_size(rect.min, vec2(16.0, 16.0)), text);
+}
+
+fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
+    let s = Theme::get(ui.ctx()).scheme;
+    let r = ui.interact(rect, ui.id().with(("cm-info", text)), Sense::hover());
+    let a = if r.hovered() { 1.0 } else { 0.6 };
+    Icon::Info.widget(true, s.outline.gamma_multiply(a), 16.0).paint_at(ui, rect);
     tip(&r, text);
 }
 
-/// A tooltip that wraps (the explanations are paragraphs).
+/// A tooltip that wraps (the explanations are paragraphs), shown while hovered.
 fn tip(r: &Response, text: &str) {
-    if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(egui::Id::new("md3e-tooltips"))).unwrap_or(true) {
+    if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(Id::new("md3e-tooltips"))).unwrap_or(true) {
         return;
     }
     let s = Theme::get(&r.ctx).scheme;
-    let mut t = egui::Tooltip::for_widget(r).width(340.0);
-    t.popup = t.popup.frame(Frame::new().fill(s.inverse_surface).corner_radius(4).inner_margin(Margin::symmetric(8, 6)));
+    let mut t = egui::Tooltip::for_widget(r).width(320.0);
+    // Only while hovered (a disabled control explains itself too).
+    t.popup = t.popup.open(egui::Tooltip::should_show_tooltip(r, true));
+    t.popup = t.popup.frame(Frame::new().fill(s.inverse_surface).corner_radius(8).inner_margin(Margin::symmetric(12, 8)));
     t.show(|ui| {
         ui.add(Label::new(TypeRole::BodySmall.style().rich(text, s.inverse_on_surface)).wrap());
     });
+}
+
+// ---- controls ----
+
+/// A line of text laid out in a type style, letter spacing and all (as a label draws it), to
+/// measure or paint.
+fn galley(ui: &Ui, text: &str, style: nikgob_md3e::TypeStyle, color: Color32) -> Arc<egui::Galley> {
+    ui.painter().layout_job(style.job(text, color))
 }
 
 /// A switch; `Some(new)` when flipped.
@@ -234,10 +402,23 @@ fn switch(ui: &mut Ui, salt: &str, on: bool, label: &str, tip_text: Option<&str>
     (r.changed() && v != on).then_some(v)
 }
 
-/// A small text over a control (the segment rows' "Alarm", "Up to"…).
-fn small(ui: &mut Ui, text: &str) {
+/// The size of a switch.
+const SWITCH: Vec2 = vec2(52.0, 32.0);
+
+/// A control with a small label over it (the web's `.sw-wrap`): "Блок", "Будильник", "До"…
+/// `inner` is the control's size; the control is centred under the label. Returns the
+/// control's result and the label (for a tooltip).
+fn labelled<R>(ui: &mut Ui, label: &str, inner: Vec2, add: impl FnOnce(&mut Ui) -> R) -> (R, Response) {
     let s = Theme::get(ui.ctx()).scheme;
-    ui.label(TypeRole::LabelMedium.style().rich(text, s.on_surface_variant));
+    let galley = galley(ui, label, TypeRole::LabelMedium.emphasized(), s.on_surface_variant);
+    let size = vec2(galley.size().x.max(inner.x), 16.0 + 4.0 + inner.y);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let text = Rect::from_min_size(pos2(rect.center().x - galley.size().x / 2.0, rect.top()), galley.size());
+    ui.painter().galley(text.min, galley, s.on_surface_variant);
+    let label_r = ui.interact(text, ui.id().with(("cm-labelled-t", label, rect.min.x as i32)), Sense::hover());
+    let control = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - inner.y / 2.0), inner);
+    let mut child = ui.new_child(UiBuilder::new().id_salt(("cm-labelled", label)).max_rect(control).layout(Layout::left_to_right(Align::Center)));
+    (add(&mut child), label_r)
 }
 
 /// The next value of a stepper: multiples of `step`, single units below it.
@@ -266,72 +447,116 @@ struct Step<'a> {
     ceil: u32,
 }
 
+/// The value's room in a minutes stepper.
+const STEP_VALUE_W: f32 = 68.0;
+
+/// The size of a stepper whose value is `value_w` wide.
+fn pill_size(value_w: f32) -> Vec2 {
+    vec2(4.0 + 32.0 + 2.0 + value_w + 2.0 + 32.0 + 4.0, 40.0)
+}
+
+/// − value + on a pill (the web's `.num-step`): `(down, up)` clicked.
+fn pill(ui: &mut Ui, salt: &str, value: &str, unit: &str, value_w: f32, down: (bool, String), up: (bool, String)) -> (bool, bool) {
+    let s = Theme::get(ui.ctx()).scheme;
+    let (rect, _) = ui.allocate_exact_size(pill_size(value_w), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(20), s.surface_container_highest);
+    let mut c = ui.new_child(UiBuilder::new().id_salt(("cm-pill", salt)).max_rect(rect.shrink(4.0)).layout(Layout::left_to_right(Align::Center)));
+    c.spacing_mut().item_spacing.x = 2.0;
+    let d = c.add(IconButton::new(Icon::Remove).size(Size::Xs).enabled(down.0).id_salt("down").tooltip(down.1)).clicked();
+    let (vr, _) = c.allocate_exact_size(vec2(value_w, 32.0), Sense::hover());
+    // The number and its smaller unit on one baseline.
+    let format = |role: TypeRole, color| egui::TextFormat { line_height: None, valign: Align::BOTTOM, ..role.style().text_format(color) };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(value, 0.0, format(TypeRole::BodyLarge, s.on_surface));
+    if !unit.is_empty() {
+        job.append(&format!(" {unit}"), 0.0, format(TypeRole::BodySmall, s.on_surface_variant));
+    }
+    let g = c.painter().layout_job(job);
+    c.painter().galley(vr.center() - g.size() / 2.0, g, s.on_surface);
+    let u = c.add(IconButton::new(Icon::Add).size(Size::Xs).enabled(up.0).id_salt("up").tooltip(up.1)).clicked();
+    (d && down.0, u && up.0)
+}
+
 /// − value + for minutes or seconds; `Some(new)` after a click.
 fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
-    let s = Theme::get(ui.ctx()).scheme;
     let hi = st.max.min(st.ceil);
     let down = snap(v, false, st.step);
     let up = snap(v, true, st.step);
-    let mut out = None;
-    let mut minus = |ui: &mut Ui| {
-        let r = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).style(Style::Tonal).enabled(down >= i64::from(st.min)).id_salt(("cm-step-", salt)).tooltip(format!("{}: {} {}", tr("settings_less"), down, st.unit)));
-        if r.clicked() {
-            out = Some(down.clamp(i64::from(st.min), i64::from(hi.max(st.min))) as u32);
-        }
+    let lo = i64::from(st.min);
+    let (d, u) = pill(
+        ui,
+        salt,
+        &v.to_string(),
+        st.unit,
+        STEP_VALUE_W,
+        (down >= lo, format!("{}: {} {}", tr("settings_less"), down, st.unit)),
+        (up <= i64::from(hi), format!("{}: {} {}", tr("settings_more"), up, st.unit)),
+    );
+    let clamp = |n: i64| n.clamp(lo, i64::from(hi.max(st.min))) as u32;
+    let out = if d {
+        Some(clamp(down))
+    } else if u {
+        Some(clamp(up))
+    } else {
+        None
     };
-    let value = |ui: &mut Ui| {
-        ui.add_sized([64.0, 32.0], Label::new(TypeRole::TitleSmall.style().rich(format!("{v} {}", st.unit), s.on_surface)));
-    };
-    let mut plus_out = None;
-    let mut plus = |ui: &mut Ui| {
-        let r = ui.add(IconButton::new(Icon::Add).size(Size::Xs).style(Style::Tonal).enabled(up <= i64::from(hi)).id_salt(("cm-step+", salt)).tooltip(format!("{}: {} {}", tr("settings_more"), up, st.unit)));
-        if r.clicked() {
-            plus_out = Some(up.clamp(i64::from(st.min), i64::from(hi.max(st.min))) as u32);
-        }
-    };
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if rtl(ui) {
-            plus(ui);
-            value(ui);
-            minus(ui);
-        } else {
-            minus(ui);
-            value(ui);
-            plus(ui);
-        }
-    });
-    out.or(plus_out).filter(|n| *n != v)
+    out.filter(|n| *n != v)
 }
 
-/// One of a few (the theme, the language, the agent's access): `Some(picked)` after a click.
-/// Each option: value, label, tooltip, enabled.
-fn choice<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, opts: &[(T, &str, Option<&str>, bool)]) -> Option<T> {
+/// One of a few (the theme, the language, the agent's access) as connected segments (the web's
+/// `.segmented`): `Some(picked)` after a click. Each option: value, label, tooltip, enabled.
+fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, opts: &[(T, &str, Option<&str>, bool)]) -> Option<T> {
+    let s = Theme::get(ui.ctx()).scheme;
+    // The colour comes with the painting: it depends on the state.
+    let galleys: Vec<_> = opts.iter().map(|(_, l, _, _)| galley(ui, l, TypeRole::LabelLarge.emphasized(), Color32::PLACEHOLDER)).collect();
+    // In a narrow window the segments get less padding and no check mark.
+    let natural: f32 = opts.iter().zip(&galleys).map(|((v, ..), g)| 32.0 + g.size().x + if *v == cur { 26.0 } else { 0.0 }).sum();
+    let compact = natural > ui.available_width();
+    let (pad, check) = if compact { (10.0, 0.0) } else { (16.0, 18.0 + 8.0) };
+    let widths: Vec<f32> = opts.iter().zip(&galleys).map(|((v, ..), g)| 2.0 * pad + g.size().x + if *v == cur { check } else { 0.0 }).collect();
+    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), 40.0), Sense::hover());
+    let p = ui.painter().clone();
+    let n = opts.len();
     let mut out = None;
-    let mut one = |ui: &mut Ui, i: usize| {
-        let (v, label, tip_text, enabled) = opts[i];
-        let r = ui.add(FilterChip::new(label, v == cur).one_of().enabled(enabled).id_salt(("cm-choice", salt, i)));
+    let mut x = rect.left();
+    for (i, ((v, _, tip_text, enabled), g)) in opts.iter().zip(galleys).enumerate() {
+        let seg = Rect::from_min_size(pos2(x, rect.top()), vec2(widths[i], 40.0));
+        x += widths[i];
+        let (l, r) = (if i == 0 { 20 } else { 0 }, if i + 1 == n { 20 } else { 0 });
+        let radius = CornerRadius { nw: l, sw: l, ne: r, se: r };
+        let resp = ui.interact(seg, ui.id().with(("cm-seg", salt, i)), if *enabled { Sense::click() } else { Sense::hover() });
+        let on = *v == cur;
+        if on {
+            p.rect_filled(seg, radius, s.secondary_container);
+        }
+        let fg = if !*enabled {
+            s.on_surface.gamma_multiply(0.38)
+        } else if on {
+            s.on_secondary_container
+        } else {
+            s.on_surface
+        };
+        if *enabled && resp.hovered() {
+            p.rect_filled(seg, radius, fg.gamma_multiply(if resp.is_pointer_button_down_on() { 0.1 } else { 0.08 }));
+        }
+        if i > 0 {
+            p.vline(seg.left(), seg.y_range(), Stroke::new(1.0, s.outline));
+        }
+        let mut tx = seg.left() + pad;
+        if on && !compact {
+            Icon::Check.widget(false, fg, 18.0).paint_at(ui, Rect::from_min_size(pos2(tx, seg.center().y - 9.0), vec2(18.0, 18.0)));
+            tx += check;
+        }
+        p.galley(pos2(tx, seg.center().y - g.size().y / 2.0), g, fg);
         if let Some(t) = tip_text {
-            tip(&r, t);
+            tip(&resp, t);
         }
-        if r.clicked() && enabled && v != cur {
-            out = Some(v);
-        }
-    };
-    if rtl(ui) {
-        for i in (0..opts.len()).rev() {
-            one(ui, i);
-        }
-    } else {
-        for i in 0..opts.len() {
-            one(ui, i);
+        if resp.clicked() && *enabled && !on {
+            out = Some(*v);
         }
     }
+    p.rect_stroke(rect, CornerRadius::same(20), Stroke::new(1.0, s.outline), egui::StrokeKind::Inside);
     out
-}
-
-fn rtl(ui: &Ui) -> bool {
-    ui.layout().main_dir() == egui::Direction::RightToLeft
 }
 
 /// A labelled button (the right side of a row, the dialogs' extras).
@@ -341,6 +566,40 @@ fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool
         b = b.icon(i);
     }
     ui.add(b)
+}
+
+/// An outlined text field 40 high (the web's `.field input`); `trailing` draws an icon at its
+/// end. Returns the text edit's response (it loses the focus on Enter too).
+fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Icon>, enabled: bool) -> Response {
+    let s = Theme::get(ui.ctx()).scheme;
+    let (rect, frame) = ui.allocate_exact_size(vec2(width, 40.0), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && frame.clicked() {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if !enabled {
+        Stroke::new(1.0, s.on_surface.gamma_multiply(0.12))
+    } else if focused {
+        Stroke::new(2.0, s.primary)
+    } else if frame.hovered() {
+        Stroke::new(1.0, s.on_surface)
+    } else {
+        Stroke::new(1.0, s.outline)
+    };
+    ui.painter().rect_stroke(rect, CornerRadius::same(4), stroke, egui::StrokeKind::Inside);
+    let end = if trailing.is_some() { 40.0 } else { 14.0 };
+    let text = Rect::from_min_max(rect.min + vec2(14.0, 0.0), rect.max - vec2(end, 0.0));
+    let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(text).layout(Layout::left_to_right(Align::Center)));
+    if !enabled {
+        c.disable();
+    }
+    let color = if enabled { s.on_surface } else { s.on_surface.gamma_multiply(0.38) };
+    let r = c.add(egui::TextEdit::singleline(buf).id(id).frame(Frame::NONE).margin(Margin::ZERO).font(TypeRole::BodyLarge.font_id()).text_color(color).desired_width(text.width()));
+    if let Some(icon) = trailing {
+        let at = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(18.0, 18.0));
+        icon.widget(false, if enabled { s.on_surface_variant } else { color }, 18.0).paint_at(ui, at);
+    }
+    r
 }
 
 /// "13:45" of minutes since midnight.
@@ -362,17 +621,18 @@ fn parse_hm(text: &str) -> Option<u32> {
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
-/// A time field ("HH:MM") that saves when it is left or on Enter, not on every typed digit.
-/// `Some(minutes)` once a new time was typed in; a wrong one shows the saved time again.
-fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, label: &str, cur: u32, enabled: bool) -> Option<u32> {
+/// A time field ("HH:MM", a clock at its end) that saves when it is left or on Enter, not on
+/// every typed digit. `Some(minutes)` once a new time was typed in; a wrong one shows the saved
+/// time again.
+fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
     let buf = edits.entry(key.to_owned()).or_insert_with(|| hm(cur));
-    let out = TextField::new(buf, label).outlined().width(116.0).enabled(enabled).id_salt(("cm-time", key)).show(ui);
-    if out.submitted || out.response.lost_focus() {
+    let r = field(ui, Id::new(("cm-time", key)), buf, 112.0, Some(Icon::Schedule), enabled);
+    if r.lost_focus() {
         let v = parse_hm(buf);
         edits.remove(key);
         return v.filter(|m| *m != cur);
     }
-    if !out.response.has_focus() {
+    if !r.has_focus() {
         *buf = hm(cur);
     }
     None
@@ -382,4 +642,24 @@ fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, label
 fn copy(ui: &Ui, c: &Ctx<'_>, text: &str) {
     ui.ctx().copy_text(text.to_owned());
     c.say(tr("settings_copied"));
+}
+
+/// A line of code (an address, a command) on a tinted box as wide as the row, and a button
+/// that copies it (the web's `.code`).
+fn code_line(ui: &mut Ui, c: &Ctx<'_>, text: &str, copy_tip: &str, salt: &str) {
+    let s = Theme::get(ui.ctx()).scheme;
+    let (_, copy_it) = sides(
+        ui,
+        None,
+        |ui| {
+            Frame::new().fill(s.surface_container_highest).corner_radius(8).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(egui::RichText::new(text).monospace().size(13.0).color(s.on_surface)).wrap());
+            });
+        },
+        |ui| ui.add(IconButton::new(Icon::Copy).size(Size::S).id_salt(("cm-copy", salt)).tooltip(copy_tip)).clicked(),
+    );
+    if copy_it {
+        copy(ui, c, text);
+    }
 }

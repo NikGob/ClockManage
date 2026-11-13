@@ -5,11 +5,11 @@ use clockmanage_backend::app;
 use clockmanage_core::config::AgentSettings;
 use clockmanage_core::i18n::{tr, LangPref};
 use clockmanage_core::{tr, Config};
-use egui::Ui;
-use nikgob_md3e::components::{IconButton, Size, Style, TextField};
+use egui::{Id, Label, Sense, Ui};
+use nikgob_md3e::components::Style;
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
-use super::{btn, choice, copy, row, section, switch, tip, Settings};
+use super::{badge_row, btn, code_line, field, item, row, section, segmented, sides, switch, texts, tip, Badge, Settings};
 use crate::app::Ctx;
 use crate::screens::Route;
 use crate::widgets;
@@ -45,18 +45,13 @@ impl Settings {
     pub(super) fn meals(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config) {
         let on = cfg.meals.enabled;
         section(ui, Some(tr("main_meals")), Some(tr("settings_optional_before_each_meal_an")), |ui| {
-            let s = Theme::get(ui.ctx()).scheme;
             let desc = if on { tr("settings_on_the_meals_screen_is") } else { tr("settings_off_nothing_of_it_runs") };
             let (mut flip, mut open) = (None, false);
-            ui.horizontal(|ui| {
-                ui.add(Icon::Restaurant.widget(false, s.on_surface_variant, 24.0));
-                ui.add_space(4.0);
-                row(ui, tr("settings_food_picks"), None, Some(desc), |ui| {
-                    flip = switch(ui, "meals", on, tr("settings_food_picks"), None, true);
-                    if on {
-                        open = btn(ui, tr("app_open"), None, Style::Text, true).clicked();
-                    }
-                });
+            badge_row(ui, Badge::soft(ui, Icon::Restaurant), tr("settings_food_picks"), None, Some(desc), |ui| {
+                flip = switch(ui, "meals", on, tr("settings_food_picks"), None, true);
+                if on {
+                    open = btn(ui, tr("app_open"), None, Style::Text, true).clicked();
+                }
             });
             if open {
                 *c.navigate = Some(Route::Meals);
@@ -97,28 +92,25 @@ impl Settings {
                 self.save(c, cfg, None);
             }
             // The address and the command, each with a copy button.
-            for (title, text, hint, salt) in [(tr("settings_address"), &url, tr("settings_copy_the_address"), "url"), (tr("settings_command_for_claude_code"), &cmd, tr("settings_copy_the_command"), "cmd")] {
-                ui.add_space(4.0);
-                ui.label(TypeRole::BodyLarge.style().rich(title, s.on_surface));
-                ui.horizontal(|ui| {
-                    egui::Frame::new().fill(s.surface_container_highest).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(text.as_str()).monospace().color(s.on_surface)).wrap());
-                    });
-                    if ui.add(IconButton::new(Icon::Copy).size(Size::S).id_salt(("cm-mcp-copy", salt)).tooltip(hint)).clicked() {
-                        copy(ui, c, text);
-                    }
-                });
-            }
+            item(ui, false, |ui| {
+                ui.label(TypeRole::BodyLarge.style().rich(tr("settings_address"), s.on_surface));
+                ui.add_space(8.0);
+                code_line(ui, c, &url, tr("settings_copy_the_address"), "url");
+                ui.add_space(16.0);
+                ui.label(TypeRole::BodyLarge.style().rich(tr("settings_command_for_claude_code"), s.on_surface));
+                ui.add_space(8.0);
+                code_line(ui, c, &cmd, tr("settings_copy_the_command"), "cmd");
+            });
             // The port stays the same after restarts; a saved one restarts the server.
             let mut typed = None;
             row(ui, tr("settings_port"), None, Some(tr("settings_stays_the_same_after_restarts")), |ui| {
                 let key = "mcp-port".to_owned();
                 let buf = self.edits.entry(key.clone()).or_insert_with(|| cfg.mcp_port.to_string());
-                let out = TextField::new(buf, tr("settings_port")).outlined().width(96.0).id_salt("cm-mcp-port").show(ui);
-                if out.submitted || out.response.lost_focus() {
+                let out = field(ui, Id::new("cm-mcp-port"), buf, 96.0, None, true);
+                if out.lost_focus() {
                     typed = Some(buf.trim().to_owned());
                     self.edits.remove(&key);
-                } else if !out.response.has_focus() {
+                } else if !out.has_focus() {
                     *buf = cfg.mcp_port.to_string();
                 }
             });
@@ -141,7 +133,7 @@ impl Settings {
             let can = |a: AgentSettings| !locked || a <= cur;
             let mut pick = None;
             row(ui, tr("settings_the_agent_changes_settings"), Some(tr("settings_through_mcp_the_agent_changes_almost")), Some(desc), |ui| {
-                pick = choice(
+                pick = segmented(
                     ui,
                     "agent",
                     cur,
@@ -170,7 +162,7 @@ impl Settings {
             let lang_tip = if linux { tr("settings_auto_follows_the_system_the_language") } else { tr("settings_the_language_of_the_interface_notifications") };
             let mut lang = None;
             row(ui, tr("settings_language"), Some(lang_tip), None, |ui| {
-                lang = choice(ui, "lang", cfg.lang, &[(LangPref::Auto, tr("settings_auto"), None, true), (LangPref::Ru, "Русский", None, true), (LangPref::En, "English", None, true)]);
+                lang = segmented(ui, "lang", cfg.lang, &[(LangPref::Auto, tr("settings_auto"), None, true), (LangPref::Ru, "Русский", None, true), (LangPref::En, "English", None, true)]);
             });
             if let Some(l) = lang {
                 // The new language arrives with the config; every window redraws in it.
@@ -196,8 +188,8 @@ impl Settings {
                 tr("settings_no_hosts_browser_policies_and_closing")
             };
             row(ui, title, None, Some(desc), |ui| {
-                let (icon, col) = if admin { (Icon::Shield, s.primary) } else { (Icon::Warning, s.error) };
-                ui.add(icon.widget(admin, col, 24.0));
+                let (icon, col) = if admin { (Icon::Shield, s.on_surface) } else { (Icon::Warning, s.error) };
+                ui.add(icon.widget(true, col, 24.0));
             });
         });
     }
@@ -209,8 +201,21 @@ impl Settings {
         let u = c.shared.updates.status();
         let linux = cfg!(target_os = "linux");
         section(ui, Some(tr("settings_about_clockmanage")), None, |ui| {
+            let s = Theme::get(ui.ctx()).scheme;
             let mut open = false;
-            row(ui, tr("settings_data_and_log"), None, Some(&m.data_dir), |ui| open = btn(ui, tr("app_open"), Some(Icon::Folder), Style::Text, true).clicked());
+            // The folder: on one line, cut short (the whole path in its tooltip).
+            item(ui, false, |ui| {
+                sides(
+                    ui,
+                    None,
+                    |ui| {
+                        texts(ui, tr("settings_data_and_log"), None, None, false);
+                        let r = ui.add(Label::new(TypeRole::BodyMedium.style().rich(&m.data_dir, s.on_surface_variant)).truncate().sense(Sense::hover()));
+                        tip(&r, &m.data_dir);
+                    },
+                    |ui| open = btn(ui, tr("app_open"), Some(Icon::Folder), Style::Text, true).clicked(),
+                );
+            });
             if open {
                 c.run(|s| {
                     app::open_data_dir(s);
