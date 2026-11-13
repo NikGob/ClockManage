@@ -65,8 +65,10 @@ fn main() -> eframe::Result {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
     let paths = Paths { data: clockmanage_backend::data_dir(), apk: exe_dir.map(|d| d.join("resources").join("android")) };
     let host = host::EguiHost { bridge: bridge.clone(), tray };
-    let shared = clockmanage_backend::start(paths, Box::new(host), Box::new(updater::EguiUpdater));
+    let updates = updater::EguiUpdater::default();
+    let shared = clockmanage_backend::start(paths, Box::new(host), Box::new(updates.clone()));
     *shared_cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.clone());
+    updater::spawn(updates, shared.clone());
     shared.host.state(&shared.snapshot());
 
     let icon = egui::IconData { rgba: tray::icon_rgba(64), width: 64, height: 64 };

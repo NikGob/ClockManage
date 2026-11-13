@@ -45,10 +45,6 @@ impl Mini {
         st.open = !st.open;
     }
 
-    pub fn is_open(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).open
-    }
-
     /// Keep the window up while it is on (called on every pass of the main window).
     pub fn show(&mut self, ctx: &egui::Context, _snap: &Snapshot) {
         let pos = {

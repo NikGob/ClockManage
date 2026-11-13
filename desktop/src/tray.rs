@@ -11,6 +11,18 @@ use crate::host::Bridge;
 
 pub type TrayCell = Arc<Mutex<Option<fastframe_tray::Tray>>>;
 
+/// The tray item, for [`exit`].
+static CELL: std::sync::OnceLock<TrayCell> = std::sync::OnceLock::new();
+
+/// End the process with the tray icon removed first: a hard exit leaves a ghost icon behind on
+/// Windows until the mouse passes over it.
+pub fn exit(code: i32) -> ! {
+    if let Some(cell) = CELL.get() {
+        drop(cell.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+    std::process::exit(code)
+}
+
 const PNG_32: &[u8] = include_bytes!("../../src-tauri/icons/32x32.png");
 const PNG_64: &[u8] = include_bytes!("../../src-tauri/icons/64x64.png");
 
@@ -52,6 +64,7 @@ pub fn start(shared_cell: Arc<Mutex<Option<Arc<Shared>>>>, bridge: Arc<Bridge>) 
         log::warn!("no tray on this desktop");
     }
     let cell: TrayCell = Arc::new(Mutex::new(tray));
+    let _ = CELL.set(cell.clone());
     let c = cell.clone();
     std::thread::Builder::new()
         .name("tray".into())
@@ -82,9 +95,9 @@ fn handle(e: fastframe_tray::Event, shared: Option<&Arc<Shared>>, bridge: &Bridg
             }
         }
         Event::Menu("quit") => {
-            let Some(s) = shared else { std::process::exit(0) };
+            let Some(s) = shared else { exit(0) };
             match s.quit() {
-                Ok(()) => std::process::exit(0),
+                Ok(()) => exit(0),
                 Err(body) => {
                     s.notify(tr("tray_cant_quit"), &body);
                     bridge.ask_show_main();

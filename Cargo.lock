@@ -822,6 +822,7 @@ dependencies = [
 name = "clockmanage-desktop"
 version = "0.6.3"
 dependencies = [
+ "base64 0.22.1",
  "clockmanage-backend",
  "clockmanage-core",
  "eframe",
@@ -832,8 +833,11 @@ dependencies = [
  "fastframe-tray",
  "image",
  "log",
+ "minisign-verify",
  "nikgob-md3e",
  "notify-rust",
+ "reqwest",
+ "rustls",
  "serde_json",
  "winit",
  "x11-dl",

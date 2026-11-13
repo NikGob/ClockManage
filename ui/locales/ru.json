@@ -1173,6 +1173,8 @@
   "updater_it_installs_by_itself_when_no": "Установится сам, когда не идёт учебный день и за компьютером никого нет, или нажми «Перезапустить и обновить» в настройках.",
   "updater_no_downloaded_update": "Нет скачанного обновления.",
   "updater_press_restart_and_update_in_settings": "Нажми «Перезапустить и обновить» в настройках (вне учебного дня).",
+  "updater_the_package_didnt_install": "Пакет не установился",
+  "updater_the_package_signature_doesnt_match": "Подпись пакета не совпадает: он не установлен",
   "updater_the_update_installs_after_the_study": "Обновление установится после учебного дня: перезапуск сейчас остановил бы таймер.",
   "view_all_blocks_done": "Все блоки отсижены",
   "view_break": "Перерыв",
