@@ -174,6 +174,7 @@ fn draw(ui: &mut egui::Ui, shared: &Arc<Shared>, bridge: &Bridge, state: &Mutex<
     let fx = |name: &str, target: Color32| anim::color(&ctx, egui::Id::new(("cm-mini", name)), target, motion.default_effects);
     let (bg, fg_label, track, bar, btn, btn_fg, time_c, tools_c) = (fx("bg", c.bg), fx("label", c.label), fx("track", c.track), fx("bar", c.bar), fx("btn", c.btn), fx("btn-fg", c.btn_fg), fx("time", c.time), fx("tools", c.tools));
     let radius = anim::f32(&ctx, egui::Id::new("cm-mini-radius"), if wait { 40.0 } else { 28.0 }, motion.slow_spatial);
+    crate::winshape::clip(&ctx, tr("mini_clockmanage_mini_timer"), Some((pill, radius)));
 
     // Opening: the pill scales up from 0.9 as it fades in.
     let opened = *st.opened_at.get_or_insert(now);

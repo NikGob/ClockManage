@@ -14,6 +14,7 @@ mod titlebar;
 mod tray;
 mod updater;
 mod widgets;
+mod winshape;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

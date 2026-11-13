@@ -840,6 +840,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "serde_json",
+ "windows-sys 0.59.0",
  "winit",
  "x11-dl",
 ]

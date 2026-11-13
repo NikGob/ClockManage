@@ -42,6 +42,8 @@ base64 = "0.22"
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
+# The mini timer's and the passive card's windows cut to their shape.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 # The winit eframe runs on (patched to the fork): the caption colours.
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 

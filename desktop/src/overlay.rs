@@ -257,13 +257,17 @@ fn draw(ui: &mut Ui, shared: &Arc<Shared>, bridge: &Bridge, state: &Mutex<State>
     // The scrim: a waiting card dims the whole screen (the nap alarm pulses); a passive
     // notice leaves the screen as it is.
     if !passive {
-        let fade_in = if reduced { 1.0 } else { doodle::ease((t / 0.2).clamp(0.0, 1.0) as f32) };
-        let fade_out = st.left_at.map_or(1.0, |a| 1.0 - doodle::ease(((now - a) / 0.2).clamp(0.0, 1.0) as f32));
-        let mut scrim = s.surface.gamma_multiply(0.9);
+        // Opaque on Windows (see below): a fade there would go through black.
+        let fade_in = if reduced || cfg!(windows) { 1.0 } else { doodle::ease((t / 0.2).clamp(0.0, 1.0) as f32) };
+        let fade_out = if cfg!(windows) { 1.0 } else { st.left_at.map_or(1.0, |a| 1.0 - doodle::ease(((now - a) / 0.2).clamp(0.0, 1.0) as f32)) };
+        // The whole window: Windows can't be trusted to show a GL window's see-through parts
+        // (some drivers fill them black), so there the dimmed screen is the surface itself.
+        crate::winshape::clip(ui.ctx(), tr("overlay_clockmanage_alarm"), None);
+        let mut scrim = s.surface.gamma_multiply(if cfg!(windows) { 1.0 } else { 0.9 });
         if kind == "wake" && !reduced {
             let q = ((t % 1.1) / 1.1) as f32;
             let k = 0.5 - 0.5 * (q * std::f32::consts::TAU).cos();
-            scrim = lerp_color(scrim, s.error_container.gamma_multiply(0.92), k);
+            scrim = lerp_color(scrim, s.error_container.gamma_multiply(if cfg!(windows) { 1.0 } else { 0.92 }), k);
             ctx.request_repaint();
         }
         ui.painter().rect_filled(full, 0.0, scrim.gamma_multiply(fade_in * fade_out));
@@ -623,6 +627,7 @@ fn top_card(ui: &mut Ui, full: Rect, lay: &Passive, st: &mut State, t: f64, redu
     let (s, fast) = (theme.scheme, theme.motion.fast_spatial);
     let rect = Rect::from_min_size(pos2(full.center().x - lay.size.x / 2.0, full.top() + MARGIN), lay.size);
     let radii = Radii::all(28.0);
+    crate::winshape::clip(ui.ctx(), tr("overlay_clockmanage_alarm"), Some((rect, 28.0)));
     paint::shadow(ui.painter(), rect, radii, Elevation::Level3);
     paint::container(ui.painter(), rect, radii, s.surface_container_high, egui::Stroke::NONE);
     let rise_k = |i: usize| rise(t, i, fast, reduced);
@@ -654,6 +659,7 @@ fn bubble(ui: &mut Ui, full: Rect, lay: &Passive, st: &mut State, t: f64, reduce
     let (s, fast) = (theme.scheme, theme.motion.fast_spatial);
     let rect = Rect::from_center_size(full.center(), lay.size);
     let radii = Radii::all(48.0);
+    crate::winshape::clip(ui.ctx(), tr("overlay_clockmanage_alarm"), Some((rect, 48.0)));
     paint::shadow(ui.painter(), rect, radii, Elevation::Level4);
     paint::container(ui.painter(), rect, radii, s.surface_container_high.gamma_multiply(0.94), egui::Stroke::NONE);
     let rise_k = |i: usize| rise(t, i, fast, reduced);
