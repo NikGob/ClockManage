@@ -18,8 +18,6 @@ use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::Emitter;
-use tauri_plugin_notification::NotificationExt;
 
 use crate::app::Shared;
 
@@ -85,7 +83,7 @@ fn picks_path(shared: &Shared) -> std::path::PathBuf {
 }
 
 fn emit(shared: &Shared) {
-    let _ = shared.app.emit("meals", ());
+    shared.host.event(crate::UiEvent::Meals);
 }
 
 fn save_cfg(shared: &Shared, f: impl FnOnce(&mut clockmanage_core::meals::Meals)) {
@@ -94,7 +92,7 @@ fn save_cfg(shared: &Shared, f: impl FnOnce(&mut clockmanage_core::meals::Meals)
         f(&mut g.cfg.meals);
         shared.store.save_config(&g.cfg);
     }
-    let _ = shared.app.emit("config", ());
+    shared.host.event(crate::UiEvent::Config);
 }
 
 /// The meals thread, once Meals has been on since the app started.
@@ -186,7 +184,7 @@ pub fn view(shared: &Shared) -> MealsView {
 
 /// A delivery service Meals picks food from. Wolt is the first. Another one (Yandex Eda,
 /// Samokat, Kuper…) implements this, gets its id in `clockmanage_core::meals::SERVICES` and its
-/// arm in `service()`; its picture host also goes into the CSP `img-src` of `tauri.conf.json`.
+/// arm in `service()`; its picture host also goes into the CSP `img-src` of `tauri.conf.json` (the web UI).
 /// Prices are in minor units of the venue's currency (ISO 4217).
 pub trait Service: Sync {
     /// The brand name, as in `SERVICES`.
@@ -373,7 +371,7 @@ pub fn set_meal_options(shared: &Shared, picks: Vec<MealPick>) -> Result<Value, 
     emit(shared);
     let title = meals::picks_title(&picks);
     let body = picks.venues.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(" · ");
-    let _ = shared.app.notification().builder().title(&title).body(&body).show();
+    shared.notify(&title, &body);
     let pushed = match crate::iphone::push(shared, &meals::push_payload(&picks, &title)) {
         Ok(sent) => sent,
         Err(e) => {
@@ -623,30 +621,25 @@ pub fn geocode(address: &str) -> Result<(f64, f64, String), String> {
     }
 }
 
-// ---- commands ----
+// ---- what the windows ask for ----
 
-type S<'a> = tauri::State<'a, Arc<Shared>>;
-
-#[tauri::command(async)]
-pub fn meals_state(s: S) -> MealsView {
-    view(&s)
+pub fn meals_state(s: &Arc<Shared>) -> MealsView {
+    view(s)
 }
 
-#[tauri::command(async)]
-pub fn meals_pick_now(s: S) -> Result<(), String> {
-    run_agent(s.inner().clone(), None, now_kind(&s), false)
+pub fn meals_pick_now(s: &Arc<Shared>) -> Result<(), String> {
+    run_agent(s.clone(), None, now_kind(s), false)
 }
 
-#[tauri::command]
-pub async fn meals_geocode(s: S<'_>, address: String) -> Result<Value, String> {
-    check_on(&s)?;
-    let (lat, lon, label) = tauri::async_runtime::spawn_blocking(move || geocode(&address)).await.map_err(|e| e.to_string())??;
+/// Waits for the geocoder: never on a UI thread.
+pub fn meals_geocode(s: &Arc<Shared>, address: &str) -> Result<Value, String> {
+    check_on(s)?;
+    let (lat, lon, label) = geocode(address)?;
     Ok(json!({ "lat": lat, "lon": lon, "label": label }))
 }
 
-#[tauri::command(async)]
-pub fn open_url(url: String) -> Result<(), String> {
-    open_link(&url)
+pub fn open_url(url: &str) -> Result<(), String> {
+    open_link(url)
 }
 
 /// Opens a page of a delivery service in the browser; nothing else opens from here.

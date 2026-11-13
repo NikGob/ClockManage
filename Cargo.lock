@@ -560,6 +560,23 @@ dependencies = [
 name = "clockmanage"
 version = "0.6.3"
 dependencies = [
+ "clockmanage-backend",
+ "clockmanage-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-notification",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tiny_http",
+ "x11-dl",
+]
+
+[[package]]
+name = "clockmanage-backend"
+version = "0.6.3"
+dependencies = [
  "clockmanage-core",
  "dirs",
  "libc",
@@ -569,11 +586,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-notification",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
  "tiny_http",
  "wayland-client",
  "wayland-protocols",

@@ -1,6 +1,5 @@
 //! Shared state, the ticker loop, reactions to timer events and Tauri commands.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -14,9 +13,6 @@ use clockmanage_core::mcp::{McpHost, NightStartRequest, PlanRequest};
 use clockmanage_core::{Config, DayState};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::menu::MenuItem;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, Wry};
-use tauri_plugin_notification::NotificationExt;
 
 use crate::blocker::Blocker;
 use crate::mcp_server::{McpServer, McpStatus};
@@ -24,6 +20,7 @@ use crate::phone_server::{PhoneServer, PhoneStatus};
 use crate::sound::{self, Sound};
 use crate::store::Store;
 use crate::system;
+use crate::{Host, TrayView, UiEvent, Updater};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 
@@ -47,24 +44,6 @@ pub struct Inner {
     pub resync: bool,
 }
 
-#[derive(Clone)]
-pub struct TrayItems {
-    pub open: MenuItem<Wry>,
-    pub mini: MenuItem<Wry>,
-    pub action: MenuItem<Wry>,
-    pub quit: MenuItem<Wry>,
-}
-
-/// What the tray shows now: only what changes is set again.
-#[derive(Clone, PartialEq)]
-struct TrayShown {
-    action: String,
-    enabled: bool,
-    quit: String,
-    quit_enabled: bool,
-    tip: String,
-}
-
 pub struct Shared {
     pub inner: Mutex<Inner>,
     pub store: Store,
@@ -73,13 +52,12 @@ pub struct Shared {
     pub blocker_status: Mutex<crate::blocker::Status>,
     pub mcp: McpServer,
     pub phone: PhoneServer,
-    pub updates: crate::updater::Updates,
-    pub app: AppHandle,
+    pub updates: Box<dyn Updater>,
+    pub host: Box<dyn Host>,
     pub admin: bool,
     pub overlay: Mutex<Option<Value>>,
-    pub tray: Mutex<Option<TrayItems>>,
-    /// Monitor rect the overlay was last stretched over (resizing a WebView is slow: only on change).
-    pub overlay_rect: Mutex<Option<(i32, i32, u32, u32)>>,
+    /// What the tray shows now: only what changes is set again.
+    pub tray: Mutex<Option<TrayView>>,
     pub finish_token: Mutex<Option<FinishToken>>,
     /// Bundled Android APK + apk.json (version), served to paired phones for self-update.
     pub apk_dir: Option<std::path::PathBuf>,
@@ -112,7 +90,7 @@ pub struct Meta {
     pub tz_offset_min: i32,
     /// The interface language in force ("ru" | "en"): the setting, "auto" resolved.
     pub lang: &'static str,
-    pub update: crate::updater::UpdateStatus,
+    pub update: crate::UpdateStatus,
     /// Meals is on: its screen shows in the menu.
     pub meals: bool,
 }
@@ -180,13 +158,13 @@ impl Shared {
             }
             (res, self.snapshot_locked(&g, now))
         };
-        let _ = self.app.emit("state", &snap);
+        self.host.state(&snap);
         self.update_tray(&snap.view);
         res
     }
 
-    fn notify(&self, title: &str, body: &str) {
-        let _ = self.app.notification().builder().title(title).body(body).show();
+    pub fn notify(&self, title: &str, body: &str) {
+        self.host.notify(title, body);
     }
 
     fn play(&self, s: Sound) {
@@ -202,38 +180,17 @@ impl Shared {
             return;
         }
         let passive = payload.get("passive").and_then(Value::as_bool).unwrap_or(false);
-        let Some(w) = self.app.get_webview_window("overlay") else { return };
         // A passive notice ("Nope", a break) never covers a card waiting for the user: "Start
         // part 2", "I'm up" or the block line would vanish with it.
         {
             let mut cur = self.overlay.lock().unwrap_or_else(|e| e.into_inner());
             let waiting = cur.as_ref().is_some_and(|p| !p.get("passive").and_then(Value::as_bool).unwrap_or(false));
-            if passive && waiting && w.is_visible().unwrap_or(false) {
+            if passive && waiting && self.host.overlay_visible() {
                 return;
             }
             *cur = Some(payload.clone());
         }
-        if let Ok(Some(m)) = w.current_monitor().or_else(|_| w.primary_monitor()) {
-            let rect = (m.position().x, m.position().y, m.size().width, m.size().height);
-            let mut last = self.overlay_rect.lock().unwrap_or_else(|e| e.into_inner());
-            if *last != Some(rect) {
-                let _ = w.set_position(PhysicalPosition::new(rect.0, rect.1));
-                let _ = w.set_size(PhysicalSize::new(rect.2, rect.3));
-                *last = Some(rect);
-            }
-        }
-        // Passive notices never steal focus or clicks from whatever the user is doing.
-        let _ = w.set_focusable(!passive);
-        let _ = w.set_always_on_top(true);
-        // Visible first, then the content: a hidden WebView2 holds animation frames back, so
-        // rendering into it first made the card appear late.
-        let _ = w.show();
-        // Only once shown: GTK has no window to make click-through before (tao panics on Linux).
-        let _ = w.set_ignore_cursor_events(passive);
-        let _ = self.app.emit_to("overlay", "overlay", &payload);
-        if !passive {
-            let _ = w.set_focus();
-        }
+        self.host.show_overlay(&payload, passive);
     }
 
     /// End of a nap: the overlay that only "Встал" closes (the ticker rings meanwhile).
@@ -282,17 +239,11 @@ impl Shared {
     /// Something was changed by the agent through MCP or from the phone, not in this window:
     /// say so in the UI.
     pub fn notice(&self, title: &str, text: &str) {
-        let _ = self.app.emit("agent", json!({ "title": title, "text": text }));
+        self.host.event(UiEvent::Agent { title: title.into(), text: text.into() });
         self.notify(title, text);
     }
 
     pub fn update_tray(&self, v: &View) {
-        // Menu setters called off the main thread wait for the main thread, and every one of
-        // them a second held the timer whenever the window was busy (dragged, drawing). So only
-        // what changed is set, all at once on the main thread, and nobody waits for it. No lock
-        // may be held across the setters either: the ticker holding `tray` while waiting for the
-        // main thread, and a command waiting for `tray` there, froze the whole app.
-        let Some(items) = self.tray.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let (label, enabled) = if v.can.resume {
             (tr("app_resume"), true)
         } else if v.can.pause {
@@ -318,42 +269,49 @@ impl Shared {
         } else {
             tr("app_quit_is_unavailable_during_study")
         };
-        let next = TrayShown { action: label.into(), enabled, quit: quit.into(), quit_enabled: !v.lock.base, tip: tray_tooltip(v) };
-        // The static items only change with the language.
-        static TRAY_LANG: AtomicU8 = AtomicU8::new(u8::MAX);
-        let lang = clockmanage_core::i18n::get() as u8;
-        let statics = (TRAY_LANG.swap(lang, Ordering::Relaxed) != lang).then(|| (String::from(tr("app_open")), String::from(tr("app_mini_timer"))));
-        static SHOWN: Mutex<Option<TrayShown>> = Mutex::new(None);
-        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if statics.is_none() && shown.as_ref() == Some(&next) {
-            return;
-        }
-        let prev = shown.replace(next.clone());
-        let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
-            if let Some((open, mini)) = statics {
-                let _ = items.open.set_text(open);
-                let _ = items.mini.set_text(mini);
+        let next = TrayView {
+            action: label.into(),
+            enabled,
+            quit: quit.into(),
+            quit_enabled: !v.lock.base,
+            tip: tray_tooltip(v),
+            open: tr("app_open").into(),
+            mini: tr("app_mini_timer").into(),
+        };
+        // No lock may be held while the host sets it: it hands the setters to its UI thread.
+        let prev = {
+            let mut shown = self.tray.lock().unwrap_or_else(|e| e.into_inner());
+            if shown.as_ref() == Some(&next) {
+                return;
             }
-            let prev = prev.as_ref();
-            if prev.map(|p| &p.action) != Some(&next.action) {
-                let _ = items.action.set_text(&next.action);
-            }
-            if prev.map(|p| p.enabled) != Some(next.enabled) {
-                let _ = items.action.set_enabled(next.enabled);
-            }
-            if prev.map(|p| &p.quit) != Some(&next.quit) {
-                let _ = items.quit.set_text(&next.quit);
-            }
-            if prev.map(|p| p.quit_enabled) != Some(next.quit_enabled) {
-                let _ = items.quit.set_enabled(next.quit_enabled);
-            }
-            if prev.map(|p| &p.tip) != Some(&next.tip) {
-                if let Some(t) = app.tray_by_id("main") {
-                    let _ = t.set_tooltip(Some(&next.tip));
+            shown.replace(next.clone())
+        };
+        self.host.tray(prev.as_ref(), &next);
+    }
+
+    /// Quitting from the tray: refused (`Err` with the reason) while a lock holds; otherwise the
+    /// system is let go and the shell may exit.
+    pub fn quit(&self) -> Result<(), String> {
+        let snap = self.snapshot();
+        if snap.view.lock.base {
+            let reason = snap.view.lock.reason.as_str();
+            return Err(match snap.view.lock.focus_until {
+                // During the day's own lock (the study day, the autolock) name that one.
+                Some(u) if reason != "study" && reason != "autolock" => {
+                    tr!("tray_a_focus_lock_runs_until_only", clockmanage_core = clock::hm(u, snap.meta.tz_offset_min))
                 }
-            }
-        });
+                _ if reason == "autolock" => tr!("tray_the_autolock_is_on_it_lifts"),
+                _ => tr!("tray_a_study_day_is_running_the"),
+            });
+        }
+        {
+            let mut b = self.blocker.lock().unwrap_or_else(|e| e.into_inner());
+            b.sync(None, true, false);
+            b.sync_launch_guard(None, false);
+        }
+        let _ = std::fs::remove_file(self.store.dir.join("guard.beat"));
+        self.mcp.stop();
+        Ok(())
     }
 
     fn react(&self, events: &[Event], snap: &Snapshot) {
@@ -744,7 +702,7 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
         }
 
         if emit {
-            let _ = shared.app.emit("state", &snap);
+            shared.host.state(&snap);
         }
         if !events.is_empty() {
             shared.react(&events, &snap);
@@ -1357,8 +1315,8 @@ impl McpHost for McpBridge {
             g.cfg.meals.diet = text.trim().to_string();
             self.0.store.save_config(&g.cfg);
         }
-        let _ = self.0.app.emit("config", ());
-        let _ = self.0.app.emit("meals", ());
+        self.0.host.event(UiEvent::Config);
+        self.0.host.event(UiEvent::Meals);
         self.0.notice(tr("meals_diet"), tr("meals_the_diet_was_updated"));
         Ok(json!({ "saved": true, "chars": text.trim().chars().count() }))
     }
@@ -1547,7 +1505,7 @@ pub fn apply_plan_ahead(shared: &Arc<Shared>, date: NaiveDate, req: PlanRequest,
         let source = if g.cfg.plan_overrides.contains_key(&date) { "date" } else { "template" };
         Ok((g.cfg.plan_on(date).clone(), source, g.day.plan != before))
     })?;
-    let _ = shared.app.emit("config", ());
+    shared.host.event(UiEvent::Config);
     if by == "mcp" {
         let label = date.format("%d.%m");
         let text = if req.use_template { tr!("app_back_to_the_template", kind = kind.label(), label = label) } else { format!("{label}: {}", plan_line(&plan)) };
@@ -1592,7 +1550,7 @@ pub fn apply_plan(shared: &Arc<Shared>, plan: Vec<PlanBlock>, close: &[bool], sa
         let snap = shared.snapshot();
         shared.react(&events, &snap);
     }
-    let _ = shared.app.emit("config", ());
+    shared.host.event(UiEvent::Config);
     if by != "ui" && !changes.is_empty() {
         shared.notice(if by == "mcp" { tr("app_the_agent_changed_the_plan") } else { tr("app_the_phone_changed_the_plan") }, &changes.iter().map(fmt_change).collect::<Vec<_>>().join(", "));
     }
@@ -1644,7 +1602,7 @@ pub fn apply_blocklist(shared: &Arc<Shared>, remove: bool, sites: &[String], app
         Ok((res, (!ch.is_empty()).then_some(line)))
     })?;
     if let Some(line) = changed {
-        let _ = shared.app.emit("config", ());
+        shared.host.event(UiEvent::Config);
         if by == "mcp" {
             shared.notice(if remove { tr("app_the_agent_removed_from_the_block") } else { tr("app_the_agent_added_to_the_block") }, &line);
         }
@@ -1687,25 +1645,21 @@ pub fn apply_day_end(shared: &Arc<Shared>, time: &str, reason: Option<&str>, by:
 
 // ---------------- commands ----------------
 
-type S<'a> = State<'a, Arc<Shared>>;
+type S<'a> = &'a Arc<Shared>;
 
-// A plain command runs on the window's main thread: one that waits for the state lock or the
-// disk would freeze the window (white, "Not responding"). So commands are `async` (a thread
-// pool); only the ones that move windows stay plain.
+// What the windows ask for. Each may wait for the state lock or the disk: never call one on a
+// UI thread.
 
-#[tauri::command(async)]
 pub fn get_state(s: S) -> Snapshot {
     s.snapshot()
 }
 
-#[tauri::command(async)]
 pub fn get_config(s: S) -> Config {
     s.lock().cfg.clone()
 }
 
-#[tauri::command(async)]
 pub fn save_config(s: S, cfg: Config) -> Result<Config, String> {
-    apply_config(s.inner(), cfg)
+    apply_config(s, cfg)
 }
 
 /// Save a whole config (settings screen, templates, the agent's templates and week) under the
@@ -1799,15 +1753,14 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
     if meals_changed {
         crate::meals::wake(&shared);
     }
-    let _ = shared.app.emit("config", ());
-    let _ = shared.app.emit("state", shared.snapshot());
+    shared.host.event(UiEvent::Config);
+    shared.host.state(&shared.snapshot());
     let cfg = shared.lock().cfg.clone();
     Ok(cfg)
 }
 
 /// The window's colour scheme, light and dark, as the phone app should draw it: the phone gets
 /// it with its state and looks like the PC. Saved only when it changed.
-#[tauri::command(async)]
 pub fn set_phone_theme(s: S, theme: Value) {
     let mut cur = s.phone_theme.lock().unwrap_or_else(|e| e.into_inner());
     if cur.as_ref() == Some(&theme) {
@@ -1818,22 +1771,18 @@ pub fn set_phone_theme(s: S, theme: Value) {
 }
 
 /// "Check now" in Settings: the check and the download run off the UI thread.
-#[tauri::command(async)]
 pub fn check_update(s: S) {
-    let shared = s.inner().clone();
-    std::thread::spawn(move || crate::updater::check(&shared, true));
+    let shared = s.clone();
+    std::thread::spawn(move || shared.updates.check(&shared, true));
 }
 
 /// "Restart and update" in Settings. Off the UI thread: on Linux a .deb waits for the password.
-#[tauri::command]
-pub async fn install_update(s: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let shared = s.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || crate::updater::install(&shared, false)).await.map_err(|e| e.to_string())?
+pub fn install_update(s: S) -> Result<(), String> {
+    s.updates.install(s, false)
 }
 
-#[tauri::command(async)]
 pub fn regenerate_port(s: S) -> Result<u16, String> {
-    let shared = s.inner().clone();
+    let shared = s.clone();
     let enabled = shared.lock().cfg.mcp_enabled;
     let port = shared.mcp.start(shared.clone(), enabled, crate::mcp_server::random_port());
     {
@@ -1841,8 +1790,8 @@ pub fn regenerate_port(s: S) -> Result<u16, String> {
         g.cfg.mcp_port = port;
         shared.store.save_config(&g.cfg);
     }
-    let _ = shared.app.emit("config", ());
-    let _ = shared.app.emit("state", shared.snapshot());
+    shared.host.event(UiEvent::Config);
+    shared.host.state(&shared.snapshot());
     Ok(port)
 }
 
@@ -1853,17 +1802,15 @@ pub struct PinView {
 }
 
 /// Open a 6-digit PIN for pairing a phone (two minutes).
-#[tauri::command(async)]
 pub fn phone_pin(s: S) -> Result<PinView, String> {
     if !s.lock().cfg.phone.enabled {
         return Err(tr!("app_turn_on_phone_sync_first"));
     }
     let (pin, until) = s.phone.new_pin();
-    let _ = s.app.emit("state", s.snapshot());
+    s.host.state(&s.snapshot());
     Ok(PinView { pin, until })
 }
 
-#[tauri::command(async)]
 pub fn phone_forget(s: S, id: String) -> Result<(), String> {
     s.mutate(|g, now| {
         let name = g.cfg.phone.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).ok_or(tr("app_no_such_phone"))?;
@@ -1872,11 +1819,10 @@ pub fn phone_forget(s: S, id: String) -> Result<(), String> {
         g.day.log(now, "phone", tr!("app_phone_disconnected", name = name));
         Ok(())
     })?;
-    let _ = s.app.emit("config", ());
+    s.host.event(UiEvent::Config);
     Ok(())
 }
 
-#[tauri::command(async)]
 /// `night`: the user confirmed a start at night (see `DayState::night_start`).
 pub fn start_day(s: S, night: Option<bool>) -> Result<(), String> {
     if night == Some(true) {
@@ -1886,7 +1832,6 @@ pub fn start_day(s: S, night: Option<bool>) -> Result<(), String> {
     }
 }
 
-#[tauri::command(async)]
 pub fn set_day_kind(s: S, kind: DayKind) -> Result<(), String> {
     s.mutate(|g, now| {
         let locked = g.day.plan_lock(now, &g.cfg);
@@ -1895,7 +1840,6 @@ pub fn set_day_kind(s: S, kind: DayKind) -> Result<(), String> {
     })
 }
 
-#[tauri::command(async)]
 pub fn extend_day_end(s: S, minutes: u32) -> Result<(), String> {
     s.mutate(|g, now| {
         let (cfg, day) = (&g.cfg, &mut g.day);
@@ -1903,17 +1847,14 @@ pub fn extend_day_end(s: S, minutes: u32) -> Result<(), String> {
     })
 }
 
-#[tauri::command(async)]
 pub fn pause(s: S) -> Result<(), String> {
     s.mutate(|g, now| g.day.pause(now, &g.cfg))
 }
 
-#[tauri::command(async)]
 pub fn resume(s: S) -> Result<(), String> {
     s.mutate(|g, now| g.day.resume(now))
 }
 
-#[tauri::command(async)]
 pub fn start_next(s: S, expect: Option<String>) -> Result<(), String> {
     let r = s.mutate(|g, now| {
         // The button was drawn for a phase; if the timer moved on since (a click queued
@@ -1926,15 +1867,14 @@ pub fn start_next(s: S, expect: Option<String>) -> Result<(), String> {
         g.day.start_next(now)
     });
     if r.is_ok() {
-        hide_overlay_window(&s.app);
+        s.host.hide_overlay();
     }
     r
 }
 
 /// `note: None` = skip ("не сейчас").
-#[tauri::command(async)]
 pub fn set_block_note(s: S, block: usize, note: Option<String>) -> Result<(), String> {
-    apply_block_note(s.inner(), Some(block), None, note.as_deref(), "ui").map(|_| ())
+    apply_block_note(s, Some(block), None, note.as_deref(), "ui").map(|_| ())
 }
 
 #[derive(serde::Deserialize)]
@@ -1947,7 +1887,6 @@ pub struct SegmentPick {
 }
 
 /// Start segments now (or queue them behind the running one): lunch → nap.
-#[tauri::command(async)]
 pub fn start_segments(s: S, items: Vec<SegmentPick>) -> Result<(), String> {
     let r = s.mutate(|g, now| {
         let items = items
@@ -1960,22 +1899,20 @@ pub fn start_segments(s: S, items: Vec<SegmentPick>) -> Result<(), String> {
         g.day.start_segments(now, items)
     });
     if r.is_ok() {
-        hide_overlay_window(&s.app);
+        s.host.hide_overlay();
     }
     r
 }
 
-#[tauri::command(async)]
 pub fn end_segment(s: S) -> Result<(), String> {
     let r = s.mutate(|g, now| g.day.end_segment(now));
     if r.is_ok() {
-        hide_overlay_window(&s.app);
+        s.host.hide_overlay();
     }
     r
 }
 
 /// "Открыть доступ" during a segment (a lunch): the block list opens until the segment ends.
-#[tauri::command(async)]
 pub fn open_segment_access(s: S) -> Result<(), String> {
     s.mutate(|g, now| {
         let (cfg, day) = (&g.cfg, &mut g.day);
@@ -1984,27 +1921,23 @@ pub fn open_segment_access(s: S) -> Result<(), String> {
 }
 
 /// "Лёг": the nap's countdown and alarm start now.
-#[tauri::command(async)]
 pub fn lay_down(s: S) -> Result<(), String> {
     let r = s.mutate(|g, now| g.day.lay_down(now));
     if r.is_ok() {
-        hide_overlay_window(&s.app);
+        s.host.hide_overlay();
     }
     r
 }
 
 /// The running segment: a stopwatch ("без времени") or back to the countdown.
-#[tauri::command(async)]
 pub fn set_segment_mode(s: S, stopwatch: bool) -> Result<(), String> {
     s.mutate(|g, now| g.day.set_segment_mode(now, stopwatch))
 }
 
-#[tauri::command(async)]
 pub fn drop_queued(s: S, index: usize) -> Result<(), String> {
     s.mutate(|g, now| g.day.drop_queued(now, index))
 }
 
-#[tauri::command(async)]
 pub fn undo_skip(s: S) -> Result<(), String> {
     s.mutate(|g, now| g.day.undo_skip(now))
 }
@@ -2027,15 +1960,15 @@ pub fn primary_action(shared: &Arc<Shared>) -> Result<(), String> {
         shared.mutate(|g, now| g.day.pause(now, &g.cfg))
     } else if v.phase.kind == "await" || v.phase.kind == "lunch" {
         let r = shared.mutate(|g, now| g.day.start_next(now));
-        hide_overlay_window(&shared.app);
+        shared.host.hide_overlay();
         r
     } else if v.can.lay_down {
         let r = shared.mutate(|g, now| g.day.lay_down(now));
-        hide_overlay_window(&shared.app);
+        shared.host.hide_overlay();
         r
     } else if v.can.end_segment {
         let r = shared.mutate(|g, now| g.day.end_segment(now));
-        hide_overlay_window(&shared.app);
+        shared.host.hide_overlay();
         r
     } else if v.can.start_day && !v.can.night_start {
         shared.mutate(|g, now| g.day.start_day(now, &g.cfg))
@@ -2044,55 +1977,46 @@ pub fn primary_action(shared: &Arc<Shared>) -> Result<(), String> {
     }
 }
 
-#[tauri::command(async)]
 pub fn primary(s: S) -> Result<(), String> {
-    primary_action(s.inner())
+    primary_action(s)
 }
 
-#[tauri::command(async)]
 pub fn start_single(s: S, cfg: SingleCfg) -> Result<(), String> {
     s.mutate(|g, now| g.day.start_single(now, cfg))
 }
 
-#[tauri::command(async)]
 pub fn stop_single(s: S) -> Result<(), String> {
     s.mutate(|g, now| g.day.stop_single(now))
 }
 
-#[tauri::command(async)]
 pub fn set_plan(s: S, blocks: Vec<PlanBlock>, save_template: bool) -> Result<(), String> {
-    apply_plan(s.inner(), blocks, &[], save_template, "ui").map(|_| ())
+    apply_plan(s, blocks, &[], save_template, "ui").map(|_| ())
 }
 
-#[tauri::command(async)]
 pub fn set_day_end(s: S, time: String, reason: Option<String>) -> Result<Value, String> {
-    apply_day_end(s.inner(), &time, reason.as_deref(), "ui")
+    apply_day_end(s, &time, reason.as_deref(), "ui")
 }
 
-#[tauri::command(async)]
 pub fn finish_block(s: S, name: Option<String>) -> Result<Value, String> {
-    apply_finish(s.inner(), name.as_deref(), "ui")
+    apply_finish(s, name.as_deref(), "ui")
 }
 
-#[tauri::command(async)]
 pub fn emergency(s: S, phrase: String) -> Result<Ts, String> {
     s.mutate(|g, now| g.day.emergency(now, &g.cfg, &phrase))
 }
 
 /// The autolock of a profile later, or off (`min` = null): with the emergency phrase, from the
 /// next day.
-#[tauri::command(async)]
 pub fn autolock_later(s: S, profile: DayKind, min: Option<u32>, phrase: String) -> Result<Config, String> {
-    autolock_next_change(s.inner(), |g, now| {
+    autolock_next_change(s, |g, now| {
         let (day, cfg) = (&mut g.day, &mut g.cfg);
         day.autolock_later(now, cfg, profile, min, &phrase).map(|_| ())
     })
 }
 
 /// Drop a later autolock still waiting for its day: today's stays.
-#[tauri::command(async)]
 pub fn autolock_cancel(s: S, profile: DayKind) -> Result<Config, String> {
-    autolock_next_change(s.inner(), |g, _| {
+    autolock_next_change(s, |g, _| {
         g.cfg.profiles.get_mut(profile).autolock_next = None;
         Ok(())
     })
@@ -2104,11 +2028,10 @@ fn autolock_next_change(shared: &Arc<Shared>, f: impl FnOnce(&mut Inner, Ts) -> 
         shared.store.save_config(&g.cfg);
         Ok(g.cfg.clone())
     })?;
-    let _ = shared.app.emit("config", ());
+    shared.host.event(UiEvent::Config);
     Ok(cfg)
 }
 
-#[tauri::command(async)]
 pub fn end_access(s: S) -> Result<(), String> {
     s.mutate(|g, now| g.day.end_access_early(now))
 }
@@ -2129,7 +2052,6 @@ pub struct DaySummary {
     started: bool,
 }
 
-#[tauri::command(async)]
 pub fn list_days(s: S) -> Vec<DaySummary> {
     let now = clock::now_ts();
     let (tz, today) = {
@@ -2164,7 +2086,6 @@ pub fn list_days(s: S) -> Vec<DaySummary> {
     out
 }
 
-#[tauri::command(async)]
 pub fn day_stats(s: S, date: String) -> Result<DayStats, String> {
     let now = clock::now_ts();
     let g = s.lock();
@@ -2209,13 +2130,11 @@ pub struct WeekView {
     tsv: String,
 }
 
-#[tauri::command(async)]
 pub fn week_stats(s: S, date: Option<String>) -> Result<WeekView, String> {
-    let (week, tsv) = week(s.inner(), date.as_deref())?;
+    let (week, tsv) = week(s, date.as_deref())?;
     Ok(WeekView { week, tsv })
 }
 
-#[tauri::command(async)]
 pub fn export_log(s: S, format: String) -> Result<String, String> {
     let now = clock::now_ts();
     let (tz, today) = {
@@ -2244,19 +2163,16 @@ pub fn export_log(s: S, format: String) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-#[tauri::command(async)]
 pub fn open_data_dir(s: S) {
     system::open_path(&s.store.dir);
 }
 
-#[tauri::command(async)]
 pub fn test_sound(kind: String) {
     if let Some(k) = Sound::parse(&kind) {
         sound::play(k);
     }
 }
 
-#[tauri::command(async)]
 pub fn preview_overlay(s: S, kind: String) {
     let p = match kind.as_str() {
         "break" => json!({"kind": "break", "passive": true, "auto_hide_ms": 5200, "title": tr("view_break"), "text": tr("app_math_part_1_of_2_done"), "preview": true}),
@@ -2270,57 +2186,21 @@ pub fn preview_overlay(s: S, kind: String) {
     s.lock().cfg.overlay = was;
 }
 
-#[tauri::command(async)]
 pub fn get_overlay(s: S) -> Option<Value> {
     s.overlay.lock().unwrap().clone()
 }
 
-pub fn hide_overlay_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.hide();
+pub fn restart_firefox(s: S) -> Result<(), String> {
+    // Takes seconds (waits for Firefox to close and come back). Restart without holding the
+    // blocker lock, so the timer thread keeps ticking.
+    let r = crate::blocker::restart_firefox();
+    if r.is_ok() {
+        s.blocker.lock().unwrap_or_else(|e| e.into_inner()).mark_firefox_restarted();
     }
-}
-
-#[tauri::command]
-pub fn hide_overlay(app: AppHandle) {
-    hide_overlay_window(&app);
-}
-
-#[tauri::command]
-pub fn show_main(app: AppHandle, route: Option<String>) {
-    crate::windows::show_main(&app);
-    if let Some(r) = route {
-        let _ = app.emit_to("main", "navigate", r);
-    }
-}
-
-#[tauri::command]
-pub fn toggle_mini(app: AppHandle) {
-    crate::windows::toggle_mini(&app);
-}
-
-#[tauri::command]
-pub fn style_titlebar(window: tauri::WebviewWindow, bg: String, fg: String, dark: bool) {
-    system::style_titlebar(&window, &bg, &fg, dark);
-}
-
-#[tauri::command]
-pub async fn restart_firefox(s: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let shared = s.inner().clone();
-    // Restarting waits for Firefox to close and come back: keep it off the UI thread.
-    tauri::async_runtime::spawn_blocking(move || {
-        // Restart without holding the blocker lock, so the timer thread keeps ticking.
-        let r = crate::blocker::restart_firefox();
-        if r.is_ok() {
-            shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).mark_firefox_restarted();
-        }
-        let text = match &r {
-            Ok(()) => tr!("app_firefox_restarted_by_hand"),
-            Err(e) => tr!("app_firefox_restart_failed", e = e),
-        };
-        shared.lock().day.log(clock::now_ts(), "firefox", text);
-        r
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let text = match &r {
+        Ok(()) => tr!("app_firefox_restarted_by_hand"),
+        Err(e) => tr!("app_firefox_restart_failed", e = e),
+    };
+    s.lock().day.log(clock::now_ts(), "firefox", text);
+    r
 }

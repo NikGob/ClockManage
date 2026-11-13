@@ -13,11 +13,9 @@ use std::time::Duration;
 use clockmanage_core::clock::{self, Ts};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
-use serde::Serialize;
-use tauri::{Emitter, Manager};
+use clockmanage_backend::{Shared, UpdateStatus};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
-
-use crate::app::Shared;
 
 /// First check this long after the start (the app has settled, the network is up).
 const FIRST_CHECK: Duration = Duration::from_secs(60);
@@ -25,21 +23,8 @@ const CHECK_EVERY_MS: Ts = 6 * 3600 * 1000;
 /// An automatic install waits for this long without keyboard or mouse input.
 const AWAY_MS: u64 = 5 * 60 * 1000;
 
-#[derive(Serialize, Clone, Default)]
-pub struct UpdateStatus {
-    /// idle | checking | available | downloading | ready | latest | error
-    pub state: &'static str,
-    /// The new version (available / downloading / ready).
-    pub version: Option<String>,
-    pub checked_at: Option<Ts>,
-    pub error: Option<String>,
-    /// With automatic updates on, the update installs by itself (Windows; the AppImage on a
-    /// desktop that tells how long nobody has touched the PC).
-    pub by_itself: bool,
-}
-
-#[derive(Default)]
 pub struct Updates {
+    app: AppHandle,
     pub status: Mutex<UpdateStatus>,
     /// The update found, with the installer downloaded and verified against the public key in
     /// tauri.conf.json. Linux: without it, until `install` (an AppImage is about 80 MB).
@@ -50,6 +35,36 @@ pub struct Updates {
     by_itself: AtomicBool,
 }
 
+/// The backend's handle on the updater; the updater thread holds another.
+#[derive(Clone)]
+pub struct TauriUpdater(pub Arc<Updates>);
+
+impl TauriUpdater {
+    pub fn new(app: AppHandle) -> Self {
+        Self(Arc::new(Updates {
+            app,
+            status: Mutex::default(),
+            ready: Mutex::default(),
+            busy: Mutex::default(),
+            by_itself: AtomicBool::default(),
+        }))
+    }
+}
+
+impl clockmanage_backend::Updater for TauriUpdater {
+    fn status(&self) -> UpdateStatus {
+        self.0.status()
+    }
+
+    fn check(&self, shared: &Arc<Shared>, manual: bool) {
+        check(&self.0, shared, manual)
+    }
+
+    fn install(&self, shared: &Arc<Shared>, auto: bool) -> Result<(), String> {
+        install(&self.0, shared, auto)
+    }
+}
+
 impl Updates {
     pub fn status(&self) -> UpdateStatus {
         let s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -58,7 +73,7 @@ impl Updates {
 
     fn set(&self, shared: &Shared, f: impl FnOnce(&mut UpdateStatus)) {
         f(&mut self.status.lock().unwrap_or_else(|e| e.into_inner()));
-        let _ = shared.app.emit("state", shared.snapshot());
+        shared.host.state(&shared.snapshot());
     }
 }
 
@@ -68,55 +83,49 @@ fn safe_to_restart(shared: &Shared) -> bool {
     !v.lock.base && !v.lock.blocked && matches!(v.phase.kind.as_str(), "idle" | "done")
 }
 
-fn visible(shared: &Shared, label: &str) -> bool {
-    shared
-        .app
-        .get_webview_window(label)
-        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
-}
-
 /// Nobody is in the middle of something: the window and the cards are closed, no end-of-block
 /// line is waiting, and the user has been away from the keyboard for a while.
 fn user_away(shared: &Shared) -> bool {
-    !visible(shared, "main")
-        && !visible(shared, "overlay")
+    !shared.host.main_visible()
+        && !shared.host.overlay_visible()
         && shared.snapshot().view.pending_note.is_none()
-        && crate::system::idle_ms().is_some_and(|ms| ms >= AWAY_MS)
+        && clockmanage_backend::system::idle_ms().is_some_and(|ms| ms >= AWAY_MS)
 }
 
-fn refresh(shared: &Shared) {
+fn refresh(u: &Updates, shared: &Shared) {
     let now = by_itself();
-    if shared.updates.by_itself.swap(now, Ordering::Relaxed) != now {
-        let _ = shared.app.emit("state", shared.snapshot());
+    if u.by_itself.swap(now, Ordering::Relaxed) != now {
+        shared.host.state(&shared.snapshot());
     }
 }
 
-pub fn spawn(shared: Arc<Shared>) {
+pub fn spawn(u: TauriUpdater, shared: Arc<Shared>) {
+    let u = u.0;
     std::thread::Builder::new()
         .name("updater".into())
         .spawn(move || {
-            refresh(&shared);
+            refresh(&u, &shared);
             std::thread::sleep(FIRST_CHECK);
             let mut last_check: Ts = 0;
             // The check after which the install was last tried: a failed one (no network, a bad
             // package, a folder not writable) waits for the next check instead of every minute.
             let mut tried: Ts = 0;
             loop {
-                refresh(&shared);
+                refresh(&u, &shared);
                 let now = clock::now_ts();
                 let auto = shared.lock().cfg.auto_update;
                 if auto && now - last_check >= CHECK_EVERY_MS {
                     last_check = now;
-                    check(&shared, false);
+                    check(&u, &shared, false);
                 }
                 // Like Discord: the update goes in by itself, but never under the user's hands
                 // and never during a study day (a restart would pause the running timer).
-                if installs_by_itself(&shared) && tried < last_check && shared.updates.ready.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                if installs_by_itself(&u, &shared) && tried < last_check && u.ready.lock().unwrap_or_else(|e| e.into_inner()).is_some()
                     && safe_to_restart(&shared)
                     && user_away(&shared)
                 {
                     tried = last_check;
-                    let _ = install(&shared, true);
+                    let _ = install(&u, &shared, true);
                 }
                 std::thread::sleep(Duration::from_secs(60));
             }
@@ -125,68 +134,68 @@ pub fn spawn(shared: Arc<Shared>) {
 }
 
 /// Look for a newer release and download it. `manual`: the user pressed "Check now".
-pub fn check(shared: &Arc<Shared>, manual: bool) {
+fn check(u: &Updates, shared: &Arc<Shared>, manual: bool) {
     {
-        let mut busy = shared.updates.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if *busy || shared.updates.ready.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        let mut busy = u.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if *busy || u.ready.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return;
         }
         *busy = true;
     }
-    shared.updates.set(shared, |s| {
+    u.set(shared, |s| {
         s.state = "checking";
         s.error = None;
     });
-    let res = tauri::async_runtime::block_on(fetch(shared));
+    let res = tauri::async_runtime::block_on(fetch(u, shared));
     let now = clock::now_ts();
     match res {
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
             let state = if bytes.is_some() { "ready" } else { "available" };
-            *shared.updates.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some((update, bytes));
-            shared.updates.set(shared, |s| {
+            *u.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some((update, bytes));
+            u.set(shared, |s| {
                 s.state = state;
                 s.version = Some(version.clone());
                 s.checked_at = Some(now);
             });
             // The first answer on Wayland comes a moment after the start: ask again before choosing
             // the notice.
-            refresh(shared);
-            if !safe_to_restart(shared) || manual || !installs_by_itself(shared) {
+            refresh(u, shared);
+            if !safe_to_restart(shared) || manual || !installs_by_itself(u, shared) {
                 shared.notice(
                     &tr!("updater_clockmanage_is_ready", version = version),
-                    if installs_by_itself(shared) { tr("updater_it_installs_by_itself_when_no") } else { tr("updater_press_restart_and_update_in_settings") },
+                    if installs_by_itself(u, shared) { tr("updater_it_installs_by_itself_when_no") } else { tr("updater_press_restart_and_update_in_settings") },
                 );
             }
         }
-        Ok(None) => shared.updates.set(shared, |s| {
+        Ok(None) => u.set(shared, |s| {
             s.state = "latest";
             s.version = None;
             s.checked_at = Some(now);
         }),
         Err(e) => {
             eprintln!("update check: {e}");
-            shared.updates.set(shared, |s| {
+            u.set(shared, |s| {
                 s.state = "error";
                 s.error = Some(e);
                 s.checked_at = Some(now);
             });
         }
     }
-    *shared.updates.busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    *u.busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
 }
 
-async fn fetch(shared: &Arc<Shared>) -> Result<Option<(Update, Option<Vec<u8>>)>, String> {
+async fn fetch(u: &Updates, shared: &Arc<Shared>) -> Result<Option<(Update, Option<Vec<u8>>)>, String> {
     // The installer starts after a hard exit: remove the tray icon first, or a ghost stays.
-    let app = shared.app.clone();
-    let updater = shared
+    let app = u.app.clone();
+    let updater = u
         .app
         .updater_builder()
         .on_before_exit(move || app.cleanup_before_exit())
         .restart_after_install(false)
         .build()
         .map_err(|e| e.to_string())?;
-    find(&updater, |version| downloading(shared, version)).await
+    find(&updater, |version| downloading(u, shared, version)).await
 }
 
 /// Windows downloads the installer with the check. Linux notes the version and downloads the
@@ -203,8 +212,8 @@ async fn find(updater: &Updater, on_download: impl FnOnce(&str)) -> Result<Optio
     Ok(Some((update, Some(bytes))))
 }
 
-fn downloading(shared: &Shared, version: &str) {
-    shared.updates.set(shared, |s| {
+fn downloading(u: &Updates, shared: &Shared, version: &str) {
+    u.set(shared, |s| {
         s.state = "downloading";
         s.version = Some(version.to_owned());
     });
@@ -212,11 +221,11 @@ fn downloading(shared: &Shared, version: &str) {
 
 /// Run the installer: the app exits here and the installer starts it again. `auto`: it installs by
 /// itself, nobody pressed "Restart and update".
-pub fn install(shared: &Arc<Shared>, auto: bool) -> Result<(), String> {
+fn install(u: &Updates, shared: &Arc<Shared>, auto: bool) -> Result<(), String> {
     if !safe_to_restart(shared) {
         return Err(tr("updater_the_update_installs_after_the_study").into());
     }
-    let ready = shared.updates.ready.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let ready = u.ready.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some((update, bytes)) = ready else {
         return Err(tr("updater_no_downloaded_update").into());
     };
@@ -225,61 +234,61 @@ pub fn install(shared: &Arc<Shared>, auto: bool) -> Result<(), String> {
         // Linux: the check found the version only, so the package downloads now. `busy` keeps
         // the 6-hourly check out meanwhile.
         None => {
-            *shared.updates.busy.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            downloading(shared, &update.version);
+            *u.busy.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            downloading(u, shared, &update.version);
             let res = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}));
-            *shared.updates.busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            *u.busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
             match res {
                 // The download took a while: a day may have started or the user come back.
                 Ok(_) if !safe_to_restart(shared) || (auto && !user_away(shared)) => {
-                    return Err(keep(shared, update, tr("updater_the_update_installs_after_the_study").into()));
+                    return Err(keep(u, shared, update, tr("updater_the_update_installs_after_the_study").into()));
                 }
                 Ok(bytes) => bytes,
                 Err(e) => {
                     eprintln!("update download: {e}");
-                    return Err(keep(shared, update, tr!("settings_update_failed", error = e)));
+                    return Err(keep(u, shared, update, tr!("settings_update_failed", error = e)));
                 }
             }
         }
     };
     // Windows: exits the process on success. Linux: the new AppImage or package is in place.
     match update.install(&bytes) {
-        Ok(()) if auto => restart_in_tray(shared),
-        Ok(()) => shared.app.restart(),
+        Ok(()) if auto => restart_in_tray(u),
+        Ok(()) => u.app.restart(),
         Err(e) => {
             eprintln!("update install: {e}");
             // Windows: the tray icon is gone and the windows are hidden by now (on_before_exit):
             // start over clean; the next check downloads the update again.
             if cfg!(windows) {
-                shared.app.restart();
+                u.app.restart();
             }
             // Linux (the password prompt cancelled, a folder not writable): keep the update.
-            Err(keep(shared, update, tr!("settings_update_failed", error = e)))
+            Err(keep(u, shared, update, tr!("settings_update_failed", error = e)))
         }
     }
 }
 
 /// Linux: keep the update found when it didn't install, but not its bytes: the next try downloads
 /// it again.
-fn keep(shared: &Shared, update: Update, message: String) -> String {
-    *shared.updates.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some((update, None));
-    shared.updates.set(shared, |s| s.state = "available");
+fn keep(u: &Updates, shared: &Shared, update: Update, message: String) -> String {
+    *u.ready.lock().unwrap_or_else(|e| e.into_inner()) = Some((update, None));
+    u.set(shared, |s| s.state = "available");
     message
 }
 
 /// Start the new AppImage in the tray, as the Windows installer does (`installer-hooks.nsh`):
 /// `restart` keeps this run's arguments, so it would open the window if the user started the app.
-fn restart_in_tray(shared: &Shared) -> ! {
-    let mut env = shared.app.env();
+fn restart_in_tray(u: &Updates) -> ! {
+    let mut env = u.app.env();
     if !env.args_os.iter().any(|a| a == "--background") {
         env.args_os.push("--background".into());
     }
-    shared.app.cleanup_before_exit();
+    u.app.cleanup_before_exit();
     tauri::process::restart(&env)
 }
 
-fn installs_by_itself(shared: &Shared) -> bool {
-    shared.lock().cfg.auto_update && shared.updates.by_itself.load(Ordering::Relaxed)
+fn installs_by_itself(u: &Updates, shared: &Shared) -> bool {
+    shared.lock().cfg.auto_update && u.by_itself.load(Ordering::Relaxed)
 }
 
 /// Windows installs by itself while nobody is at the PC, and so does the AppImage, which replaces
@@ -287,12 +296,12 @@ fn installs_by_itself(shared: &Shared) -> bool {
 /// password (pkexec dpkg), so the user installs with "Restart and update"; so does the AppImage
 /// on a desktop that doesn't tell (a Wayland compositor without ext-idle-notify).
 fn by_itself() -> bool {
-    by_itself_if(|| crate::system::idle_ms().is_some())
+    by_itself_if(|| clockmanage_backend::system::idle_ms().is_some())
 }
 
 fn by_itself_if(idle_known: impl FnOnce() -> bool) -> bool {
     #[cfg(target_os = "linux")]
-    let appimage = crate::system::own_appimage().is_some();
+    let appimage = clockmanage_backend::system::own_appimage().is_some();
     #[cfg(not(target_os = "linux"))]
     let appimage = false;
     cfg!(windows) || (appimage && idle_known())

@@ -10,10 +10,10 @@ Instructions for coding agents working on ClockManage. Two rules are not optiona
 Before every commit (any OS, same as the Linux CI job):
 
 ```sh
-cargo test -p clockmanage-core -p cm-guard
+cargo test -p clockmanage-core -p cm-guard -p clockmanage-backend
 ```
 
-This never compiles the app in `src-tauri/`. If you touched `src-tauri/`, or a `core` API it uses (for example the `McpHost` trait), also check the app on Windows and on Linux. On Windows the app needs the launch guard as a sidecar, the same way the Windows CI job does:
+This never compiles the app in `src-tauri/`. If you touched `src-tauri/` or `backend/`, or a `core` API they use (for example the `McpHost` trait), also check the app on Windows and on Linux. On Windows the app needs the launch guard as a sidecar, the same way the Windows CI job does:
 
 ```powershell
 cargo build --release -p cm-guard
@@ -84,7 +84,7 @@ Check those yourself.
 - **Android texts the system reads** (manifest labels, the accessibility service and widget descriptions) cannot use `tr`. Add them to `android/app/src/main/res/values/strings.xml` (English, the default) **and** to `values-<lang>/strings.xml` for every other language (today `values-ru`).
 - **Linux texts the system shows** cannot use `tr` either: the polkit action in `src-tauri/linux/com.nikgob.clockmanage.policy` (`<description xml:lang="ru">`, `<message xml:lang="ru">`) and the menu entry's `Comment[ru]` in `src-tauri/linux/clockmanage.desktop`. Add a variant for every other language.
 - **Mock preview data** in `ui/js/mock.js` keeps its texts inline, one per language: today `L(ru, en)` pairs. A new `Config` setting also needs its default in the mock `cfg` there, or the preview and the README pictures show it unset.
-- **Static tray items**: set them in `src-tauri/src/windows.rs` and again in the `TRAY_LANG` block of `src-tauri/src/app.rs`. Otherwise they keep the old language after a switch.
+- **Static tray items**: set them in `src-tauri/src/windows.rs` and again in `Shared::update_tray` in `backend/src/app.rs`. Otherwise they keep the old language after a switch.
 
 ### Deliberately not translated
 
@@ -96,7 +96,7 @@ Check those yourself.
 ### Formats and traps
 
 - **Plurals.** There is no plural helper. Write `label: N` or abbreviated units (`{r} мин` / `{r} min`), not inflected words.
-- **Numbers and dates.** In JS, format decimals with `dec()` and dates with `LOCALE` from `ui/js/i18n.js`. In app texts, format durations with `fmt_dur` in `src-tauri/src/app.rs`. Don't use `fmt_min` from `core/src/day.rs` for new non-Russian text: it always prints a decimal comma.
+- **Numbers and dates.** In JS, format decimals with `dec()` and dates with `LOCALE` from `ui/js/i18n.js`. In app texts, format durations with `fmt_dur` in `backend/src/app.rs`. Don't use `fmt_min` from `core/src/day.rs` for new non-Russian text: it always prints a decimal comma.
 - **The UI parses some backend texts.**
   - Regexes in `ui/js/mini.js` and `ui/js/views/today.js` match the wording of `view_part_of`, `view_*_part_of` and the h/min units in every language.
   - `ui/js/views/log.js` compares against every language's value of `stats_running`.
@@ -112,7 +112,7 @@ Copying a locale file is not enough: the list of languages is wired into the cod
 
 - `ui/locales/<lang>.json` with every key.
 - `core/src/i18n.rs`: `Lang`, `LangPref`, `from_locale` and `FILES`.
-- `src-tauri/src/system.rs`: map the Windows UI language id to the new `Lang`.
+- `backend/src/system.rs`: map the Windows UI language id to the new `Lang`.
 - `ui/js/i18n.js`: the accepted codes, the `navigator.language` check, `LOCALE`, `dec()` and `followLang`.
 - `pwa/app.js`: the `navigator.language` check, `LOCALE` and `setLang` of the iPhone web app (it follows the PC's language once a day message brings it).
 - `android/.../I18n.kt`, plus `res/values-<lang>/strings.xml`.
@@ -128,7 +128,7 @@ Copying a locale file is not enough: the list of languages is wired into the cod
 
 Meals is off by default (`Config::meals.enabled`, *Settings → Meals*). While it is off nothing of it may run: its thread isn't started (`meals::wake` starts it when it is turned on), it makes no requests, the menu has no Meals screen and MCP neither lists nor runs its tools (`MEAL_TOOLS` in `core/src/mcp.rs`). Keep it that way for anything you add to Meals, and gate new Meals commands with `check_on`.
 
-The paired iPhone is not part of Meals: its relay thread (`src-tauri/src/iphone.rs`) runs while an iPhone is linked and sends it the day. What the web app sends for Meals goes to `meals::from_phone`, which ignores it while Meals is off; Meals sends its picks and the diet through `iphone::send` and `iphone::push`, only while it is on.
+The paired iPhone is not part of Meals: its relay thread (`backend/src/iphone.rs`) runs while an iPhone is linked and sends it the day. What the web app sends for Meals goes to `meals::from_phone`, which ignores it while Meals is off; Meals sends its picks and the diet through `iphone::send` and `iphone::push`, only while it is on.
 
 ### Adding a delivery service
 
@@ -136,7 +136,7 @@ Meals picks food from one delivery service at a time, today only Wolt. A new one
 
 - `core/src/meals.rs`: its id and brand name in `SERVICES`.
 - A parser module like `core/src/wolt.rs`, with tests on sample JSON: venues (`Venue`, within `max_km`, nearest first), search results and menus (`Dish`). Prices are in minor units of the currency as ISO 4217 counts them (kopecks for RUB, none for JPY): the UI and the iPhone app format them with `Intl`.
-- `src-tauri/src/meals.rs`: a `Service` implementation and its arm in `service()`. `owns()` decides which links the app opens.
+- `backend/src/meals.rs`: a `Service` implementation and its arm in `service()`. `owns()` decides which links the app opens.
 - `src-tauri/tauri.conf.json`: its picture host in the CSP `img-src`, or the photos don't show.
 - The README: Food that fits your diet (which services) and Good to know (the new internet requests).
 
@@ -154,14 +154,14 @@ Texts never name a service: they take the brand name as `{service}`.
 |---|---|
 | MCP tools (`core/src/mcp.rs`) | the "MCP N tools" badge, the tool table and the example prompts. Outside the README, two more tool lists: the `initialize` instructions in `core/src/mcp.rs` and Settings → MCP for Claude (`ui/js/views/settings.js`) |
 | settings, defaults, rules (`core/src/config.rs`, `core/src/day.rs`, `core/src/segments.rs`) | Features, Good to know |
-| blocking (`src-tauri/src/blocker.rs`, `guard/`, `src-tauri/linux/`) | Blocking that bites, Good to know, Install → Linux |
+| blocking (`backend/src/blocker.rs`, `guard/`, `src-tauri/linux/`) | Blocking that bites, Good to know, Install → Linux |
 | anything visible in the UI (`ui/`) | the Features section showing it, and its picture |
 | mock states, overlay demos, routes (`ui/js/mock.js`, `ui/js/main.js`) | Development: the preview URLs |
 | build, CI, installer (`.github/workflows/`, `Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/tauri.linux.conf.json`, `scripts/linux-smoke.sh`) | Install, Development |
 | the i18n machinery or a language | the Languages badge, Good to know, the localization paragraph in Development |
-| the phone app (`android/`, `core/src/phone.rs`, `src-tauri/src/phone_server.rs`) | Android companion |
-| meals, delivery services (`core/src/meals.rs`, `core/src/wolt.rs`, `src-tauri/src/meals.rs`) | Food that fits your diet, the MCP tool table, Good to know (internet requests) |
-| the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `src-tauri/src/iphone.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
+| the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
+| meals, delivery services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`) | Food that fits your diet, the MCP tool table, Good to know (internet requests) |
+| the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |
 
 ### Pictures

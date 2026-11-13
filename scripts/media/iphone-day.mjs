@@ -1,5 +1,5 @@
 // A made-up day for the iPhone web app's pictures, shaped as the PC sends it (`publish_day` in
-// src-tauri/src/iphone.rs): Math done, Spanish in its second part, then lunch and Thesis.
+// backend/src/iphone.rs): Math done, Spanish in its second part, then lunch and Thesis.
 const MIN = 60000;
 
 export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = '' } = {}) {

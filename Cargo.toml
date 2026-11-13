@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "guard", "src-tauri"]
+members = ["core", "guard", "backend", "src-tauri"]
 
 [profile.release]
 opt-level = "s"

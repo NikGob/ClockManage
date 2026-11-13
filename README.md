@@ -252,7 +252,8 @@ UI preview in a normal browser with a mock backend: `cd ui && python -m http.ser
 | Folder | What's inside |
 |---|---|
 | `core/` | platform-independent logic: config, the day engine, stats, the MCP handler, the `tr` runtime — covered by tests |
-| `src-tauri/` | the desktop app for Windows and Linux: ticker, blocker (hosts, policies, processes), synthesized sounds, MCP and phone servers, tray and windows |
+| `backend/` | the desktop app without its windows, for Windows and Linux: ticker, blocker (hosts, policies, processes), synthesized sounds, MCP and phone servers, iPhone relay, Meals |
+| `src-tauri/` | the window shell on top of it: tray, windows, self-update, the commands of `ui/` |
 | `ui/` | main window, mini timer and alarm overlay — plain JS modules, no bundler; `ui/locales/` — the texts of every part |
 | `android/` | the phone app, Kotlin with no dependencies: `cd android && gradle assembleRelease` |
 | `pwa/` | the iPhone web app: the day and the meal picks — plain JS, served with `ui/locales/` by GitHub Pages (`.github/workflows/pwa.yml`; turn on *Settings → Pages → Source: GitHub Actions*) |

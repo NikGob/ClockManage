@@ -1,0 +1,40 @@
+[package]
+name = "clockmanage-backend"
+version = "0.6.3"
+edition = "2021"
+description = "ClockManage's desktop backend: the timer, blocking, MCP, phone and iPhone sync, Meals. Any window shell drives it through `Host`."
+
+[dependencies]
+clockmanage-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+dirs = "7"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11-dl = "2.21"
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_Media_Audio",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell",
+  "Win32_Graphics_Dwm",
+  "Win32_System_GroupPolicy",
+  "Win32_Security",
+] }

@@ -22,7 +22,6 @@ use clockmanage_core::day::PlanBlock;
 use clockmanage_core::{phone, Config};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::Emitter;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::app::Shared;
@@ -376,7 +375,7 @@ fn pair(shared: &Arc<Shared>, b: &Value) -> Result<Value, String> {
         g.day.log(now, "phone", tr!("phone_paired_named", name = dev.name));
         Ok(())
     })?;
-    let _ = shared.app.emit("config", ());
+    shared.host.event(crate::UiEvent::Config);
     shared.notice(tr("phone_phone_paired"), &dev.name);
     Ok(json!({ "token": dev.token, "id": dev.id, "pc_name": crate::system::pc_name() }))
 }
@@ -421,7 +420,7 @@ fn action(shared: &Arc<Shared>, b: &Value) -> Result<(), String> {
         }
     });
     if r.is_ok() && matches!(act, "start_next" | "end_segment" | "lay_down") {
-        crate::app::hide_overlay_window(&shared.app);
+        shared.host.hide_overlay();
     }
     r
 }
@@ -459,6 +458,6 @@ fn apps(shared: &Arc<Shared>, b: &Value) -> Result<(), String> {
         g.day.log(now, "phone", tr!("phone_phone_apps", v = g.cfg.phone.apps.join(", ")));
         Ok(())
     })?;
-    let _ = shared.app.emit("config", ());
+    shared.host.event(crate::UiEvent::Config);
     Ok(())
 }

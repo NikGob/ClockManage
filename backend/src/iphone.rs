@@ -16,8 +16,6 @@ use clockmanage_core::phone;
 use clockmanage_core::webpush::{self, Subscription};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::Emitter;
-use tauri_plugin_notification::NotificationExt;
 
 use crate::app::Shared;
 
@@ -60,7 +58,7 @@ fn rt(shared: &Shared) -> std::sync::MutexGuard<'_, IphoneRt> {
 }
 
 fn emit(shared: &Shared) {
-    let _ = shared.app.emit("iphone", ());
+    shared.host.event(crate::UiEvent::Iphone);
 }
 
 fn save_cfg(shared: &Shared, f: impl FnOnce(&mut Iphone)) {
@@ -69,7 +67,7 @@ fn save_cfg(shared: &Shared, f: impl FnOnce(&mut Iphone)) {
         f(&mut g.cfg.iphone);
         shared.store.save_config(&g.cfg);
     }
-    let _ = shared.app.emit("config", ());
+    shared.host.event(crate::UiEvent::Config);
 }
 
 fn link(shared: &Shared) -> Option<(relay::Link, Vec<u8>)> {
@@ -319,7 +317,7 @@ fn poll(shared: &Arc<Shared>) -> Result<(), String> {
             emit(shared);
             let title = tr("meals_iphone_connected");
             let body = tr("iphone_it_shows_the_day_now_the");
-            let _ = shared.app.notification().builder().title(title).body(body).show();
+            shared.notify(title, body);
             let hello = json!({ "title": title, "body": body }).to_string();
             if let Err(e) = push(shared, &hello) {
                 rt(shared).error = Some(e);
@@ -332,21 +330,16 @@ fn poll(shared: &Arc<Shared>) -> Result<(), String> {
     Ok(())
 }
 
-// ---- commands ----
+// ---- what the windows ask for ----
 
-type S<'a> = tauri::State<'a, Arc<Shared>>;
-
-#[tauri::command(async)]
-pub fn iphone_state(s: S) -> IphoneView {
-    view(&s)
+pub fn iphone_state(s: &Arc<Shared>) -> IphoneView {
+    view(s)
 }
 
-#[tauri::command(async)]
-pub fn iphone_pair(s: S) -> Result<PairView, String> {
-    pair(s.inner())
+pub fn iphone_pair(s: &Arc<Shared>) -> Result<PairView, String> {
+    pair(s)
 }
 
-#[tauri::command(async)]
-pub fn iphone_unpair(s: S) {
-    unpair(&s);
+pub fn iphone_unpair(s: &Arc<Shared>) {
+    unpair(s);
 }
