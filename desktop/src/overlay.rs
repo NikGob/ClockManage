@@ -43,6 +43,8 @@ struct State {
     height: f32,
     /// Keyboard focus went to the card's first control once armed.
     focused: bool,
+    /// Windows: the screen as it was when a full-screen card came, drawn under its dimming.
+    backdrop: Option<egui::TextureHandle>,
 }
 
 pub struct Overlay {
@@ -94,7 +96,13 @@ impl Overlay {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match live {
             Some(card) if card.serial != st.serial => {
-                *st = State { serial: card.serial, card: Some(card), ..State::default() };
+                // Taken before the card's window is there: a picture run keeps the user's
+                // screen out of its pictures.
+                let backdrop = (cfg!(windows) && !card.passive && !crate::shot::offscreen())
+                    .then(crate::winshape::screen_picture)
+                    .flatten()
+                    .map(|img| ctx.load_texture("cm-card-backdrop", img, egui::TextureOptions::LINEAR));
+                *st = State { serial: card.serial, card: Some(card), backdrop, ..State::default() };
                 ctx.request_repaint_of(id());
             }
             Some(_) => {}
@@ -257,17 +265,21 @@ fn draw(ui: &mut Ui, shared: &Arc<Shared>, bridge: &Bridge, state: &Mutex<State>
     // The scrim: a waiting card dims the whole screen (the nap alarm pulses); a passive
     // notice leaves the screen as it is.
     if !passive {
-        // Opaque on Windows (see below): a fade there would go through black.
-        let fade_in = if reduced || cfg!(windows) { 1.0 } else { doodle::ease((t / 0.2).clamp(0.0, 1.0) as f32) };
-        let fade_out = if cfg!(windows) { 1.0 } else { st.left_at.map_or(1.0, |a| 1.0 - doodle::ease(((now - a) / 0.2).clamp(0.0, 1.0) as f32)) };
         // The whole window: Windows can't be trusted to show a GL window's see-through parts
-        // (some drivers fill them black), so there the dimmed screen is the surface itself.
+        // (some drivers fill them black), so there the window is opaque and the screen under
+        // the dimming is its picture, taken as the card came. Without one, it is opaque.
         crate::winshape::clip(ui.ctx(), tr("overlay_clockmanage_alarm"), None);
-        let mut scrim = s.surface.gamma_multiply(if cfg!(windows) { 1.0 } else { 0.9 });
+        let solid = cfg!(windows) && st.backdrop.is_none();
+        if let Some(tex) = &st.backdrop {
+            ui.painter().image(tex.id(), full, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let fade_in = if reduced || solid { 1.0 } else { doodle::ease((t / 0.2).clamp(0.0, 1.0) as f32) };
+        let fade_out = if solid { 1.0 } else { st.left_at.map_or(1.0, |a| 1.0 - doodle::ease(((now - a) / 0.2).clamp(0.0, 1.0) as f32)) };
+        let mut scrim = s.surface.gamma_multiply(if solid { 1.0 } else { 0.9 });
         if kind == "wake" && !reduced {
             let q = ((t % 1.1) / 1.1) as f32;
             let k = 0.5 - 0.5 * (q * std::f32::consts::TAU).cos();
-            scrim = lerp_color(scrim, s.error_container.gamma_multiply(if cfg!(windows) { 1.0 } else { 0.92 }), k);
+            scrim = lerp_color(scrim, s.error_container.gamma_multiply(if solid { 1.0 } else { 0.92 }), k);
             ctx.request_repaint();
         }
         ui.painter().rect_filled(full, 0.0, scrim.gamma_multiply(fade_in * fade_out));

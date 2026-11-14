@@ -99,7 +99,7 @@ pub fn run() -> eframe::Result {
             .with_title("ClockManage")
             .with_app_id("com.nikgob.clockmanage")
             .with_icon(Arc::new(icon))
-            .with_inner_size(shot::window_size().unwrap_or([1180.0, 780.0]))
+            .with_inner_size(shot::window_size().unwrap_or([1080.0, 740.0]))
             .with_min_inner_size([420.0, 560.0])
             .with_visible(!hidden)
             // The mini timer and the card are see-through: the windows share one GL setup, and
@@ -109,6 +109,13 @@ pub fn run() -> eframe::Result {
     };
     if shot::offscreen() {
         options.viewport = options.viewport.with_position(shot::OFFSCREEN).with_active(false).with_taskbar(false);
+    } else if !hidden {
+        // In the middle of the primary screen, the size the Tauri app had.
+        options.centered = true;
+    } else {
+        // eframe shows the window after its first frame whatever it was built with: off the
+        // screen, it isn't seen before the app hides it again (it comes back centred).
+        options.viewport = options.viewport.with_position(app::PARKED).with_active(false);
     }
     eframe::run_native(
         "ClockManage",

@@ -65,11 +65,34 @@ impl std::ops::BitOr for Moves {
     }
 }
 
+/// Colours for a doodle drawn on a coloured card (the web's `.hero .doodle`): ink in the
+/// card's text colour, fills mixed into its background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ink {
+    pub fg: Color32,
+    pub bg: Color32,
+    pub tertiary: Color32,
+}
+
+impl Ink {
+    fn tint(&self, t: Tint) -> Color32 {
+        match t {
+            Tint::P => lerp_color(self.bg, self.fg, 0.22),
+            Tint::T => lerp_color(self.bg, self.tertiary, 0.40),
+            Tint::S => lerp_color(self.bg, self.fg, 0.14),
+            Tint::Bg => self.bg,
+            Tint::Sun => lerp_color(self.bg, Color32::from_rgb(0xf5, 0xc0, 0x4a), 0.75),
+        }
+    }
+}
+
 /// A doodle being shown: which picture, since when, and how it moves.
 #[derive(Clone, Debug)]
 pub struct Doodle {
     art: usize,
     moves: Moves,
+    /// A card's own colours; the theme's surface colours without.
+    ink: Option<Ink>,
     /// When it started drawing on (seconds, egui's clock).
     start: f64,
     /// When the moving parts started (again, after a poke).
@@ -91,6 +114,7 @@ impl Doodle {
         Self {
             art,
             moves: Moves::NONE,
+            ink: None,
             start: now,
             parts: now,
             boil_until: now + (draw + f64::from(extra_ms)) / 1000.0,
@@ -103,6 +127,11 @@ impl Doodle {
     pub fn moves(mut self, moves: Moves) -> Self {
         self.moves = moves;
         self
+    }
+
+    /// Draw it in a card's colours from now on (they may change every frame).
+    pub fn set_ink(&mut self, ink: Ink) {
+        self.ink = Some(ink);
     }
 
     /// The picture's name in the interface language (for screen readers).
@@ -123,12 +152,17 @@ impl Doodle {
     pub fn paint(&mut self, ui: &Ui, rect: Rect, opacity: f32, resp: &Response) {
         let now = ui.input(|i| i.time);
         let reduced = Theme::get(ui.ctx()).reduced_motion;
-        if resp.clicked() && !reduced {
+        // On the press, like the web's `pointerdown`, not on the release.
+        if resp.sense.senses_click() && resp.hovered() && ui.input(|i| i.pointer.primary_pressed()) && !reduced {
             self.poke = Some(now);
             self.parts = now;
             if self.jitter {
                 self.boil_until = self.boil_until.max(now + 0.7);
             }
+        }
+        // The web's `.doodle { cursor: pointer }`.
+        if resp.sense.senses_click() && resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let busy = self.paint_at(ui.painter(), rect, opacity, now, reduced);
         if busy {
@@ -187,7 +221,7 @@ impl Doodle {
                             continue;
                         }
                         let m = g.then(to_screen);
-                        let color = s.on_surface.gamma_multiply(alpha);
+                        let color = self.ink.map_or(s.on_surface, |k| k.fg).gamma_multiply(alpha);
                         stroke(painter, subs, &m, f, width * k, color);
                     }
                     Look::Fill { tint, delay, fade } => {
@@ -197,7 +231,7 @@ impl Doodle {
                         }
                         let (a, sc) = if fade { (ease(p), 1.0) } else { let q = emph_decel(p); (q, 0.94 + 0.06 * q) };
                         let m = Affine::about(e.center, Affine::scale(sc, sc)).then(g).then(to_screen);
-                        let color = tint_color(&s, tint).gamma_multiply(alpha * a);
+                        let color = self.ink.map_or_else(|| tint_color(&s, tint), |k| k.tint(tint)).gamma_multiply(alpha * a);
                         for sub in subs {
                             fill(painter, &sub.outline(), &m, color);
                         }

@@ -264,7 +264,8 @@ impl Today {
             let dial_rect = Rect::from_center_size(row.center(), Vec2::splat(d));
             let (frac, running, big, small, state) = dial_of(v);
             match art_of(v) {
-                Some(a) => art::show(ui, dial_rect, a, art::Ink { fg: look.fg, bg: look.bg, tertiary: s.tertiary }),
+                // In the card's colours as they change, like the web's `currentColor`.
+                Some(a) => art::show(ui, dial_rect, a, crate::widgets::doodle::Ink { fg, bg, tertiary: s.tertiary }),
                 None => {
                     let wave = if p.paused { s.outline } else if look.wave_fg { fg } else { s.primary };
                     let track = lerp_color(bg, fg, if look.wave_fg { 0.16 } else { 0.12 });

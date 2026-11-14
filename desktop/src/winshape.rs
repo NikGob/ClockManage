@@ -37,12 +37,16 @@ pub fn clip(ctx: &egui::Context, title: &str, shape: Option<(Rect, f32)>) {
         Some(k) => k,
         None => {
             let Some(h) = find(title) else { return };
-            // No border and no corner rounding from Windows 11: the shape is ours.
+            // No border and no corner rounding from Windows 11: the shape is ours. Nor its
+            // open and close animations: the windows come in and go with their own motion.
+            const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
             const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
             const DWMWA_BORDER_COLOR: u32 = 34;
+            let yes: u32 = 1;
             let no_round: u32 = 1;
             let no_color: u32 = 0xFFFF_FFFE;
             unsafe {
+                DwmSetWindowAttribute(h as HWND, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const yes).cast(), 4);
                 DwmSetWindowAttribute(h as HWND, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const no_round).cast(), 4);
                 DwmSetWindowAttribute(h as HWND, DWMWA_BORDER_COLOR, (&raw const no_color).cast(), 4);
             }
@@ -98,6 +102,56 @@ fn find(title: &str) -> Option<isize> {
     let mut s = Search { title: title.encode_utf16().collect(), pid: unsafe { GetCurrentProcessId() }, found: None };
     unsafe { EnumWindows(Some(each), (&raw mut s) as LPARAM) };
     s.found
+}
+
+/// What the primary screen shows now, for a full-screen card to draw under its dimming: the
+/// card's window is opaque on Windows, so this is how the screen still shows through it.
+#[cfg(windows)]
+pub fn screen_picture() -> Option<egui::ColorImage> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let mut bgra = vec![0u8; w as usize * h as usize * 4];
+    let ok = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp);
+        let copied = BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY | CAPTUREBLT) != 0;
+        SelectObject(mem, old);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // Negative: the rows top to bottom.
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let rows = GetDIBits(mem, bmp, 0, h as u32, bgra.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        copied && rows == h
+    };
+    if !ok {
+        return None;
+    }
+    let rgba: Vec<egui::Color32> = bgra.as_chunks::<4>().0.iter().map(|&[b, g, r, _]| egui::Color32::from_rgb(r, g, b)).collect();
+    Some(egui::ColorImage::new([w as usize, h as usize], rgba))
+}
+
+#[cfg(not(windows))]
+pub fn screen_picture() -> Option<egui::ColorImage> {
+    None
 }
 
 #[cfg(not(windows))]

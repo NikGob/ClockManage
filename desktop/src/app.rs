@@ -126,6 +126,10 @@ impl<T: Send + 'static> Loader<T> {
     }
 }
 
+/// Where a window started hidden waits off the screen (see `run`). Not −32000: Windows parks
+/// minimized windows there.
+pub const PARKED: egui::Pos2 = crate::shot::OFFSCREEN;
+
 pub struct App {
     shared: Arc<Shared>,
     bridge: Arc<Bridge>,
@@ -146,6 +150,8 @@ pub struct App {
     title: String,
     titlebar: crate::titlebar::TitleBar,
     hidden: bool,
+    /// Started hidden, the window is off the screen until it is first shown.
+    parked: bool,
     mini: crate::mini::Mini,
     overlay: crate::overlay::Overlay,
     tz_dialog: crate::screens::settings::TimeZoneDialog,
@@ -181,6 +187,7 @@ impl App {
             title: String::new(),
             titlebar: crate::titlebar::TitleBar::default(),
             hidden,
+            parked: hidden && shot.is_none(),
             shot,
             tz_dialog: Default::default(),
             screen: None,
@@ -298,12 +305,31 @@ impl eframe::App for App {
         let toggle = self.bridge.take_toggle_main();
         if self.bridge.take_show_main() || (toggle && (self.hidden || minimized)) {
             self.hidden = false;
+            if std::mem::take(&mut self.parked) {
+                let size = frame.winit_window().map(|w| {
+                    let (z, k) = (w.outer_size(), w.scale_factor() as f32);
+                    egui::vec2(z.width as f32 / k, z.height as f32 / k)
+                });
+                if let (Some(screen), Some(size)) = (self.screen(ctx, frame), size) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition((screen.center() - size / 2.0).max(screen.min)));
+                }
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         } else if toggle {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hidden = true;
+        }
+        // eframe shows the window after its first frame even when it started hidden.
+        if self.hidden
+            && let Some(w) = frame.winit_window()
+            && w.is_visible() == Some(true)
+        {
+            w.set_visible(false);
+        } else if self.hidden && ctx.cumulative_pass_nr() < 4 {
+            // The next frame at once, not in a second: that one finds the window shown.
+            ctx.request_repaint();
         }
         self.bridge.main_visible.store(!self.hidden && !minimized, Ordering::Relaxed);
         if self.bridge.take_toggle_mini() {
@@ -329,17 +355,19 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let theme = Theme::get(&ctx);
+        let (s, motion, reduced) = (theme.scheme, theme.motion, theme.reduced_motion);
+        let full = ui.max_rect();
+        // Always opaque: the clear colour is see-through (for the mini timer and the card), so
+        // a frame that paints nothing here would leave the window see-through until the next.
+        ui.painter().rect_filled(full, 0.0, s.surface);
         if self.hidden {
             return;
         }
         let Some(snap) = self.snap.clone() else { return };
-        let ctx = ui.ctx().clone();
-        let theme = Theme::get(&ctx);
-        let (s, motion, reduced) = (theme.scheme, theme.motion, theme.reduced_motion);
         let now = ctx.input(|i| i.time);
         self.titlebar.sync(&ctx, frame, self.cfg.appearance.mode);
-        let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, s.surface);
 
         // The window's title says what runs (the taskbar shows it).
         let p = &snap.view.phase;
