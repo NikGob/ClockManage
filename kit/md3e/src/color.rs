@@ -296,6 +296,24 @@ pub fn hue_like(like: Color32, hue: f64, chroma: f64) -> Color32 {
     color(argb)
 }
 
+/// Hue (degrees), chroma and tone (0..100) of `c` in HCT, the space Material
+/// themes are made in.
+pub fn to_hct(c: Color32) -> [f64; 3] {
+    let h = Hct::new(Argb::new(255, c.r(), c.g(), c.b()));
+    [h.get_hue(), h.get_chroma(), h.get_tone()]
+}
+
+/// The colour of `hue`, `chroma` and `tone` in HCT; a chroma sRGB can't show
+/// at that hue and tone is cut to the most it can.
+pub fn from_hct(hue: f64, chroma: f64, tone: f64) -> Color32 {
+    color(Hct::from(hue.rem_euclid(360.0), chroma.max(0.0), tone.clamp(0.0, 100.0)).into())
+}
+
+/// The most chroma sRGB can show at `hue` and `tone`.
+pub fn max_chroma(hue: f64, tone: f64) -> f64 {
+    Hct::from(hue.rem_euclid(360.0), 200.0, tone.clamp(0.0, 100.0)).get_chroma()
+}
+
 /// `c` at `opacity` (0..=1) of its own alpha; for state layers and disabled
 /// content.
 pub fn with_opacity(c: Color32, opacity: f32) -> Color32 {

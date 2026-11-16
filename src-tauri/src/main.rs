@@ -102,6 +102,7 @@ fn main() {
             commands::back_start,
             commands::set_segment_minutes,
             commands::extend_ended,
+            commands::extend_break,
             commands::lay_down,
             commands::set_segment_mode,
             commands::drop_queued,

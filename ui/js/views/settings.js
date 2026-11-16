@@ -319,7 +319,7 @@ export function mountSettings(root, ctx) {
           }).join('')}
           <div class="setting"><div class="grow"><div class="t">${tr('settings_work_part')}${info('seg')}</div><div class="d">${tr('settings_work_part_example')}</div></div>
             ${stepper('timing.work_segment_min', { min: 5, max: 240, step: 5, unit: tr('overlay_min'), label: tr('settings_minutes_of_work_per_part') })}</div>
-          <div class="setting"><div class="grow"><div class="t">${tr('settings_break_between_parts')}${info('short')}</div><div class="d">${tr('settings_between_the_parts_of_one_block')}</div></div>
+          <div class="setting"><div class="grow"><div class="t">${tr('settings_break_between_parts')}${info('short')}</div><div class="d">${cfg.break_access && cfg.break_access_parts ? tr('settings_between_the_parts_blocked_things_open') : tr('settings_between_the_parts_of_one_block')}</div></div>
             ${stepper('timing.short_break_min', { min: 1, max: 120, step: 5, unit: tr('overlay_min'), label: tr('settings_break_minutes') })}</div>
           <div class="setting"><div class="grow"><div class="t">${tr('view_break_between_blocks')}${info('between')}</div><div class="d">${cfg.break_access ? tr('settings_after_a_closed_block_blocked_things_open') : tr('settings_after_a_closed_block_blocked_things_stay')}</div></div>
             ${stepper('timing.between_blocks_min', { min: 1, max: 180, step: 5, unit: tr('overlay_min'), label: tr('settings_minutes_between_blocks') })}</div>

@@ -236,6 +236,11 @@ pub fn extend_ended(s: S, minutes: u32) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+pub fn extend_break(s: S) -> Result<(), String> {
+    app::extend_break(&s)
+}
+
+#[tauri::command(async)]
 pub fn lay_down(s: S) -> Result<(), String> {
     app::lay_down(&s)
 }

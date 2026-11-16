@@ -31,6 +31,8 @@ fastframe-instance.workspace = true
 log.workspace = true
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The doodles' ink, rastered so it can take the web's texture (already in the tree for SVG).
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 notify-rust = "4"
 # Self-update: latest.json and the package, checked with minisign.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }

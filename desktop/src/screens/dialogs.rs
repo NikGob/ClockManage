@@ -62,7 +62,7 @@ struct Pick {
 }
 
 /// "Отрезок": pick one or several (lunch → nap); they run one after another, each with "−" /
-/// "+" (5 minutes, up to its type's limit) and until when it runs. While a segment runs the
+/// "+" (5 minutes up to an hour, 15 past it, up to its type's limit) and until when it runs. While a segment runs the
 /// picks go to its queue; during a work part they start instead of the break after it.
 #[derive(Default)]
 pub struct SegmentDialog {
@@ -167,13 +167,15 @@ impl SegmentDialog {
                                 ui.label(TypeStyle::new(14.0, 20.0, 500, 0.1).rich(&label, s.on_surface));
                                 if !p.stopwatch {
                                     ui.label(TypeRole::BodySmall.style().rich(&until, s.on_surface_variant));
-                                    let less = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).enabled(p.minutes > 5).tooltip(tr!("today_minus_min", min = 5)).id_salt(("less", i)));
-                                    let more = ui.add(IconButton::new(Icon::Add).size(Size::Xs).enabled(p.minutes < p.max).tooltip(tr!("today_plus_min", min = 5)).id_salt(("more", i)));
+                                    let less = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).enabled(p.minutes > 5).tooltip(tr!("today_minus_min", min = step(p.minutes, false))).id_salt(("less", i)));
+                                    let more = ui.add(IconButton::new(Icon::Add).size(Size::Xs).enabled(p.minutes < p.max).tooltip(tr!("today_plus_min", min = step(p.minutes, true))).id_salt(("more", i)));
                                     if less.clicked() {
-                                        p.minutes = (p.minutes.div_ceil(5) * 5).saturating_sub(5).max(5);
+                                        let k = step(p.minutes, false);
+                                        p.minutes = (p.minutes.div_ceil(k) * k).saturating_sub(k).max(5);
                                     }
                                     if more.clicked() {
-                                        p.minutes = (p.minutes / 5 * 5 + 5).min(p.max);
+                                        let k = step(p.minutes, true);
+                                        p.minutes = (p.minutes / k * k + k).min(p.max);
                                     }
                                 }
                                 if ui.add(IconButton::new(Icon::Close).size(Size::Xs).tooltip(tr("blocking_remove")).id_salt(("rm", i))).clicked() {
@@ -218,6 +220,12 @@ impl SegmentDialog {
         }
         self.open = open;
     }
+}
+
+/// The segment dialog's "−" / "+" (`up`) from `minutes`: 5 minutes up to an hour, 15 past it,
+/// so a long walk is a few presses away.
+fn step(minutes: u32, up: bool) -> u32 {
+    if (up && minutes >= 60) || (!up && minutes > 60) { 15 } else { 5 }
 }
 
 /// A segmented button (the web's `.segmented`): an outlined pill cut into parts, the picked one

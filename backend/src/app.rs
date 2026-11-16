@@ -81,6 +81,8 @@ pub struct Meta {
     pub sound: bool,
     pub overlay: bool,
     pub break_access: bool,
+    /// With `break_access`: the breaks between the parts of a block open too.
+    pub break_access_parts: bool,
     pub emergency_min: u32,
     pub lunch_min: u32,
     /// Segment types, so the "Отрезок" picker opens without a round trip.
@@ -123,6 +125,7 @@ impl Shared {
                 sound: g.cfg.sound,
                 overlay: g.cfg.overlay,
                 break_access: g.cfg.break_access,
+                break_access_parts: g.cfg.break_access_parts,
                 emergency_min: g.cfg.emergency_min,
                 lunch_min: g.day.timing.lunch_min,
                 segments: g.cfg.segments.clone(),
@@ -1967,6 +1970,11 @@ pub fn extend_ended(s: S, minutes: u32) -> Result<(), String> {
         s.host.hide_overlay();
     }
     r
+}
+
+/// "+5": the running break ends five minutes later (a day's breaks get 15 minutes longer at most).
+pub fn extend_break(s: S) -> Result<(), String> {
+    s.mutate(|g, now| g.day.extend_break(now))
 }
 
 /// "Лёг": the nap's countdown and alarm start now.

@@ -388,30 +388,47 @@ impl Block {
         }
     }
 
-    /// Off makes the lock stricter, so it works any time; on only outside the lock.
+    /// Never, between blocks or in every break. Stricter works any time; looser only outside
+    /// the lock.
     fn break_access(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, ctx: &egui::Context, v: &View) {
         let s = Theme::get(ui.ctx()).scheme;
         section(ui, tr("blocking_access_in_breaks"));
-        let mut on = self.cfg(c).break_access;
-        let enabled = on || v.can.edit_break_access;
-        let mut d = tr("blocking_while_the_break_timer_runs_breaks").to_owned();
-        if !enabled {
+        let cfg = self.cfg(c);
+        // 0 never, 1 between blocks, 2 every break.
+        let cur = match (cfg.break_access, cfg.break_access_parts) {
+            (false, _) => 0u8,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        let loose = v.can.edit_break_access;
+        let mut d = tr("blocking_while_the_break_timer_runs_a").to_owned();
+        if !loose && cur < 2 {
             d += " ";
             d += &tr!("blocking_turns_on_before_the_study_day", day_end = v.day_end);
         }
-        let mut changed = false;
+        let mut pick = None;
         setting_surface(ui, s.surface_container_low, |ui| {
-            let text = row(ui, tr("blocking_open_blocked_things_in_the_break"), Some(&d), SWITCH_W, enabled, |ui| {
-                changed = ui.add(Switch::new(&mut on).enabled(enabled).label(tr("blocking_open_blocked_things_in_the_break"))).changed();
-            });
-            if text.clicked() {
-                on = !on;
-                changed = true;
-            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(TypeRole::BodyLarge.style().rich(tr("blocking_open_blocked_things"), s.on_surface));
+            ui.add_space(2.0);
+            ui.label(TypeRole::BodyMedium.style().rich(&d, s.on_surface_variant));
+            ui.add_space(12.0);
+            pick = crate::screens::settings::segmented(
+                ui,
+                "break-access",
+                cur,
+                &[
+                    (0, tr("blocking_access_none"), Some(tr("blocking_blocked_things_stay_closed_in_breaks")), true),
+                    (1, tr("blocking_between_blocks"), Some(tr("blocking_only_the_break_after_a_closed")), loose || cur >= 1),
+                    (2, tr("blocking_every_break"), Some(tr("blocking_the_breaks_between_parts_too")), loose || cur >= 2),
+                ],
+            );
         });
-        if changed {
+        if let Some(k) = pick {
             let mut next = self.cfg(c).clone();
-            next.break_access = on;
+            next.break_access = k >= 1;
+            // "Never" keeps the parts choice off too, so turning access on later starts strict.
+            next.break_access_parts = k == 2;
             self.save(c, ctx, next, true, After::Nothing);
         }
     }

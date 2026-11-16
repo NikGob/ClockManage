@@ -62,6 +62,10 @@ export function mountBlock(root, ctx) {
               <div class="d" id="ba-d"></div></div>
             <input type="checkbox" class="switch" role="switch" id="ba" aria-describedby="ba-d">
           </div>
+          <div class="setting" id="bap-row">
+            <div class="grow"><div class="t">${tr('blocking_also_in_the_breaks_between_parts')}</div></div>
+            <input type="checkbox" class="switch" role="switch" id="bap" aria-label="${tr('blocking_also_in_the_breaks_between_parts')}">
+          </div>
         </div>
       </section>
 
@@ -103,7 +107,12 @@ export function mountBlock(root, ctx) {
     const ba = $('ba');
     ba.checked = cfg.break_access;
     ba.disabled = !cfg.break_access && !last.view.can.edit_break_access;
-    $('ba-d').textContent = `${tr('blocking_while_the_break_timer_runs_breaks')}${ba.disabled ? ` ${tr('blocking_turns_on_before_the_study_day', { day_end: last.view.day_end })}` : ''}`;
+    // The breaks between parts: only with access on; on works outside the lock only, too.
+    const bap = $('bap');
+    $('bap-row').hidden = !cfg.break_access;
+    bap.checked = cfg.break_access_parts;
+    bap.disabled = !cfg.break_access_parts && !last.view.can.edit_break_access;
+    $('ba-d').textContent = `${tr('blocking_while_the_break_timer_runs_a')}${ba.disabled || bap.disabled ? ` ${tr('blocking_turns_on_before_the_study_day', { day_end: last.view.day_end })}` : ''}`;
     $('ff').checked = cfg.restart_firefox;
     $('em-min').textContent = cfg.emergency_min;
   }
@@ -218,7 +227,8 @@ export function mountBlock(root, ctx) {
     if (ok) snack(tr('blocking_firefox_restarted_your_tabs_will_be'));
   });
   $('ff').addEventListener('change', (e) => save((c) => { c.restart_firefox = e.target.checked; }));
-  $('ba').addEventListener('change', (e) => save((c) => { c.break_access = e.target.checked; }));
+  $('ba').addEventListener('change', (e) => save((c) => { c.break_access = e.target.checked; if (!c.break_access) c.break_access_parts = false; }));
+  $('bap').addEventListener('change', (e) => save((c) => { c.break_access_parts = e.target.checked; }));
   $('em').addEventListener('click', async () => {
     const ok = await emergencyDialog(cfg, last.view.emergency_count);
     if (ok) snack(tr('blocking_emergency_access_for_min_logged', { emergency_min: cfg.emergency_min }));

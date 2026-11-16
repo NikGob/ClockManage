@@ -46,6 +46,11 @@ pub struct Settings {
     pwa_open: bool,
     custom_open: bool,
     picking: Option<Color32>,
+    /// The custom colour on the sliders: hue, how much of the most chroma there, tone. Kept so
+    /// a grey colour doesn't lose its hue.
+    hct: Option<[f32; 3]>,
+    /// The custom colour's code as typed.
+    hex: String,
 }
 
 /// Saves run one after another; each sends the whole draft, so an older one that comes late is
@@ -505,7 +510,7 @@ fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
 
 /// One of a few (the theme, the language, the agent's access) as connected segments (the web's
 /// `.segmented`): `Some(picked)` after a click. Each option: value, label, tooltip, enabled.
-fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, opts: &[(T, &str, Option<&str>, bool)]) -> Option<T> {
+pub(crate) fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, opts: &[(T, &str, Option<&str>, bool)]) -> Option<T> {
     let s = Theme::get(ui.ctx()).scheme;
     // The colour comes with the painting: it depends on the state.
     let galleys: Vec<_> = opts.iter().map(|(_, l, _, _)| galley(ui, l, TypeRole::LabelLarge.emphasized(), Color32::PLACEHOLDER)).collect();

@@ -248,8 +248,14 @@ impl Shot {
             }
             "snap_mini" | "snap_card" => {
                 let id = if verb == "snap_mini" { crate::mini::id() } else { crate::overlay::id() };
-                CHILD.lock().unwrap_or_else(|e| e.into_inner()).push((id, PathBuf::from(a)));
-                ctx.send_viewport_cmd_to(id, ViewportCommand::Screenshot(Default::default()));
+                // Only to a window that is open: a command to any other id makes eframe open a
+                // plain window for it, on the screen.
+                if ctx.input(|i| i.raw.viewports.contains_key(&id)) {
+                    CHILD.lock().unwrap_or_else(|e| e.into_inner()).push((id, PathBuf::from(a)));
+                    ctx.send_viewport_cmd_to(id, ViewportCommand::Screenshot(Default::default()));
+                } else {
+                    eprintln!("shot: {step}: that window isn't open");
+                }
                 self.wait = 20;
             }
             "mini" => {

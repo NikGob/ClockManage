@@ -28,6 +28,8 @@ const cfg = {
   timing: { work_segment_min: 45, short_break_min: 10, between_blocks_min: 20, lunch_min: 45 },
   blocklist: { sites: ['web.telegram.org', 'x.com', 'twitter.com', 'twitch.tv', 'discord.com', 'youtube.com/shorts'], apps: ['Telegram.exe', 'Discord.exe'] },
   break_access: q.get('ba') === '1',
+  // `?bap=1` with `ba=1`: the breaks between parts open too.
+  break_access_parts: q.get('bap') === '1',
   emergency_phrase: L('Я осознанно прерываю учебный день, понимаю что это попадёт в лог, и через десять минут вернусь к работе', 'I am consciously interrupting my study day, I understand this goes to the log, and I will be back to work in ten minutes'),
   emergency_min: 10, reminder_sec: 60, sound: true, overlay: true, restart_firefox: true, autostart: true, auto_update: true, mcp_enabled: true, mcp_port: 47812, agent_settings: 'outside_study',
   segments: [{ name: L('Обед', 'Lunch'), minutes: 45, alarm: false, open_access: true, prep_min: 0, max_min: 60 }, { name: L('Сон', 'Nap'), minutes: 20, alarm: true, open_access: false, prep_min: 10, max_min: 30 }, { name: L('Прогулка', 'Walk'), minutes: 30, alarm: false, open_access: false, prep_min: 0, max_min: 90 }],
@@ -166,6 +168,7 @@ function snapshot() {
         segment_minutes: STATE === 'segment' && !q.get('sw'), back_start: STATE === 'segment' && !q.get('queue'),
         // ?ended=1: a walk just ended by itself, "+10" takes it back.
         extend_ended: STATE === 'await' && q.has('ended'),
+        extend_break: STATE === 'break',
       },
     },
     meta: {
@@ -173,7 +176,7 @@ function snapshot() {
       phone: { enabled: cfg.phone.enabled, running: cfg.phone.enabled, port: 47811, address: '192.168.1.42', pc_name: 'DESKTOP-PC', error: null, pin: phonePin, pin_until: phonePin ? t0 + 2 * MIN : null,
         apk: { available: true, code: 42, name: '0.5.0 (58)', size: 812345 },
         devices: [{ id: 'a1b2c3', name: 'Pixel 8', paired_at: t0 - 86400000, last_seen: Date.now() - 2 * MIN, blocker: true }] },
-      blocker_error: null, blocking_applied: lock.blocked, sound: true, overlay: true, break_access: cfg.break_access,
+      blocker_error: null, blocking_applied: lock.blocked, sound: true, overlay: true, break_access: cfg.break_access, break_access_parts: cfg.break_access_parts,
       emergency_min: 10, lunch_min: 45, segments: cfg.segments, seed: cfg.appearance.seed, theme_mode: cfg.appearance.mode, variant: cfg.appearance.variant,
       mini_contrast: cfg.appearance.mini_contrast,
       data_dir: q.get('os') === 'linux' ? '/home/you/.local/share/com.nikgob.clockmanage' : 'C:\\Users\\you\\AppData\\Roaming\\com.nikgob.clockmanage',
@@ -229,6 +232,7 @@ export async function invoke(cmd, args) {
     case 'back_start': STATE = 'work'; return null;
     case 'set_segment_minutes': return args.minutes;
     case 'extend_ended': STATE = 'segment'; q.delete('ended'); return null;
+    case 'extend_break': return null;
     case 'set_segment_mode': if (args?.stopwatch) q.set('sw', '1'); else q.delete('sw'); return null;
     case 'undo_skip': STATE = 'break'; return null;
     case 'week_stats': return {

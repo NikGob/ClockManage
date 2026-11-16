@@ -23,8 +23,8 @@ pub mod tokens;
 pub mod typography;
 
 pub use color::{
-    ColorScheme, Contrast, SchemeVariant, contrast_ratio, lerp_color, over, seed_from_image,
-    with_opacity,
+    ColorScheme, Contrast, SchemeVariant, contrast_ratio, from_hct, lerp_color, max_chroma, over,
+    seed_from_image, to_hct, with_opacity,
 };
 pub use icons::Icon;
 pub use nikgob_motion::{Animated, Spring};

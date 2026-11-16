@@ -145,6 +145,7 @@ impl DayState {
             opened_until: None,
             max_min,
             auto_ended: false,
+            access_min: access.then_some(if q.access_min > 0 { q.access_min } else { q.minutes }),
         });
         self.phase = Phase::Segment { rec: self.segments.len() - 1, next };
         true
@@ -609,6 +610,28 @@ mod tests {
         // not before the day starts, nor in a single timer
         let mut d = DayState::new(start(), &c);
         assert!(d.start_segments(start(), vec![QueuedSegment::of(&c, "Обед", None)]).is_err());
+    }
+
+    /// A type with access may be picked or stretched past its usual length: everything stays
+    /// open for the usual length, then the lock is back while it runs on.
+    #[test]
+    fn a_segment_with_access_runs_longer_locked() {
+        let c = cfg();
+        let lunch = c.segment_type("Обед").unwrap().clone();
+        assert!(lunch.open_access && lunch.max() > lunch.minutes);
+        let usual = i64::from(lunch.minutes) * MIN;
+        let mut d = after_first(&c);
+        let s0 = start() + 46 * MIN;
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(lunch.max()))]).unwrap();
+        assert_eq!(d.segment().unwrap().planned_min, lunch.max());
+        let l = d.lock_state(s0 + MIN, &c);
+        assert_eq!((l.reason.as_str(), l.until), ("segment_access", Some(s0 + usual)));
+        assert!(d.lock_state(s0 + usual + SEC, &c).blocked);
+        assert!(matches!(d.phase, Phase::Segment { .. }));
+        // Shorter than usual: access ends with it.
+        let mut d = after_first(&c);
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(10))]).unwrap();
+        assert_eq!(d.lock_state(s0 + MIN, &c).until, Some(s0 + 10 * MIN));
     }
 
     /// The walk: its length picked at the start (up to the type's limit), it ends by itself,

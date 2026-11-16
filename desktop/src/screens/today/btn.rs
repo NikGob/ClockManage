@@ -201,8 +201,10 @@ pub fn paint(ui: &mut Ui, rect: Rect, spec: Spec<'_>) -> Response {
     let galley = ui.painter().layout_job(job);
     // The web's `.btn .icon { margin-left: -8px }` (−4 on a text button) and 8 between: the
     // icon sits in the padding, the whole a little left of centre.
-    let margin = if spec.look == Look::Text { 4.0 } else { 8.0 };
-    let icon_w = spec.icon.map_or(0.0, |_| (spec.big.icon() + 8.0) * k);
+    // An icon alone (a round "⋯") sits right in the middle.
+    let alone = spec.label.is_empty();
+    let margin = if spec.look == Look::Text || alone { if alone { 0.0 } else { 4.0 } } else { 8.0 };
+    let icon_w = spec.icon.map_or(0.0, |_| (spec.big.icon() + if alone { 0.0 } else { 8.0 }) * k);
     let total = icon_w + galley.size().x;
     let mut x = r.center().x - total * 0.5 - if spec.icon.is_some() { margin * 0.5 * k } else { 0.0 };
     if let Some(icon) = spec.icon {

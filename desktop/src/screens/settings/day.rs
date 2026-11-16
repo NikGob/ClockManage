@@ -92,7 +92,8 @@ impl Settings {
                 self.save(c, cfg, None);
             }
             let mut short = None;
-            row(ui, tr("settings_break_between_parts"), Some(tr("settings_rest_between_the_parts_of_one")), Some(tr("settings_between_the_parts_of_one_block")), |ui| {
+            let parts_desc = if cfg.break_access && cfg.break_access_parts { tr("settings_between_the_parts_blocked_things_open") } else { tr("settings_between_the_parts_of_one_block") };
+            row(ui, tr("settings_break_between_parts"), Some(tr("settings_rest_between_the_parts_of_one")), Some(parts_desc), |ui| {
                 short = stepper(ui, "short", cfg.timing.short_break_min, &Step { min: 1, max: 120, step: 5, unit: min, ceil: u32::MAX });
             });
             if let Some(n) = short {

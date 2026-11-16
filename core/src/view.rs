@@ -155,6 +155,8 @@ pub struct Can {
     pub back_start: bool,
     /// "+10" for a segment that just ended by itself.
     pub extend_ended: bool,
+    /// "+5" for the running break (the day's breaks can still get longer).
+    pub extend_break: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -417,6 +419,7 @@ pub fn build(d: &DayState, cfg: &Config, now: Ts) -> View {
         segment_minutes: d.segment().is_some_and(|r| !r.open_ended),
         back_start: d.can_end_segment_and_start(),
         extend_ended: d.ended_segment().is_some(),
+        extend_break: d.can_extend_break(),
         pause: running && !lunch_break,
         resume: paused,
         start_next: matches!(d.phase, Phase::Await { .. } | Phase::Break { .. } | Phase::Lunch { .. }),

@@ -8,7 +8,8 @@ use egui::epaint::text::VariationCoords;
 use egui::epaint::{PathShape, PathStroke};
 use egui::text::LayoutJob;
 use egui::{Align, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, TextFormat, Ui, Vec2};
-use nikgob_md3e::components::anim;
+use clockmanage_core::i18n::tr;
+use nikgob_md3e::components::{anim, Menu, MenuItem};
 use nikgob_md3e::{Animated, Icon, Theme, TypeStyle};
 
 use super::btn::{self, Big, Look, Spec};
@@ -177,6 +178,14 @@ pub fn face(ui: &Ui, rect: Rect, f: &Face<'_>) {
     }
 }
 
+/// Where a press goes: the big one(s) on top, a row under them, the rest in "⋯".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slot {
+    Main,
+    Row,
+    More,
+}
+
 /// One press under the dial.
 pub struct Ctl {
     /// Stays the same while the button does (pause ↔ resume is one button).
@@ -184,95 +193,180 @@ pub struct Ctl {
     pub label: String,
     pub icon: Icon,
     pub look: Look,
+    /// The size of a main press (the row and the menu have their own).
     pub big: Big,
+    pub slot: Slot,
 }
 
 const GAP: f32 = 12.0;
+/// At most this many presses in the row; the rest go to "⋯".
+const ROW_MAX: usize = 3;
 
-/// The rows the buttons wrap into, centred: (indices, row width).
-fn rows(ui: &Ui, items: &[Ctl], width: f32) -> Vec<(Vec<usize>, f32)> {
-    let mut out: Vec<(Vec<usize>, f32)> = vec![];
-    for (i, c) in items.iter().enumerate() {
-        let w = btn::width(ui, &c.label, true, c.big, c.look);
-        match out.last_mut() {
+/// The presses laid out: rows of main ones (indices, row width), the row with its button size
+/// and widths, and what went to "⋯".
+struct Lay {
+    mains: Vec<(Vec<usize>, f32)>,
+    row: Vec<usize>,
+    row_big: Big,
+    row_w: Vec<f32>,
+    more: Vec<usize>,
+}
+
+fn lay(ui: &Ui, items: &[Ctl], width: f32) -> Lay {
+    let mut mains: Vec<(Vec<usize>, f32)> = vec![];
+    for (i, c) in items.iter().enumerate().filter(|(_, c)| c.slot == Slot::Main) {
+        let w = btn::width(ui, &c.label, true, c.big, c.look).min(width);
+        match mains.last_mut() {
             Some((row, rw)) if *rw + GAP + w <= width => {
                 row.push(i);
                 *rw += GAP + w;
             }
-            _ => out.push((vec![i], w)),
+            _ => mains.push((vec![i], w)),
         }
     }
-    out
+    let mut row: Vec<usize> = items.iter().enumerate().filter(|(_, c)| c.slot == Slot::Row).map(|(i, _)| i).collect();
+    let mut more: Vec<usize> = items.iter().enumerate().filter(|(_, c)| c.slot == Slot::More).map(|(i, _)| i).collect();
+    while row.len() > ROW_MAX {
+        if let Some(i) = row.pop() {
+            more.insert(0, i);
+        }
+    }
+    // The row at the large size, then the medium one; what still doesn't fit moves to "⋯".
+    loop {
+        for big in [Big::Lg, Big::M] {
+            let natural: Vec<f32> = row.iter().map(|&i| btn::width(ui, &items[i].label, true, big, items[i].look)).collect();
+            let more_w = if more.is_empty() { 0.0 } else { big.height() + GAP };
+            let gaps = GAP * row.len().saturating_sub(1) as f32;
+            let room = width - more_w - gaps;
+            let widest = natural.iter().copied().fold(0.0, f32::max);
+            // Equal widths read as one group; natural ones when equal ones would be too wide.
+            if widest * row.len() as f32 <= room {
+                return Lay { mains, row_w: vec![widest; row.len()], row, row_big: big, more };
+            }
+            if natural.iter().sum::<f32>() <= room {
+                return Lay { mains, row_w: natural, row, row_big: big, more };
+            }
+        }
+        match row.pop() {
+            Some(i) => more.insert(0, i),
+            None => return Lay { mains, row, row_big: Big::Lg, row_w: vec![], more },
+        }
+    }
 }
 
-/// How tall the buttons are, wrapped into `width`.
+/// How tall the presses are in `width`.
 pub fn height(ui: &Ui, items: &[Ctl], width: f32) -> f32 {
-    let rs = rows(ui, items, width);
-    let hs: f32 = rs.iter().map(|(r, _)| r.iter().map(|&i| items[i].big.height()).fold(0.0, f32::max)).sum();
-    hs + GAP * rs.len().saturating_sub(1) as f32
+    let l = lay(ui, items, width);
+    let mut hs: Vec<f32> = l.mains.iter().map(|(r, _)| r.iter().map(|&i| items[i].big.height()).fold(0.0, f32::max)).collect();
+    if !l.row.is_empty() || !l.more.is_empty() {
+        hs.push(l.row_big.height());
+    }
+    hs.iter().sum::<f32>() + GAP * hs.len().saturating_sub(1) as f32
 }
 
-/// The buttons, centred in rows that wrap. `card`: the coloured card's background and text, whose
-/// pair the buttons take. `shaking`: when a button was last shaken off (a click too soon after the
-/// buttons changed). Returns the index clicked.
+/// The presses, centred: the main ones, one row under them, the rare ones in a "⋯" menu at its
+/// end. `card`: the coloured card's background and text, whose pair the buttons take.
+/// `shaking`: when a button was last shaken off (a click too soon after the buttons changed).
+/// Returns the index clicked or picked.
 pub fn controls(ui: &mut Ui, items: &[Ctl], card: Option<(Color32, Color32)>, shaking: &dyn Fn(&str) -> Option<f64>) -> Option<usize> {
     let ctx = ui.ctx().clone();
     let theme = Theme::get(&ctx);
     let now = ctx.input(|i| i.time);
     let pass = ctx.cumulative_pass_nr();
     let width = ui.available_width();
-    let rs = rows(ui, items, width);
+    let l = lay(ui, items, width);
     let h = height(ui, items, width);
     let (area, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     let base = Id::new("cm-today-ctl");
-    // A press anywhere in the row: the others lean away a little.
+    // A press anywhere: the others lean away a little.
     let down_before: bool = ctx.data(|d| d.get_temp(base.with("down"))).unwrap_or(false);
     let mut down_now = false;
     let mut clicked = None;
+    // Springs in when it wasn't there the frame before, leans away from a pressed neighbour,
+    // shakes off a click that came too soon: (scale, opacity, sideways).
+    let motion = |id: Id, key: &str| -> (f32, f32, f32) {
+        let seen = id.with("seen");
+        let fresh = ctx.data(|d| d.get_temp::<u64>(seen)).is_none_or(|p| p + 1 < pass);
+        ctx.data_mut(|d| d.insert_temp(seen, pass));
+        let enter = id.with("enter");
+        if fresh {
+            ctx.data_mut(|d| d.remove::<Animated<f32>>(enter));
+            anim::fraction_starts_at(&ctx, enter, 0.0);
+        }
+        let e = anim::fraction(&ctx, enter, 1.0, theme.motion.fast_spatial);
+        let pressed_here = ctx.read_response(id).is_some_and(|r| r.is_pointer_button_down_on());
+        let lean = anim::fraction(&ctx, id.with("lean"), if down_before && !pressed_here { 1.0 } else { 0.0 }, theme.motion.fast_spatial);
+        let dx = shaking(key).map_or(0.0, |t| {
+            let t = ((now - t) / 0.24) as f32;
+            if (0.0..1.0).contains(&t) {
+                ctx.request_repaint();
+                -4.0 * (t * TAU).sin()
+            } else {
+                0.0
+            }
+        });
+        ((0.7 + 0.3 * e) * (1.0 - 0.03 * lean), e, dx)
+    };
     let mut y = area.top();
-    for (row, rw) in rs {
+    for (row, rw) in &l.mains {
         let rh = row.iter().map(|&i| items[i].big.height()).fold(0.0, f32::max);
         let mut x = area.center().x - rw * 0.5;
-        for i in row {
+        for &i in row {
             let c = &items[i];
-            let w = btn::width(ui, &c.label, true, c.big, c.look);
+            let w = btn::width(ui, &c.label, true, c.big, c.look).min(width);
             let rect = Rect::from_min_size(Pos2::new(x, y + (rh - c.big.height()) * 0.5), Vec2::new(w, c.big.height()));
             x += w + GAP;
             let id = base.with(&c.key);
-            // A button that wasn't there the frame before springs in.
-            let seen = id.with("seen");
-            let fresh = ctx.data(|d| d.get_temp::<u64>(seen)).is_none_or(|p| p + 1 < pass);
-            ctx.data_mut(|d| d.insert_temp(seen, pass));
-            let enter = id.with("enter");
-            if fresh {
-                ctx.data_mut(|d| d.remove::<Animated<f32>>(enter));
-                anim::fraction_starts_at(&ctx, enter, 0.0);
-            }
-            let e = anim::fraction(&ctx, enter, 1.0, theme.motion.fast_spatial);
-            let pressed_here = ctx.read_response(id).is_some_and(|r| r.is_pointer_button_down_on());
-            let lean = anim::fraction(&ctx, id.with("lean"), if down_before && !pressed_here { 1.0 } else { 0.0 }, theme.motion.fast_spatial);
-            let dx = shaking(&c.key).map_or(0.0, |t| {
-                let t = ((now - t) / 0.24) as f32;
-                if (0.0..1.0).contains(&t) {
-                    ctx.request_repaint();
-                    -4.0 * (t * TAU).sin()
-                } else {
-                    0.0
-                }
-            });
+            let (scale, alpha, dx) = motion(id, &c.key);
             let mut spec = Spec::new(id, &c.label, c.big, c.look, btn::colors(c.look, &theme.scheme, card)).icon(c.icon);
-            spec.scale = (0.7 + 0.3 * e) * (1.0 - 0.03 * lean);
-            spec.alpha = e;
-            spec.dx = dx;
+            (spec.scale, spec.alpha, spec.dx) = (scale, alpha, dx);
             let r = btn::paint(ui, rect, spec);
-            if r.is_pointer_button_down_on() {
-                down_now = true;
-            }
+            down_now |= r.is_pointer_button_down_on();
             if r.clicked() {
                 clicked = Some(i);
             }
         }
         y += rh + GAP;
+    }
+    if !l.row.is_empty() || !l.more.is_empty() {
+        let big = l.row_big;
+        let more_w = if l.more.is_empty() { 0.0 } else { big.height() };
+        let n = l.row.len() + usize::from(!l.more.is_empty());
+        let total = l.row_w.iter().sum::<f32>() + more_w + GAP * n.saturating_sub(1) as f32;
+        let mut x = area.center().x - total * 0.5;
+        for (k, &i) in l.row.iter().enumerate() {
+            let c = &items[i];
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(l.row_w[k], big.height()));
+            x += l.row_w[k] + GAP;
+            let id = base.with(&c.key);
+            let (scale, alpha, dx) = motion(id, &c.key);
+            let mut spec = Spec::new(id, &c.label, big, c.look, btn::colors(c.look, &theme.scheme, card)).icon(c.icon);
+            (spec.scale, spec.alpha, spec.dx) = (scale, alpha, dx);
+            let r = btn::paint(ui, rect, spec);
+            down_now |= r.is_pointer_button_down_on();
+            if r.clicked() {
+                clicked = Some(i);
+            }
+        }
+        if !l.more.is_empty() {
+            // "⋯": a round button as tall as the row; its menu holds the rare presses.
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(big.height()));
+            let id = base.with("more");
+            let label = tr("today_more");
+            let (scale, alpha, _) = motion(id, "more");
+            let mut spec = Spec::new(id, "", big, Look::Outlined, btn::colors(Look::Outlined, &theme.scheme, card)).icon(Icon::MoreHoriz);
+            (spec.scale, spec.alpha) = (scale, alpha);
+            let r = btn::paint(ui, rect, spec).on_hover_text(label);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+            down_now |= r.is_pointer_button_down_on();
+            let mut menu = Menu::new(base.with("more-menu")).align_right(true);
+            for &i in &l.more {
+                menu = menu.item(MenuItem::new(items[i].label.clone()).icon(items[i].icon));
+            }
+            if let Some(k) = menu.attach(&r) {
+                clicked = l.more.get(k).copied();
+            }
+        }
     }
     ctx.data_mut(|d| d.insert_temp(base.with("down"), down_now));
     clicked

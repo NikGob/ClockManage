@@ -112,7 +112,7 @@ export function mountToday(root, ctx) {
       case 'single': ic = 'lock'; text = tr('today_locked_for_the_timer'); break;
       case 'focus': ic = 'lock'; text = tr('app_focus_lock'); when = `${tr('today_until')} ${tsHm(lk.focus_until, meta.tz_offset_min)}`; break;
       case 'autolock': ic = 'lock'; text = tr('app_autolock_on'); when = tr('today_until_start_day'); break;
-      case 'break_access': text = tr('today_break_between_blocks_access_open'); when = left; cls = 'open'; break;
+      case 'break_access': text = tr('today_break_access_open'); when = left; cls = 'open'; break;
       case 'emergency': text = tr('blocking_emergency_access'); when = left; cls = 'open'; action = 'end'; break;
       case 'lunch_at_pc': text = tr('today_lunch_at_the_pc_access_open'); when = left; cls = 'open'; break;
       case 'segment_access': text = `${v.phase.title} — ${tr('today_access_open')}`; when = left; cls = 'open'; break;
@@ -236,6 +236,7 @@ export function mountToday(root, ctx) {
         if (c.resume) B('resume', tr('today_resume_the_break'), 'filled lg', 'play');
         else if (c.pause) B('pause', tr('day_pause'), 'tonal lg', 'pause');
         B('start_next', tr('today_start_now'), c.resume ? 'tonal lg' : 'filled lg', 'skip');
+        if (c.extend_break) B('extend_break', tr('today_plus_min', { min: 5 }), 'tonal lg', 'add');
         if (c.segment) B('segment', tr('config_segment'), 'outlined lg', 'restaurant');
         break;
       case 'lunch_break':
@@ -323,7 +324,7 @@ export function mountToday(root, ctx) {
     let html = '';
     if (p && v.lock.base) {
       html = `<div class="row1">${icon('pause')}<div class="grow"><div class="title-m">${tr('mini_paused')} ${dur(p.paused_ms)}</div>
-        <div class="body-m muted">${meta.break_access && !v.lock.focus_until ? tr('today_blocked_things_stay_closed_on_a') : tr('today_blocked_things_stay_closed_during_a')}</div></div></div>`;
+        <div class="body-m muted">${meta.break_access && !v.lock.focus_until ? (meta.break_access_parts ? tr('today_on_a_pause_blocked_things_stay') : tr('today_blocked_things_stay_closed_on_a')) : tr('today_blocked_things_stay_closed_during_a')}</div></div></div>`;
     }
     // Only rebuild when the structure changes; the countdown text updates in place.
     const sig = html.replace(/\d+:\d+|\d+ (ч|мин|h|min)/g, '#');
@@ -528,6 +529,7 @@ export function mountToday(root, ctx) {
       case 'end_segment': await run(() => call('end_segment'), b); break;
       case 'back_start': await run(() => call('back_start'), b); break;
       case 'extend': await run(() => call('extend_ended', { minutes: 10 }), b); break;
+      case 'extend_break': if (await run(() => call('extend_break').then(() => true), b)) snack(tr('day_the_break_is_longer', { min: 5 })); break;
       case 'seg_less':
       case 'seg_more': {
         const minutes = act === 'seg_more' ? v.phase.minutes + 10 : v.phase.minutes - 5;

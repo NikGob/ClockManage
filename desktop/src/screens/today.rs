@@ -9,7 +9,7 @@ mod dial;
 use clockmanage_backend::app;
 use clockmanage_core::clock::MIN;
 use clockmanage_core::config::DayKind;
-use clockmanage_core::day::{ItemKind, Mode};
+use clockmanage_core::day::{ItemKind, Mode, BREAK_EXTEND_MIN};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use clockmanage_core::view::View;
@@ -21,7 +21,7 @@ use nikgob_md3e::typography::para_shift;
 use nikgob_md3e::{lerp_color, ColorScheme, Icon, Theme, TypeRole, TypeStyle};
 
 use self::btn::{Big, Look, Spec};
-use self::dial::Ctl;
+use self::dial::{Ctl, Slot};
 use super::dialogs::{DayEndDialog, EmergencyDialog, SegmentDialog, SingleDialog};
 use super::Route;
 use crate::app::Ctx;
@@ -77,6 +77,7 @@ enum Act {
     Undo,
     Finish,
     StopSingle,
+    ExtendBreak,
 }
 
 /// The timer card's colours by phase, as in the web UI: waiting — primary, a break — tertiary,
@@ -106,7 +107,7 @@ fn card_look(v: &View, s: &ColorScheme) -> Look2 {
         "await" => Look2 { radius: 48.0, ..l(s.primary_container, s.on_primary_container, true, true, false) },
         "break" => l(s.tertiary_container, s.on_tertiary_container, true, true, true),
         "lunch_break" => l(s.tertiary_container, s.on_tertiary_container, true, false, true),
-        "segment" => l(s.tertiary_container, s.on_tertiary_container, false, true, true),
+        "segment" => l(s.tertiary_container, s.on_tertiary_container, true, true, true),
         "done" => l(s.secondary_container, s.on_secondary_container, true, false, false),
         _ => l(s.surface_container, s.on_surface, false, false, false),
     }
@@ -311,11 +312,11 @@ impl Today {
 
             // The presses, at the bottom of a card at least 520 tall.
             let items = controls(v);
-            let ctls: Vec<Ctl> = items.iter().map(|(_, c)| Ctl { key: c.key.clone(), label: c.label.clone(), icon: c.icon, look: c.look, big: c.big }).collect();
+            let ctls: Vec<Ctl> = items.iter().map(|(_, c)| Ctl { key: c.key.clone(), label: c.label.clone(), icon: c.icon, look: c.look, big: c.big, slot: c.slot }).collect();
             let h = dial::height(ui, &ctls, ui.available_width());
             let used = ui.cursor().top() - top;
             ui.add_space((520.0 - 48.0 - used - h).max(16.0));
-            let sig = ctls.iter().map(|c| format!("{}:{}:{:?}:{:?}", c.key, c.label, c.look, c.big)).collect::<Vec<_>>().join("|");
+            let sig = ctls.iter().map(|c| format!("{}:{}:{:?}:{:?}:{:?}", c.key, c.label, c.look, c.big, c.slot)).collect::<Vec<_>>().join("|");
             if sig != self.ctl_sig {
                 // The buttons just changed under the pointer: a click meant for the old ones
                 // ("Обед" pressed twice) must not land on the new one ("Закончить обед").
@@ -383,6 +384,10 @@ impl Today {
                 });
             }
             Act::Extend => c.run(|s| app::extend_ended(s, 10)),
+            Act::ExtendBreak => {
+                let text = tr!("day_the_break_is_longer", min = BREAK_EXTEND_MIN);
+                c.run_say(move |s| app::extend_break(s).map(|()| text));
+            }
             Act::Mode => {
                 let stopwatch = !p.stopwatch;
                 c.run_say(move |s| {
@@ -436,7 +441,7 @@ impl Today {
                     when.push(Piece::Text(left.clone()));
                 }
                 let t = match lk.reason.as_str() {
-                    "break_access" => tr("today_break_between_blocks_access_open").to_owned(),
+                    "break_access" => tr("today_break_access_open").to_owned(),
                     "emergency" => tr("blocking_emergency_access").to_owned(),
                     "lunch_at_pc" => tr("today_lunch_at_the_pc_access_open").to_owned(),
                     _ => format!("{} — {}", v.phase.title, tr("today_access_open")),
@@ -544,7 +549,11 @@ impl Today {
                     ui.add(Icon::Pause.widget(true, s.on_surface, 24.0));
                     ui.vertical(|ui| {
                         ui.label(TypeRole::TitleMedium.style().rich(format!("{} {}", tr("mini_paused"), dur(p.paused_ms)), s.on_surface));
-                        let note = if c.snap.meta.break_access && v.lock.focus_until.is_none() { tr("today_blocked_things_stay_closed_on_a") } else { tr("today_blocked_things_stay_closed_during_a") };
+                        let note = match (c.snap.meta.break_access && v.lock.focus_until.is_none(), c.snap.meta.break_access_parts) {
+                            (true, true) => tr("today_on_a_pause_blocked_things_stay"),
+                            (true, false) => tr("today_blocked_things_stay_closed_on_a"),
+                            (false, _) => tr("today_blocked_things_stay_closed_during_a"),
+                        };
                         ui.add(egui::Label::new(TypeRole::BodyMedium.style().rich_para(note, s.on_surface_variant)).wrap());
                     });
                 });
@@ -1152,109 +1161,124 @@ fn titles(v: &View) -> (String, String) {
     }
 }
 
-/// One press: what it does, and how it looks.
+/// One press: what it does, how it looks and where it goes.
 struct Press {
     key: String,
     label: String,
     icon: Icon,
     look: Look,
     big: Big,
+    slot: Slot,
 }
 
-/// The presses the phase offers, the main one first (as the web UI orders them).
+/// The presses the phase offers: the main one on top, the everyday ones in a row under it, the
+/// rare ones (close the block, a stopwatch, a queue behind a walk) in "⋯".
 fn controls(v: &View) -> Vec<(Act, Press)> {
     let p = &v.phase;
     let c = &v.can;
     let mut out: Vec<(Act, Press)> = vec![];
-    let mut b = |a: Act, label: String, look: Look, big: Big, icon: Icon| {
+    let mut b = |a: Act, label: String, look: Look, big: Big, icon: Icon, slot: Slot| {
         // Pause and resume are one button whose icon and label change.
         let key = if matches!(a, Act::Pause | Act::Resume) { "toggle".to_owned() } else { format!("{a:?}:{label}") };
-        out.push((a, Press { key, label, icon, look, big }));
+        out.push((a, Press { key, label, icon, look, big, slot }));
     };
+    let (main, row, more) = (Slot::Main, Slot::Row, Slot::More);
     match p.kind.as_str() {
         "idle" => {
             if c.start_day {
-                b(Act::StartDay, tr("app_start_day").into(), Look::Filled, Big::Xl, Icon::Play);
+                b(Act::StartDay, tr("app_start_day").into(), Look::Filled, Big::Xl, Icon::Play, main);
             }
             if c.single {
-                b(Act::Single, tr("dialog_single_timer").into(), if c.start_day { Look::Tonal } else { Look::Filled }, Big::Lg, Icon::Timer);
+                let (look, slot) = if c.start_day { (Look::Tonal, row) } else { (Look::Filled, main) };
+                b(Act::Single, tr("dialog_single_timer").into(), look, Big::Lg, Icon::Timer, slot);
             }
         }
         "work" => {
             if c.resume {
-                b(Act::Resume, tr("app_resume").into(), Look::Filled, Big::Xl, Icon::Play);
+                b(Act::Resume, tr("app_resume").into(), Look::Filled, Big::Xl, Icon::Play, main);
             } else if c.pause {
-                b(Act::Pause, tr("day_pause").into(), Look::Filled, Big::Xl, Icon::Pause);
+                b(Act::Pause, tr("day_pause").into(), Look::Filled, Big::Xl, Icon::Pause, main);
             }
             if c.undo_skip {
-                b(Act::Undo, tr("today_bring_the_break_back").into(), Look::Tonal, Big::Lg, Icon::Refresh);
+                b(Act::Undo, tr("today_bring_the_break_back").into(), Look::Tonal, Big::Lg, Icon::Refresh, row);
             }
             // A walk in the next break: it starts instead of the break after this part.
             if c.segment {
-                b(Act::Segment, tr("today_segment_after_this_part").into(), Look::Text, Big::Lg, Icon::Add);
+                b(Act::Segment, tr("today_segment_after_this_part").into(), Look::Tonal, Big::Lg, Icon::Add, row);
             }
         }
         "break" => {
+            // Paused, the break goes on from the big button; running, the big one starts the part.
             if c.resume {
-                b(Act::Resume, tr("today_resume_the_break").into(), Look::Filled, Big::Lg, Icon::Play);
-            } else if c.pause {
-                b(Act::Pause, tr("day_pause").into(), Look::Tonal, Big::Lg, Icon::Pause);
+                b(Act::Resume, tr("today_resume_the_break").into(), Look::Filled, Big::Xl, Icon::Play, main);
+                b(Act::StartNext, tr("today_start_now").into(), Look::Tonal, Big::Lg, Icon::Skip, row);
+            } else {
+                b(Act::StartNext, tr("today_start_now").into(), Look::Filled, Big::Xl, Icon::Skip, main);
+                if c.pause {
+                    b(Act::Pause, tr("day_pause").into(), Look::Tonal, Big::Lg, Icon::Pause, row);
+                }
             }
-            b(Act::StartNext, tr("today_start_now").into(), if c.resume { Look::Tonal } else { Look::Filled }, Big::Lg, Icon::Skip);
+            if c.extend_break {
+                b(Act::ExtendBreak, tr!("today_plus_min", min = BREAK_EXTEND_MIN), Look::Tonal, Big::Lg, Icon::Add, row);
+            }
             if c.segment {
-                b(Act::Segment, tr("config_segment").into(), Look::Outlined, Big::Lg, Icon::Restaurant);
+                b(Act::Segment, tr("config_segment").into(), Look::Tonal, Big::Lg, Icon::Restaurant, row);
             }
         }
-        "lunch_break" => b(Act::StartNext, tr("today_end_lunch_early").into(), Look::Tonal, Big::Lg, Icon::Skip),
+        "lunch_break" => b(Act::StartNext, tr("today_end_lunch_early").into(), Look::Tonal, Big::Lg, Icon::Skip, main),
         "await" => {
-            b(Act::StartNext, start_label(p), Look::Filled, Big::Xl, Icon::Play);
+            b(Act::StartNext, start_label(p), Look::Filled, Big::Xl, Icon::Play, main);
             if c.extend_ended {
-                b(Act::Extend, tr!("today_plus_min", min = 10), Look::Tonal, Big::Lg, Icon::Add);
+                b(Act::Extend, tr!("today_plus_min", min = 10), Look::Tonal, Big::Lg, Icon::Add, row);
             }
             if c.segment {
-                b(Act::Segment, tr("config_segment").into(), Look::Tonal, Big::Lg, Icon::Restaurant);
+                b(Act::Segment, tr("config_segment").into(), Look::Tonal, Big::Lg, Icon::Restaurant, row);
             }
         }
         "segment" => {
             if c.lay_down {
                 // Getting ready: the countdown and the alarm start only from "Лёг".
-                b(Act::LayDown, tr("app_in_bed").into(), Look::Filled, Big::Xl, Icon::Bed);
-                b(Act::EndSegment, if p.alarm { tr("today_skip_the_nap") } else { tr("today_cancel") }.into(), Look::Text, Big::Lg, Icon::Close);
+                b(Act::LayDown, tr("app_in_bed").into(), Look::Filled, Big::Xl, Icon::Bed, main);
+                b(Act::EndSegment, if p.alarm { tr("today_skip_the_nap") } else { tr("today_cancel") }.into(), Look::Tonal, Big::Lg, Icon::Close, row);
             } else if c.back_start && !p.alarm {
                 // Back early: the segment ends and the next part starts, one press.
-                b(Act::BackStart, tr("today_back_start").into(), Look::Filled, Big::Xl, Icon::Play);
-                b(Act::EndSegment, tr!("mini_done_with", p = p.title.to_lowercase()), Look::Text, Big::Lg, Icon::Check);
+                b(Act::BackStart, tr("today_back_start").into(), Look::Filled, Big::Xl, Icon::Play, main);
             } else {
                 let label = if p.alarm { tr("app_im_up").to_string() } else { tr!("mini_done_with", p = p.title.to_lowercase()) };
-                b(Act::EndSegment, label, Look::Filled, Big::Xl, if p.alarm { Icon::Alarm } else { Icon::Check });
+                b(Act::EndSegment, label, Look::Filled, Big::Xl, if p.alarm { Icon::Alarm } else { Icon::Check }, main);
             }
+            // The row: its length, shorter and longer.
             if c.segment_minutes && p.minutes > 5 {
-                b(Act::Less, tr!("today_minus_min", min = 5), Look::Outlined, Big::Lg, Icon::Remove);
+                b(Act::Less, tr!("today_minus_min", min = 5), Look::Tonal, Big::Lg, Icon::Remove, row);
             }
             if c.segment_minutes && p.minutes < p.max_min {
-                b(Act::More, tr!("today_plus_min", min = 10), Look::Outlined, Big::Lg, Icon::Add);
+                b(Act::More, tr!("today_plus_min", min = 10), Look::Tonal, Big::Lg, Icon::Add, row);
+            }
+            if c.back_start && !p.alarm && !c.lay_down {
+                // Back without starting: the timer waits for the part.
+                b(Act::EndSegment, tr!("mini_done_with", p = p.title.to_lowercase()), Look::Tonal, Big::Lg, Icon::Check, more);
             }
             if c.segment {
-                b(Act::Segment, tr("dialog_queue").into(), Look::Outlined, Big::Lg, Icon::Add);
+                b(Act::Segment, tr("dialog_queue").into(), Look::Tonal, Big::Lg, Icon::Add, if c.segment_minutes { more } else { row });
             }
             if c.segment_mode {
-                b(Act::Mode, if p.stopwatch { tr("dialog_timed") } else { tr("dialog_untimed") }.into(), Look::Text, Big::Lg, if p.stopwatch { Icon::Schedule } else { Icon::Timer });
+                b(Act::Mode, if p.stopwatch { tr("dialog_timed") } else { tr("dialog_untimed") }.into(), Look::Tonal, Big::Lg, if p.stopwatch { Icon::Schedule } else { Icon::Timer }, more);
             }
         }
-        "lunch" => b(Act::StartNext, tr("mini_done_eating_start").into(), Look::Filled, Big::Xl, Icon::Play),
+        "lunch" => b(Act::StartNext, tr("mini_done_eating_start").into(), Look::Filled, Big::Xl, Icon::Play, main),
         "done" => {
             if c.single {
-                b(Act::Single, tr("dialog_single_timer").into(), Look::Outlined, Big::Lg, Icon::Timer);
+                b(Act::Single, tr("dialog_single_timer").into(), Look::Tonal, Big::Lg, Icon::Timer, main);
             }
         }
         _ => {}
     }
-    // Quiet on purpose: a text button after the main ones, behind a hold-to-confirm dialog.
-    if c.finish_block {
-        b(Act::Finish, tr("today_close_block").into(), Look::Text, Big::Lg, Icon::Check);
-    }
     if c.stop_single {
-        b(Act::StopSingle, tr("today_stop").into(), Look::Outlined, Big::Lg, Icon::Stop);
+        b(Act::StopSingle, tr("today_stop").into(), Look::Outlined, Big::Lg, Icon::Stop, row);
+    }
+    // Rare on purpose: in "⋯", behind a hold-to-confirm dialog.
+    if c.finish_block {
+        b(Act::Finish, tr("today_close_block").into(), Look::Text, Big::Lg, Icon::Check, more);
     }
     out
 }

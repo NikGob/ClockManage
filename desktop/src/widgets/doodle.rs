@@ -5,13 +5,20 @@
 //!
 //! The pictures are the web's SVG paths on its 240×240 grid, parsed once; everything after
 //! that is a function of the clock, so a late frame lands where it should be.
+//!
+//! The ink has the web's texture: the drawing is rastered in physical pixels and every pixel
+//! taken from a spot nearby, moved by fractal noise (the web's `feTurbulence` +
+//! `feDisplacementMap`), so the edges come out crunchy like ink on paper. The raster is kept
+//! while nothing inside it moves; the float and the poke only move the finished picture.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 use clockmanage_core::i18n::tr;
-use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use egui::epaint::{Mesh, Vertex};
+use egui::{Color32, ColorImage, Pos2, Rect, Response, Sense, Shape, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2};
 use nikgob_md3e::{ColorScheme, Spring, Theme, lerp_color};
+use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Transform};
 
 /// The grid every path is drawn on.
 const GRID: f32 = 240.0;
@@ -19,9 +26,16 @@ const GRID: f32 = 240.0;
 const VARIANTS: usize = 6;
 /// The boil's frame time (about 12 fps: alive, still hand-made).
 const BOIL_MS: f64 = 83.0;
-/// How far a boiling frame moves a point, and the resting frame (its hand-made wobble).
+/// How far a boiling frame moves a point.
 const JITTER: f32 = 1.5;
-const REST_JITTER: f32 = 0.55;
+/// Room the raster keeps around the grid (grid units): the web's filter region is −8 %..116 %.
+const MARGIN: f32 = 20.0;
+/// The texture: noise at this frequency (per grid unit) moves each pixel by up to half of
+/// `CRUNCH` grid units, in whole pixels (the web's `baseFrequency` and `scale`).
+const NOISE_FREQ: f64 = 0.045;
+const CRUNCH: f32 = 3.2;
+/// A floating part (a nap's z) is rastered this much finer than the picture: it grows as it rises.
+const SPRITE_SCALE: f32 = 1.25;
 
 /// Moving parts that only move in some places (the web's art classes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,6 +115,21 @@ pub struct Doodle {
     boil_until: f64,
     jitter: bool,
     poke: Option<f64>,
+    cache: Cache,
+}
+
+/// The rastered picture and the floating parts, with what they were rastered from.
+#[derive(Clone, Default)]
+struct Cache {
+    base: Option<(u64, TextureHandle)>,
+    /// Per floating element: its index, its key, its texture and the grid box it covers.
+    sprites: Vec<(usize, u64, TextureHandle, Rect)>,
+}
+
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cache").field("base", &self.base.as_ref().map(|b| b.0)).field("sprites", &self.sprites.len()).finish()
+    }
 }
 
 impl Doodle {
@@ -120,6 +149,7 @@ impl Doodle {
             boil_until: now + (draw + f64::from(extra_ms)) / 1000.0,
             jitter,
             poke: None,
+            cache: Cache::default(),
         }
     }
 
@@ -174,12 +204,13 @@ impl Doodle {
     }
 
     /// Paints the frame at `now`; true while something moves faster than the float.
-    pub fn paint_at(&self, painter: &egui::Painter, rect: Rect, opacity: f32, now: f64, reduced: bool) -> bool {
+    pub fn paint_at(&mut self, painter: &egui::Painter, rect: Rect, opacity: f32, now: f64, reduced: bool) -> bool {
         let art = &arts()[self.art];
         let s = Theme::get(painter.ctx()).scheme;
         let t = ((now - self.start) * 1000.0) as f32;
         let tp = ((now - self.parts) * 1000.0) as f32;
         let boiling = self.jitter && !reduced && now < self.boil_until;
+        // 0: the exact drawing at rest; 1..=VARIANTS: a boil frame, with its own noise seed.
         let frame = if boiling { 1 + ((now - self.start) * 1000.0 / BOIL_MS) as usize % VARIANTS } else { 0 };
 
         // The whole drawing: the float at rest, the squash of a poke (around its foot).
@@ -202,16 +233,30 @@ impl Doodle {
         }
         let to_screen = Affine::scale(k, k).then(Affine::translate(rect.min.to_vec2())).then(whole);
 
+        // The picture at rest, rastered on a canvas lined up with the physical pixels.
+        let ppp = painter.pixels_per_point();
+        let kp = k * ppp;
+        let (ox, oy) = (((rect.min.x - MARGIN * k) * ppp).floor(), ((rect.min.y - MARGIN * k) * ppp).floor());
+        let side = ((GRID + 2.0 * MARGIN) * kp).ceil() as usize + 1;
+        if !(8..=4096).contains(&side) {
+            return false;
+        }
+        let to_px = Affine::scale(kp, kp).then(Affine::translate(vec2(rect.min.x * ppp - ox, rect.min.y * ppp - oy)));
+
+        // The textured layer, what floats over it while it is still being drawn, and the
+        // floating parts that are done (each moved as a picture of its own).
+        let mut base: Vec<Item<'_>> = vec![];
+        let mut top: Vec<Item<'_>> = vec![];
+        let mut sprites: Vec<(usize, Affine, f32)> = vec![];
         for over in [false, true] {
-            for e in art.elems.iter().filter(|e| e.over == over) {
-                let (g, g_alpha, g_busy) = group_motion(e, self.moves, tp, reduced);
+            for (i, e) in art.elems.iter().enumerate().filter(|(_, e)| e.over == over) {
+                let (g, alpha, g_busy) = group_motion(e, self.moves, tp, reduced);
                 busy |= g_busy;
-                let alpha = opacity * g_alpha;
                 if alpha <= 0.002 {
                     continue;
                 }
-                let subs = if e.over { &e.clean } else { &e.frames[frame] };
-                match e.look {
+                let subs = if e.over || frame == 0 { &e.clean } else { &e.frames[frame - 1] };
+                let item = match e.look {
                     Look::Ink { width, draw } => {
                         let f = match draw {
                             Some((delay, dur)) if !reduced => ease(((t - delay) / dur).clamp(0.0, 1.0)),
@@ -220,9 +265,12 @@ impl Doodle {
                         if f <= 0.0 {
                             continue;
                         }
-                        let m = g.then(to_screen);
-                        let color = self.ink.map_or(s.on_surface, |k| k.fg).gamma_multiply(alpha);
-                        stroke(painter, subs, &m, f, width * k, color);
+                        if e.over && f >= 1.0 {
+                            sprites.push((i, g, alpha));
+                            continue;
+                        }
+                        let color = self.ink.map_or(s.on_surface, |k| k.fg);
+                        Item::Ink { subs, m: g.then(to_px), f, width: width * kp * g.stretch(), color, alpha }
                     }
                     Look::Fill { tint, delay, fade } => {
                         let p = if reduced { 1.0 } else { ((t - delay) / if fade { 420.0 } else { 460.0 }).clamp(0.0, 1.0) };
@@ -230,13 +278,65 @@ impl Doodle {
                             continue;
                         }
                         let (a, sc) = if fade { (ease(p), 1.0) } else { let q = emph_decel(p); (q, 0.94 + 0.06 * q) };
-                        let m = Affine::about(e.center, Affine::scale(sc, sc)).then(g).then(to_screen);
-                        let color = self.ink.map_or_else(|| tint_color(&s, tint), |k| k.tint(tint)).gamma_multiply(alpha * a);
-                        for sub in subs {
-                            fill(painter, &sub.outline(), &m, color);
-                        }
+                        let m = Affine::about(e.center, Affine::scale(sc, sc)).then(g).then(to_px);
+                        let color = self.ink.map_or_else(|| tint_color(&s, tint), |k| k.tint(tint));
+                        Item::Fill { subs, m, color, alpha: alpha * a }
                     }
+                };
+                if e.over { top.push(item) } else { base.push(item) }
+            }
+        }
+
+        // Raster again only when something in it changed.
+        let mut h = DefaultHasher::new();
+        (self.art, side, frame, base.len()).hash(&mut h);
+        for it in base.iter().chain(&top) {
+            it.hash(&mut h);
+        }
+        let key = h.finish();
+        if self.cache.base.as_ref().is_none_or(|(k, _)| *k != key) {
+            let img = raster(&base, &top, side, &to_px, kp, frame.max(1));
+            match &mut self.cache.base {
+                Some((k, tex)) => {
+                    *k = key;
+                    tex.set(img, TextureOptions::LINEAR);
                 }
+                None => self.cache.base = Some((key, painter.ctx().load_texture("cm-doodle", img, TextureOptions::LINEAR))),
+            }
+        }
+        let tint = Color32::WHITE.gamma_multiply(opacity);
+        if let Some((_, tex)) = &self.cache.base {
+            let (a, b) = (pos2(ox, oy) / ppp, pos2(ox + side as f32, oy + side as f32) / ppp);
+            let corners = [a, pos2(b.x, a.y), b, pos2(a.x, b.y)].map(|p| whole.apply(p));
+            quad(painter, tex.id(), corners, tint);
+        }
+
+        // The floating parts: rastered once each, then only moved and faded.
+        let kq = kp * SPRITE_SCALE;
+        let fg = self.ink.map_or(s.on_surface, |k| k.fg);
+        for (i, g, alpha) in sprites {
+            let e = &art.elems[i];
+            let Look::Ink { width, .. } = e.look else { continue };
+            let mut h = DefaultHasher::new();
+            (i, kq.to_bits(), fg).hash(&mut h);
+            let key = h.finish();
+            let slot = self.cache.sprites.iter().position(|s| s.0 == i);
+            if slot.is_none_or(|j| self.cache.sprites[j].1 != key) {
+                let (img, area) = raster_sprite(&e.clean, width, fg, kq);
+                match slot {
+                    Some(j) => {
+                        let s = &mut self.cache.sprites[j];
+                        s.1 = key;
+                        s.2.set(img, TextureOptions::LINEAR);
+                        s.3 = area;
+                    }
+                    None => self.cache.sprites.push((i, key, painter.ctx().load_texture("cm-doodle-part", img, TextureOptions::LINEAR), area)),
+                }
+            }
+            if let Some((_, _, tex, area)) = self.cache.sprites.iter().find(|s| s.0 == i) {
+                let m = g.then(to_screen);
+                let corners = [area.left_top(), area.right_top(), area.right_bottom(), area.left_bottom()].map(|p| m.apply(p));
+                quad(painter, tex.id(), corners, Color32::WHITE.gamma_multiply(opacity * alpha));
             }
         }
         busy
@@ -457,86 +557,283 @@ fn tint_color(s: &ColorScheme, t: Tint) -> Color32 {
     }
 }
 
-/// Ink along the paths, drawn on up to `f` of their length, with round ends and joins.
-fn stroke(painter: &egui::Painter, subs: &[Sub], m: &Affine, f: f32, width: f32, color: Color32) {
-    let total: f32 = subs.iter().flat_map(|s| &s.runs).map(|r| run_len(r)).sum();
-    let mut left = total * f;
-    let r = width * 0.5;
-    for run in subs.iter().flat_map(|s| &s.runs) {
-        if left <= 0.0 {
-            break;
-        }
-        let mut pts: Vec<Pos2> = Vec::with_capacity(run.len());
-        pts.push(m.apply(run[0]));
-        for w in run.windows(2) {
-            let d = w[0].distance(w[1]);
-            if d <= left {
-                pts.push(m.apply(w[1]));
-                left -= d;
-            } else {
-                pts.push(m.apply(w[0] + (w[1] - w[0]) * (left / d.max(1e-6))));
-                left = 0.0;
-                break;
+/// One thing to raster: ink along paths (drawn on up to `f` of their length) or a fill, with
+/// its map from grid units to canvas pixels.
+enum Item<'a> {
+    Ink { subs: &'a [Sub], m: Affine, f: f32, width: f32, color: Color32, alpha: f32 },
+    Fill { subs: &'a [Sub], m: Affine, color: Color32, alpha: f32 },
+}
+
+impl Item<'_> {
+    fn hash(&self, h: &mut DefaultHasher) {
+        let bits = |h: &mut DefaultHasher, v: &[f32]| v.iter().for_each(|x| x.to_bits().hash(h));
+        match self {
+            Item::Ink { subs, m, f, width, color, alpha } => {
+                (0u8, subs.as_ptr() as usize, color).hash(h);
+                bits(h, &m.0);
+                bits(h, &[*f, *width, *alpha]);
+            }
+            Item::Fill { subs, m, color, alpha } => {
+                (1u8, subs.as_ptr() as usize, color).hash(h);
+                bits(h, &m.0);
+                bits(h, &[*alpha]);
             }
         }
-        if pts.len() >= 2 {
-            painter.circle_filled(pts[0], r, color);
-            painter.circle_filled(pts[pts.len() - 1], r, color);
-            painter.add(Shape::line(pts, Stroke::new(width, color)));
+    }
+
+    fn draw(&self, pm: &mut Pixmap) {
+        match *self {
+            Item::Ink { subs, m, f, width, color, alpha } => {
+                // Each subpath one stroke, so its joins are round and nothing is painted twice.
+                let mut pb = PathBuilder::new();
+                let mut left = subs.iter().map(Sub::len).sum::<f32>() * f;
+                for sub in subs {
+                    if left <= 0.0 {
+                        break;
+                    }
+                    let pts = sub.outline();
+                    if pts.len() < 2 {
+                        continue;
+                    }
+                    let whole = left >= sub.len() - 1e-3;
+                    let p0 = m.apply(pts[0]);
+                    pb.move_to(p0.x, p0.y);
+                    for w in pts.windows(2) {
+                        let d = w[0].distance(w[1]);
+                        let p = if d <= left { w[1] } else { w[0] + (w[1] - w[0]) * (left / d.max(1e-6)) };
+                        let q = m.apply(p);
+                        pb.line_to(q.x, q.y);
+                        left -= d;
+                        if left <= 0.0 {
+                            break;
+                        }
+                    }
+                    if whole && sub.closed {
+                        pb.close();
+                    }
+                }
+                let Some(path) = pb.finish() else { return };
+                let stroke = tiny_skia::Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+                pm.stroke_path(&path, &paint(color, alpha), &stroke, Transform::identity(), None);
+            }
+            Item::Fill { subs, m, color, alpha } => {
+                let mut pb = PathBuilder::new();
+                for sub in subs {
+                    let pts = sub.outline();
+                    if pts.len() < 3 {
+                        continue;
+                    }
+                    let p0 = m.apply(pts[0]);
+                    pb.move_to(p0.x, p0.y);
+                    for p in &pts[1..] {
+                        let q = m.apply(*p);
+                        pb.line_to(q.x, q.y);
+                    }
+                    pb.close();
+                }
+                let Some(path) = pb.finish() else { return };
+                pm.fill_path(&path, &paint(color, alpha), FillRule::Winding, Transform::identity(), None);
+            }
         }
     }
 }
 
-fn run_len(run: &[Pos2]) -> f32 {
-    run.windows(2).map(|w| w[0].distance(w[1])).sum()
+fn paint(color: Color32, alpha: f32) -> Paint<'static> {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    let mut p = Paint::default();
+    p.set_color_rgba8(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)).round() as u8);
+    p.anti_alias = true;
+    p
 }
 
-/// A flat (possibly concave) fill with a one-pixel soft edge.
-fn fill(painter: &egui::Painter, outline: &[Pos2], m: &Affine, color: Color32) {
-    let mut pts: Vec<Pos2> = Vec::with_capacity(outline.len());
-    for p in outline.iter().map(|p| m.apply(*p)) {
-        if pts.last().is_none_or(|l: &Pos2| l.distance_sq(p) > 1e-4) {
-            pts.push(p);
+/// The textured layer (`base`, moved pixel by pixel by the noise of `seed`) with `top` over it
+/// as it is, on a `side`×`side` canvas; `to_px` maps grid units to its pixels.
+fn raster(base: &[Item<'_>], top: &[Item<'_>], side: usize, to_px: &Affine, kp: f32, seed: usize) -> ColorImage {
+    let (Some(mut ink), Some(mut out)) = (Pixmap::new(side as u32, side as u32), Pixmap::new(side as u32, side as u32)) else {
+        return ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+    };
+    for it in base {
+        it.draw(&mut ink);
+    }
+    // The web's `feDisplacementMap`: each pixel comes from up to CRUNCH/2 units away, read
+    // whole (no blending), which is what makes the edges crunchy.
+    let field = field(seed);
+    let (tx, ty) = (to_px.0[4], to_px.0[5]);
+    let reach = CRUNCH * kp;
+    let src = ink.pixels();
+    let dst = out.pixels_mut();
+    for y in 0..side {
+        let v = (y as f32 + 0.5 - ty) / kp;
+        for x in 0..side {
+            let u = (x as f32 + 0.5 - tx) / kp;
+            let [r, g] = field.at(u, v);
+            let sx = x as i32 + (reach * (r - 0.5) + 0.5).floor() as i32;
+            let sy = y as i32 + (reach * (g - 0.5) + 0.5).floor() as i32;
+            if (0..side as i32).contains(&sx) && (0..side as i32).contains(&sy) {
+                dst[y * side + x] = src[sy as usize * side + sx as usize];
+            }
         }
     }
-    while pts.len() > 1 && pts[0].distance_sq(pts[pts.len() - 1]) <= 1e-4 {
-        pts.pop();
+    for it in top {
+        it.draw(&mut out);
     }
-    let n = pts.len();
-    if n < 3 || color.a() == 0 {
+    ColorImage::from_rgba_premultiplied([side, side], out.data())
+}
+
+/// A floating part on its own, `kq` pixels per grid unit, and the grid box the picture covers.
+fn raster_sprite(subs: &[Sub], width: f32, color: Color32, kq: f32) -> (ColorImage, Rect) {
+    let (mut lo, mut hi) = (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN));
+    for p in subs.iter().flat_map(|s| s.runs.iter().flatten()) {
+        lo = lo.min(*p);
+        hi = hi.max(*p);
+    }
+    let pad = width / 2.0 + 2.0 / kq;
+    let area = Rect::from_min_max(lo - Vec2::splat(pad), hi + Vec2::splat(pad));
+    let (w, h) = ((area.width() * kq).ceil().max(1.0) as usize, (area.height() * kq).ceil().max(1.0) as usize);
+    let area = Rect::from_min_size(area.min, vec2(w as f32, h as f32) / kq);
+    let Some(mut pm) = Pixmap::new(w as u32, h as u32) else {
+        return (ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), area);
+    };
+    let m = Affine::translate(-area.min.to_vec2()).then(Affine::scale(kq, kq));
+    Item::Ink { subs, m, f: 1.0, width: width * kq, color, alpha: 1.0 }.draw(&mut pm);
+    (ColorImage::from_rgba_premultiplied([w, h], pm.data()), area)
+}
+
+/// A texture on a quad (corners clockwise from the top left).
+fn quad(painter: &egui::Painter, tex: TextureId, corners: [Pos2; 4], tint: Color32) {
+    if tint.a() == 0 {
         return;
     }
-    let raw: Vec<[f32; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
-    let tris = nikgob_md3e::shapes::triangulate::triangulate(&raw);
-    let feather = 1.0 / painter.ctx().pixels_per_point();
-    let area: f32 = (0..n).map(|i| { let (a, b) = (pts[i], pts[(i + 1) % n]); a.x * b.y - b.x * a.y }).sum();
-    let outward = if area >= 0.0 { 1.0 } else { -1.0 };
-    let normal = |a: Pos2, b: Pos2| {
-        let d = b - a;
-        let l = d.length();
-        if l > 0.0 { vec2(d.y, -d.x) / l * outward } else { Vec2::ZERO }
-    };
-    let mut mesh = Mesh::default();
-    let mut outer = Vec::with_capacity(n);
-    for i in 0..n {
-        let nm = normal(pts[(i + n - 1) % n], pts[i]) + normal(pts[i], pts[(i + 1) % n]);
-        let off = nm * (2.0 / nm.length_sq().max(0.25)) * feather * 0.5;
-        mesh.vertices.push(Vertex { pos: pts[i] - off, uv: WHITE_UV, color });
-        outer.push(pts[i] + off);
+    let mut mesh = Mesh::with_texture(tex);
+    for (pos, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
+        mesh.vertices.push(Vertex { pos, uv, color: tint });
     }
-    for p in outer {
-        mesh.vertices.push(Vertex { pos: p, uv: WHITE_UV, color: Color32::TRANSPARENT });
-    }
-    for [a, b, c] in tris {
-        mesh.add_triangle(a, b, c);
-    }
-    let n = n as u32;
-    for i in 0..n {
-        let j = (i + 1) % n;
-        mesh.add_triangle(i, j, n + j);
-        mesh.add_triangle(i, n + j, n + i);
-    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
+}
+
+// ---- the texture's noise ----
+
+/// The red and green of the web's `feTurbulence type="fractalNoise" numOctaves="1"` over the
+/// canvas, sampled every two grid units (it is smooth: one bump every ~22 units).
+struct Field {
+    lo: f32,
+    n: usize,
+    rg: Vec<[f32; 2]>,
+}
+
+const FIELD_STEP: f32 = 2.0;
+
+impl Field {
+    fn new(seed: i64) -> Self {
+        let turb = Turbulence::new(seed);
+        let lo = -MARGIN - 2.0 * FIELD_STEP;
+        let n = ((GRID + 2.0 * (MARGIN + 2.0 * FIELD_STEP)) / FIELD_STEP) as usize + 2;
+        let mut rg = Vec::with_capacity(n * n);
+        for j in 0..n {
+            for i in 0..n {
+                let (x, y) = (f64::from(lo + i as f32 * FIELD_STEP) * NOISE_FREQ, f64::from(lo + j as f32 * FIELD_STEP) * NOISE_FREQ);
+                let c = |ch| (((turb.noise2(ch, x, y) + 1.0) / 2.0).clamp(0.0, 1.0)) as f32;
+                rg.push([c(0), c(1)]);
+            }
+        }
+        Self { lo, n, rg }
+    }
+
+    fn at(&self, u: f32, v: f32) -> [f32; 2] {
+        let top = (self.n - 2) as f32;
+        let (fx, fy) = (((u - self.lo) / FIELD_STEP).clamp(0.0, top), ((v - self.lo) / FIELD_STEP).clamp(0.0, top));
+        let (i, j) = (fx as usize, fy as usize);
+        let (ax, ay) = (fx - i as f32, fy - j as f32);
+        let p = |i: usize, j: usize| self.rg[j * self.n + i];
+        let (a, b, c, d) = (p(i, j), p(i + 1, j), p(i, j + 1), p(i + 1, j + 1));
+        let mix = |k: usize| {
+            let top = a[k] + (b[k] - a[k]) * ax;
+            let bottom = c[k] + (d[k] - c[k]) * ax;
+            top + (bottom - top) * ay
+        };
+        [mix(0), mix(1)]
+    }
+}
+
+/// The noise of `seed` (1..=VARIANTS: the resting picture uses 1, each boil frame its own).
+fn field(seed: usize) -> &'static Field {
+    static FIELDS: [OnceLock<Field>; VARIANTS] = [const { OnceLock::new() }; VARIANTS];
+    let i = seed.clamp(1, VARIANTS) - 1;
+    FIELDS[i].get_or_init(|| Field::new(i as i64 + 1))
+}
+
+/// The SVG spec's reference Perlin turbulence (`feTurbulence`), without stitching.
+struct Turbulence {
+    lattice: Vec<usize>,
+    gradient: Vec<[[f64; 2]; 4]>,
+}
+
+impl Turbulence {
+    const B: usize = 0x100;
+
+    fn new(seed: i64) -> Self {
+        const M: i64 = 2_147_483_647;
+        const A: i64 = 16_807;
+        const Q: i64 = 127_773;
+        const R: i64 = 2_836;
+        let random = |s: i64| {
+            let r = A * (s % Q) - R * (s / Q);
+            if r <= 0 { r + M } else { r }
+        };
+        let b = Self::B;
+        let mut s = if seed <= 0 { -(seed % (M - 1)) + 1 } else { seed.min(M - 1) };
+        let mut lattice = vec![0usize; b + b + 2];
+        let mut gradient = vec![[[0.0f64; 2]; 4]; b + b + 2];
+        for k in 0..4 {
+            for (i, l) in lattice.iter_mut().enumerate().take(b) {
+                *l = i;
+                for j in 0..2 {
+                    s = random(s);
+                    gradient[i][k][j] = ((s % (2 * b as i64)) - b as i64) as f64 / b as f64;
+                }
+                let g = &mut gradient[i][k];
+                let len = (g[0] * g[0] + g[1] * g[1]).sqrt();
+                if len > 0.0 {
+                    g[0] /= len;
+                    g[1] /= len;
+                }
+            }
+        }
+        for i in (1..b).rev() {
+            let k = lattice[i];
+            s = random(s);
+            let j = (s % b as i64) as usize;
+            lattice[i] = lattice[j];
+            lattice[j] = k;
+        }
+        for i in 0..b + 2 {
+            lattice[b + i] = lattice[i];
+            gradient[b + i] = gradient[i];
+        }
+        Self { lattice, gradient }
+    }
+
+    fn noise2(&self, ch: usize, x: f64, y: f64) -> f64 {
+        let setup = |v: f64| {
+            let t = v + 4096.0;
+            let b0 = (t as i64 as usize) & 0xff;
+            let r0 = t - t.trunc();
+            (b0, (b0 + 1) & 0xff, r0, r0 - 1.0)
+        };
+        let s_curve = |t: f64| t * t * (3.0 - 2.0 * t);
+        let lerp = |t: f64, a: f64, b: f64| a + t * (b - a);
+        let (bx0, bx1, rx0, rx1) = setup(x);
+        let (by0, by1, ry0, ry1) = setup(y);
+        let (i, j) = (self.lattice[bx0], self.lattice[bx1]);
+        let g = |b: usize| self.gradient[b][ch];
+        let (b00, b10, b01, b11) = (self.lattice[i + by0], self.lattice[j + by0], self.lattice[i + by1], self.lattice[j + by1]);
+        let (sx, sy) = (s_curve(rx0), s_curve(ry0));
+        let a = lerp(sx, rx0 * g(b00)[0] + ry0 * g(b00)[1], rx1 * g(b10)[0] + ry0 * g(b10)[1]);
+        let b = lerp(sx, rx0 * g(b01)[0] + ry1 * g(b01)[1], rx1 * g(b11)[0] + ry1 * g(b11)[1]);
+        lerp(sy, a, b)
+    }
 }
 
 /// A 2D affine map: (x, y) → (a·x + c·y + e, b·x + d·y + f).
@@ -574,6 +871,12 @@ impl Affine {
     fn apply(&self, p: Pos2) -> Pos2 {
         let [a, b, c, d, e, f] = self.0;
         pos2(a * p.x + c * p.y + e, b * p.x + d * p.y + f)
+    }
+
+    /// How much it grows lengths on average (a stroke's width scales with its group).
+    fn stretch(&self) -> f32 {
+        let [a, b, c, d, ..] = self.0;
+        (a * d - b * c).abs().sqrt()
     }
 }
 
@@ -619,9 +922,14 @@ enum Look {
 #[derive(Clone, Debug)]
 struct Sub {
     runs: Vec<Vec<Pos2>>,
+    closed: bool,
 }
 
 impl Sub {
+    fn len(&self) -> f32 {
+        self.runs.iter().map(|r| r.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>()).sum()
+    }
+
     /// The outline as one polygon (for a fill).
     fn outline(&self) -> Vec<Pos2> {
         let mut out: Vec<Pos2> = vec![];
@@ -641,7 +949,7 @@ struct Elem {
     group: G,
     /// Over the boiling layer: never jittered (the z's of a nap).
     over: bool,
-    /// The exact frame, the resting frame and the boil's frames.
+    /// The exact drawing and the boil's frames.
     clean: Vec<Sub>,
     frames: Vec<Vec<Sub>>,
     /// The middle of its bounds (a pop scales around it, a z rocks around it).
@@ -771,7 +1079,7 @@ fn noise(a: u32, b: u32, c: u32) -> f32 {
     (h as f32 / u32::MAX as f32) * 2.0 - 1.0
 }
 
-/// Every point moved a little (a boil frame, the resting wobble).
+/// Every point moved a little (a boil frame).
 fn jittered(subs: &[RawSub], seed: u32, frame: u32, amp: f32) -> Vec<RawSub> {
     let mut i = 0u32;
     let mut j = |p: Pos2| {
@@ -828,7 +1136,7 @@ fn flatten(subs: &[RawSub]) -> Vec<Sub> {
             if s.closed && cur.distance(s.start) > 0.01 {
                 runs.push(vec![cur, s.start]);
             }
-            Sub { runs }
+            Sub { runs, closed: s.closed }
         })
         .collect()
 }
@@ -869,10 +1177,7 @@ impl B {
         }
         self.seed += 1;
         let clean = flatten(&raw);
-        let mut frames = vec![flatten(&jittered(&raw, self.seed, 99, REST_JITTER))];
-        for v in 0..VARIANTS as u32 {
-            frames.push(flatten(&jittered(&raw, self.seed, v + 1, JITTER)));
-        }
+        let frames = (0..VARIANTS as u32).map(|v| flatten(&jittered(&raw, self.seed, v + 1, JITTER))).collect();
         let pts = clean.iter().flat_map(|s| s.runs.iter().flatten());
         let (mut lo, mut hi) = (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN));
         for p in pts {
@@ -1284,7 +1589,7 @@ mod tests {
             assert!(a.draw_ms > 500.0 && a.draw_ms < 3000.0, "{}", a.draw_ms);
             for e in &a.elems {
                 assert!(e.clean.iter().any(|s| !s.runs.is_empty()));
-                assert_eq!(e.frames.len(), VARIANTS + 1);
+                assert_eq!(e.frames.len(), VARIANTS);
                 for p in e.clean.iter().flat_map(|s| s.runs.iter().flatten()) {
                     assert!((-20.0..=260.0).contains(&p.x) && (-20.0..=260.0).contains(&p.y), "{p:?}");
                 }
@@ -1299,6 +1604,51 @@ mod tests {
         assert!(s[0].closed && !s[1].closed);
         assert_eq!(s[0].segs.len(), 5);
         assert!(matches!(s[0].segs[1], Seg::Line(p) if p == pos2(30.0, 40.0)));
+    }
+
+    #[test]
+    fn the_texture_moves_pixels_a_little_and_smoothly() {
+        let f = field(1);
+        let mut moved = 0;
+        for i in 0..60 {
+            let u = i as f32 * 4.0;
+            let [r, g] = f.at(u, 100.0);
+            assert!((0.0..=1.0).contains(&r) && (0.0..=1.0).contains(&g));
+            // Neighbours a pixel apart barely differ: one bump spans ~22 units.
+            let [r2, _] = f.at(u + 0.5, 100.0);
+            assert!((r - r2).abs() < 0.05);
+            if (r - 0.5).abs() > 0.05 {
+                moved += 1;
+            }
+        }
+        assert!(moved > 10, "the noise is flat");
+        // Another seed is another texture.
+        assert!((0..20).any(|i| (field(2).at(i as f32 * 7.0, 50.0)[0] - f.at(i as f32 * 7.0, 50.0)[0]).abs() > 0.05));
+    }
+
+    #[test]
+    fn a_rastered_picture_has_ink_and_no_seams() {
+        let art = &arts()[A::Hammock as usize];
+        let kp = 1.5;
+        let side = ((GRID + 2.0 * MARGIN) * kp).ceil() as usize + 1;
+        let to_px = Affine::scale(kp, kp).then(Affine::translate(vec2(MARGIN * kp, MARGIN * kp)));
+        let base: Vec<Item<'_>> = art.elems.iter().filter(|e| !e.over).map(|e| match e.look {
+            Look::Ink { width, .. } => Item::Ink { subs: &e.clean, m: to_px, f: 1.0, width: width * kp, color: Color32::WHITE, alpha: 1.0 },
+            Look::Fill { .. } => Item::Fill { subs: &e.clean, m: to_px, color: Color32::GRAY, alpha: 1.0 },
+        }).collect();
+        let img = raster(&base, &[], side, &to_px, kp, 1);
+        assert!(img.pixels.iter().filter(|p| p.a() > 200).count() > 1000);
+        // A half-transparent z rastered on its own: its corners are no denser than its lines.
+        let z = art.elems.iter().find(|e| e.over).expect("the nap's z's");
+        let (img, area) = raster_sprite(&z.clean, 3.5, Color32::WHITE, 4.0);
+        assert!(img.pixels.iter().filter(|p| p.a() > 200).count() > 50 && area.contains(z.center));
+        let Look::Ink { width, .. } = z.look else { panic!() };
+        let mut pm = Pixmap::new(600, 600).expect("pixmap");
+        Item::Ink { subs: &z.clean, m: Affine::scale(4.0, 4.0), f: 1.0, width: width * 4.0, color: Color32::WHITE, alpha: 0.5 }.draw(&mut pm);
+        let alphas: Vec<u8> = pm.pixels().iter().map(|p| p.alpha()).collect();
+        assert!(alphas.iter().filter(|a| **a > 100).count() > 50);
+        let max = alphas.iter().copied().max().unwrap_or(0);
+        assert!(max <= 128, "a corner painted twice: {max}");
     }
 
     #[test]

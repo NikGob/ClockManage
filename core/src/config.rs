@@ -244,8 +244,9 @@ pub struct SegmentType {
     /// "Лёг", only reminds when this is up. 0 = the countdown starts at once. Configs from
     /// before 0.4.7 have none: an alarm segment (a nap) gets [`DEFAULT_PREP_MIN`].
     pub prep_min: Option<u32>,
-    /// The longest it may run: picked at the start or stretched with "+10" up to here. Configs
-    /// from before 0.7 have none: see [`SegmentType::max`].
+    /// The longest it may run: picked at the start or stretched with "+10" up to here (a type
+    /// with access still opens everything for `minutes` only). Configs from before 0.7 have
+    /// none: see [`SegmentType::max`].
     pub max_min: Option<u32>,
 }
 
@@ -254,11 +255,10 @@ impl SegmentType {
         self.prep_min.unwrap_or(if self.alarm { DEFAULT_PREP_MIN } else { 0 })
     }
 
-    /// The longest it may run. Without a limit set, a type that opens access runs no longer than
-    /// its usual length, any other up to [`MAX_SEGMENT_MIN`].
+    /// The longest it may run; without a limit set, up to [`MAX_SEGMENT_MIN`]. A type with
+    /// access may run longer than usual too: everything is open for its usual length only.
     pub fn max(&self) -> u32 {
-        let fallback = if self.open_access { self.minutes } else { MAX_SEGMENT_MIN };
-        self.max_min.unwrap_or(fallback).clamp(self.minutes, MAX_SEGMENT_MIN)
+        self.max_min.unwrap_or(MAX_SEGMENT_MIN).clamp(self.minutes, MAX_SEGMENT_MIN)
     }
 }
 
@@ -491,9 +491,13 @@ pub struct Config {
     pub blocklist: BlockList,
     /// Open blocked things during the break between blocks (until the break timer runs out;
     /// a paused break stays blocked). Took the place of access on pause in 0.5.0, so an old
-    /// config keeps its choice.
-    #[serde(alias = "pause_access")]
+    /// config keeps its choice. Missing -> false (only a new install starts with it on).
+    #[serde(alias = "pause_access", default)]
     pub break_access: bool,
+    /// With `break_access`: the short breaks between the parts of a block open too. Missing in
+    /// an old config -> false, so an update never loosens the lock; a new install has both on.
+    #[serde(default)]
+    pub break_access_parts: bool,
     pub emergency_phrase: String,
     pub emergency_min: u32,
     /// Loud reminder period while the timer waits for "start next part".
@@ -557,7 +561,9 @@ impl Default for Config {
             ask_time_zone: false,
             timing: Timing::default(),
             blocklist: BlockList::default(),
-            break_access: false,
+            // Every break is free by default: the timer still ends it, a pause stays locked.
+            break_access: true,
+            break_access_parts: true,
             emergency_phrase: default_phrase().into(),
             emergency_min: 10,
             reminder_sec: 60,
@@ -836,6 +842,9 @@ impl Config {
                 day_end_min = fmt_hm(self.day_end_min),
             ));
         }
+        if new.break_access && new.break_access_parts && !(self.break_access && self.break_access_parts) {
+            return Err(tr!("config_access_in_the_breaks_between_parts", day_end_min = fmt_hm(self.day_end_min)));
+        }
         let lower = |v: &[String]| v.iter().map(|s| s.to_ascii_lowercase()).collect::<Vec<_>>();
         let new_sites = lower(&new.blocklist.sites);
         if lower(&self.blocklist.sites).iter().any(|s| !new_sites.contains(s)) {
@@ -857,8 +866,9 @@ impl Config {
         }
         for t in &new.segments {
             match self.segment_type(&t.name) {
-                // A segment that opens access would open it for longer.
-                Some(old) if old.open_access && (t.max() > old.max() || t.prep() > old.prep()) => {
+                // A segment that opens access would open it for longer (its usual length is how
+                // long access lasts; running longer keeps the lock).
+                Some(old) if old.open_access && t.open_access && (t.minutes > old.minutes || t.prep() > old.prep()) => {
                     return Err(tr!("config_during_the_study_day_name_opens", name = old.name));
                 }
                 Some(old) if t.open_access && !old.open_access => {
@@ -1231,20 +1241,21 @@ mod tests {
         let mut n = open.clone();
         n.segments[0].minutes += 15;
         assert!(open.check_update(&n, ctx).unwrap_err().contains(&open.segments[0].name));
+        // A longer limit only lets it run on locked: allowed.
         let mut n = open.clone();
         n.segments[0].max_min = Some(90);
-        assert!(open.check_update(&n, ctx).is_err());
+        assert!(open.check_update(&n, ctx).is_ok());
         n.segments[0].max_min = Some(50);
         n.segments[0].minutes = 10;
         assert!(open.check_update(&n, ctx).is_ok());
-        // Access can't ring or wait for "Лёг"; an old type with access runs no longer than usual.
+        // Access can't ring or wait for "Лёг"; an old type with access gets the usual limit.
         let mut n = open.clone();
         n.segments[0].alarm = true;
         n.segments[0].prep_min = Some(5);
         n.normalize();
         assert!(!n.segments[0].alarm && n.segments[0].prep() == 0);
         let old: SegmentType = serde_json::from_str(r#"{"name":"Обед","minutes":40,"open_access":true}"#).unwrap();
-        assert_eq!(old.max(), 40);
+        assert_eq!(old.max(), MAX_SEGMENT_MIN);
         let old: SegmentType = serde_json::from_str(r#"{"name":"Прогулка","minutes":15}"#).unwrap();
         assert_eq!(old.max(), MAX_SEGMENT_MIN);
     }
@@ -1265,13 +1276,30 @@ mod tests {
 
     #[test]
     fn break_access_turns_on_only_outside_lock() {
-        let cfg = Config::default();
+        let cfg = Config { break_access: false, break_access_parts: false, ..Config::default() };
         let mut n = cfg.clone();
         n.break_access = true;
         assert!(cfg.check_update(&n, EditContext { locked: true }).is_err());
         assert!(cfg.check_update(&n, EditContext { locked: false }).is_ok());
         // Turning it off only makes the lock stricter.
         assert!(n.check_update(&cfg, EditContext { locked: true }).is_ok());
+        // Between blocks -> every break loosens it too; back is stricter.
+        let mut every = n.clone();
+        every.break_access_parts = true;
+        assert!(n.check_update(&every, EditContext { locked: true }).is_err());
+        assert!(n.check_update(&every, EditContext { locked: false }).is_ok());
+        assert!(every.check_update(&n, EditContext { locked: true }).is_ok());
+        // The parts flag alone (access off) changes nothing.
+        let parts_only = Config { break_access_parts: true, ..cfg.clone() };
+        assert!(cfg.check_update(&parts_only, EditContext { locked: true }).is_ok());
+    }
+
+    #[test]
+    fn every_break_is_free_on_a_new_install_but_not_after_an_update() {
+        let new = Config::default();
+        assert!(new.break_access && new.break_access_parts);
+        let old: Config = serde_json::from_str(r#"{"break_access": true}"#).unwrap();
+        assert!(old.break_access && !old.break_access_parts);
     }
 
     #[test]

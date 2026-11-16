@@ -3,6 +3,9 @@ import { icon } from '../icons.js';
 import { dialog, run, snack, holdButton, tsHm } from '../ui.js';
 import { tr, dec } from '../i18n.js';
 
+/** The segment dialog's "−" / "+" from `minutes`: 5 minutes up to an hour, 15 past it. */
+const step = (minutes, up) => ((up ? minutes >= 60 : minutes > 60) ? 15 : 5);
+
 /** "UTC+03:00" for an offset in minutes. */
 export function utcLabel(min) {
   const a = Math.abs(min);
@@ -181,7 +184,7 @@ export function nightStartDialog(v) {
 
 /**
  * "Отрезок": pick one or several (lunch → nap); they run one after another. Each picked one has
- * "−" / "+" (5 minutes, up to its type's limit) and shows until when it runs. While a segment
+ * "−" / "+" (5 minutes up to an hour, 15 past it, up to its type's limit) and shows until when it runs. While a segment
  * runs the picks go to its queue; during a work part they start instead of the break after it.
  */
 export function segmentDialog(types, v, tz) {
@@ -220,7 +223,7 @@ export function segmentDialog(types, v, tz) {
         ? picked.map((t, i) => {
           at += ((t.stopwatch ? 0 : t.prep_min || 0) + t.minutes) * 60000;
           const until = t.stopwatch ? '' : `<span class="body-s muted tnum">${tr('dialog_until', { time: tsHm(at, tz) })}</span>`;
-          const steps = t.stopwatch ? '' : `<button class="x interactive" data-less="${i}" aria-label="${tr('today_minus_min', { min: 5 })}" ${t.minutes <= 5 ? 'disabled' : ''}>${icon('remove')}</button><button class="x interactive" data-more="${i}" aria-label="${tr('today_plus_min', { min: 5 })}" ${t.minutes >= t.limit ? 'disabled' : ''}>${icon('add')}</button>`;
+          const steps = t.stopwatch ? '' : `<button class="x interactive" data-less="${i}" aria-label="${tr('today_minus_min', { min: step(t.minutes, false) })}" ${t.minutes <= 5 ? 'disabled' : ''}>${icon('remove')}</button><button class="x interactive" data-more="${i}" aria-label="${tr('today_plus_min', { min: step(t.minutes, true) })}" ${t.minutes >= t.limit ? 'disabled' : ''}>${icon('add')}</button>`;
           return `<span class="chip input removable">${esc(label(t))} ${until}${steps}<button class="x interactive" data-rm="${i}" aria-label="${tr('blocking_remove')}">${icon('close')}</button></span>`;
         }).join('<span class="arrow">→</span>')
         : `<span class="body-m muted">${stopwatch ? tr('dialog_a_stopwatch_counting_up_no_end') : tr('dialog_tap_a_type_several_are_fine')}</span>`;
@@ -259,7 +262,8 @@ export function segmentDialog(types, v, tz) {
       const more = e.target.closest('[data-more]');
       if (less || more) {
         const t = picked[Number((less || more).dataset.less ?? (less || more).dataset.more)];
-        t.minutes = Math.min(t.limit, Math.max(5, Math.round(t.minutes / 5) * 5 + (more ? 5 : -5)));
+        const k = step(t.minutes, more);
+        t.minutes = Math.min(t.limit, Math.max(5, more ? Math.floor(t.minutes / k) * k + k : Math.ceil(t.minutes / k) * k - k));
         draw();
       }
       if (rm) { picked.splice(Number(rm.dataset.rm), 1); draw(); }

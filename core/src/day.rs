@@ -248,6 +248,10 @@ pub struct SegmentRecord {
     /// It ended by itself at its planned end (a countdown without an alarm), not by a press.
     #[serde(default)]
     pub auto_ended: bool,
+    /// A type with access opens everything this long (its usual length), however long the
+    /// segment itself runs. `None` on days before 0.8: the whole segment.
+    #[serde(default)]
+    pub access_min: Option<u32>,
 }
 
 impl SegmentRecord {
@@ -278,13 +282,14 @@ impl SegmentRecord {
         !self.open_ended && !self.alarm && !self.in_prep()
     }
     /// Everything is open during this segment at `now`: `Some(until)`, where `until` is `None`
-    /// while getting ready (the end isn't known yet). A type with access opens the whole
-    /// segment; "Открыть доступ" opens it up to `opened_until`.
+    /// while getting ready (the end isn't known yet). A type with access opens it for its usual
+    /// length (a longer segment runs on locked); "Открыть доступ" opened it up to `opened_until`.
     pub fn access_end(&self, now: Ts) -> Option<Option<Ts>> {
         if self.open_access && self.in_prep() {
             return Some(None);
         }
-        let end = if self.open_access { self.planned_end() } else { self.opened_until?.min(self.planned_end()) };
+        let access = self.access_min.map_or(self.planned_ms(), |m| (i64::from(m) * MIN).min(self.planned_ms()));
+        let end = if self.open_access { self.countdown_from() + access } else { self.opened_until?.min(self.planned_end()) };
         (now < end).then_some(Some(end))
     }
     /// Preparation as it ran (0 without one): up to "Лёг", or to the end if never lay down.
@@ -327,6 +332,10 @@ pub struct QueuedSegment {
     /// the queue gives that planned one back instead of skipping it.
     #[serde(default)]
     pub consumed: bool,
+    /// How long a type with access opens everything: its usual length (0 on queues saved before
+    /// 0.8: the whole segment).
+    #[serde(default)]
+    pub access_min: u32,
 }
 
 impl QueuedSegment {
@@ -344,6 +353,7 @@ impl QueuedSegment {
             prep_min: t.map(|t| t.prep()).unwrap_or(0),
             open_ended: false,
             consumed: false,
+            access_min: t.filter(|t| t.open_access).map_or(0, |t| t.minutes),
         }
     }
 
@@ -446,6 +456,9 @@ pub struct AutoLockChange {
 
 /// Warn this long before the autolock goes on.
 pub const AUTOLOCK_WARN_MS: i64 = 5 * MIN;
+/// "+5" on a running break, and how much longer the breaks of one day can get that way.
+pub const BREAK_EXTEND_MIN: u32 = 5;
+pub const BREAK_EXTEND_DAY_MAX_MIN: u32 = 15;
 
 /// What `start_focus` did.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -591,6 +604,9 @@ pub struct DayState {
     /// Later autolocks typed in with the emergency phrase on this day.
     #[serde(default)]
     pub autolock_changes: Vec<AutoLockChange>,
+    /// Minutes added to breaks today with "+5" (up to [`BREAK_EXTEND_DAY_MAX_MIN`]).
+    #[serde(default)]
+    pub break_extended_min: u32,
     /// Events raised by a command (not by the clock), handed out with the next tick.
     #[serde(skip)]
     pub pending_events: Vec<Event>,
@@ -724,6 +740,7 @@ impl DayState {
             autolock: None,
             autolock_warned_for: None,
             autolock_changes: vec![],
+            break_extended_min: 0,
             pending_events: vec![],
         }
     }
@@ -1087,10 +1104,12 @@ impl DayState {
         // A focus lock is opened by emergency access only: break access, lunch at the PC and
         // segment access are study-day exemptions.
         if focus_until.is_none() {
-            // The break between blocks while its timer runs: a paused break stays blocked, and
-            // once the timer runs out (waiting for "start") the lock is back.
-            if let Phase::Break { brk: BreakKind::Between, dur_ms, elapsed_ms, since: Some(s), .. } = self.phase {
-                if cfg.break_access && self.pause.is_none() {
+            // A break while its timer runs (between blocks; between parts too if the user wants):
+            // a paused break stays blocked, and once the timer runs out (waiting for "start") the
+            // lock is back.
+            if let Phase::Break { brk: brk @ (BreakKind::Between | BreakKind::Short), dur_ms, elapsed_ms, since: Some(s), .. } = self.phase {
+                let open = brk == BreakKind::Between || cfg.break_access_parts;
+                if cfg.break_access && open && self.pause.is_none() {
                     return LockState {
                         blocked: false,
                         base: true,
@@ -1304,6 +1323,29 @@ impl DayState {
         self.phase = u.phase;
         self.log(now, "break_skip_undo", tr("day_break_skip_undone_the_break_goes"));
         Ok(())
+    }
+
+    /// "+5": the running break (between parts or blocks, not lunch) ends later; an open access
+    /// in it lasts as long. A day's breaks get [`BREAK_EXTEND_DAY_MAX_MIN`] longer at most.
+    pub fn extend_break(&mut self, now: Ts) -> Result<(), String> {
+        if !matches!(self.phase, Phase::Break { brk: BreakKind::Short | BreakKind::Between, .. }) {
+            return Err(tr!("day_no_break_is_running"));
+        }
+        if !self.can_extend_break() {
+            return Err(tr!("day_breaks_are_already_longer_today", max = BREAK_EXTEND_DAY_MAX_MIN));
+        }
+        if let Phase::Break { dur_ms, .. } = &mut self.phase {
+            *dur_ms += i64::from(BREAK_EXTEND_MIN) * MIN;
+        }
+        self.break_extended_min += BREAK_EXTEND_MIN;
+        self.log(now, "break_extend", tr!("day_the_break_is_longer", min = BREAK_EXTEND_MIN));
+        Ok(())
+    }
+
+    /// A break runs that "+5" can still stretch today.
+    pub fn can_extend_break(&self) -> bool {
+        matches!(self.phase, Phase::Break { brk: BreakKind::Short | BreakKind::Between, .. })
+            && self.break_extended_min + BREAK_EXTEND_MIN <= BREAK_EXTEND_DAY_MAX_MIN
     }
 
     fn finish_lunch_record(&mut self, now: Ts) {
@@ -2246,6 +2288,7 @@ mod tests {
     fn break_access_opens_only_the_break_between_blocks() {
         let mut c = cfg();
         c.break_access = true;
+        c.break_access_parts = false;
         let mut d = DayState::new(start(), &c);
         d.start_day(start(), &c).unwrap();
         // A pause opens nothing.
@@ -2285,6 +2328,60 @@ mod tests {
         d.tick(start() + 100 * MIN, &c);
         assert!(matches!(d.phase, Phase::Break { brk: BreakKind::Between, .. }));
         assert!(d.lock_state(start() + 101 * MIN, &c).blocked);
+    }
+
+    #[test]
+    fn breaks_get_five_minutes_longer_up_to_a_daily_limit() {
+        let mut c = cfg();
+        c.break_access = true;
+        c.break_access_parts = true;
+        let mut d = DayState::new(start(), &c);
+        d.start_day(start(), &c).unwrap();
+        assert!(!d.can_extend_break() && d.extend_break(start()).is_err());
+        d.tick(start() + 46 * MIN, &c);
+        let Phase::Break { brk: BreakKind::Short, dur_ms, since: Some(s), elapsed_ms, .. } = d.phase else { panic!("{:?}", d.phase) };
+        let end = s + dur_ms - elapsed_ms;
+        let steps = BREAK_EXTEND_DAY_MAX_MIN / BREAK_EXTEND_MIN;
+        for _ in 0..steps {
+            d.extend_break(start() + 47 * MIN).unwrap();
+        }
+        assert!(!d.can_extend_break());
+        assert!(d.extend_break(start() + 47 * MIN).is_err());
+        let longer = end + i64::from(BREAK_EXTEND_DAY_MAX_MIN) * MIN;
+        // The access in it lasts as long, and the break ends that much later.
+        assert_eq!(d.lock_state(start() + 48 * MIN, &c).until, Some(longer));
+        d.tick(longer - 1000, &c);
+        assert!(matches!(d.phase, Phase::Break { .. }));
+        d.tick(longer, &c);
+        assert!(matches!(d.phase, Phase::Await { .. }));
+        assert_eq!(d.events.iter().filter(|e| e.kind == "break_extend").count(), steps as usize);
+    }
+
+    #[test]
+    fn break_access_in_every_break_opens_the_breaks_between_parts_too() {
+        let mut c = cfg();
+        c.break_access = true;
+        c.break_access_parts = true;
+        let mut d = DayState::new(start(), &c);
+        d.start_day(start(), &c).unwrap();
+        d.tick(start() + 50 * MIN, &c);
+        assert!(matches!(d.phase, Phase::Break { brk: BreakKind::Short, .. }));
+        let l = d.lock_state(start() + 51 * MIN, &c);
+        assert!(!l.blocked);
+        assert_eq!(l.reason, "break_access");
+        // A paused short break stays blocked; its end brings the lock back.
+        d.pause(start() + 52 * MIN, &c).unwrap();
+        assert!(d.lock_state(start() + 53 * MIN, &c).blocked);
+        d.resume(start() + 53 * MIN).unwrap();
+        d.tick(start() + 70 * MIN, &c);
+        assert!(matches!(d.phase, Phase::Await { .. }));
+        assert!(d.lock_state(start() + 70 * MIN, &c).blocked);
+        // The parts flag alone opens nothing.
+        c.break_access = false;
+        let mut d = DayState::new(start(), &c);
+        d.start_day(start(), &c).unwrap();
+        d.tick(start() + 50 * MIN, &c);
+        assert!(d.lock_state(start() + 51 * MIN, &c).blocked);
     }
 
     #[test]

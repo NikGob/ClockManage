@@ -249,13 +249,18 @@ impl App {
 /// The colours for the settings' appearance.
 pub fn theme_of(cfg: &Config, dark: bool) -> Theme {
     let a = &cfg.appearance;
-    let seed = u32::from_str_radix(a.seed.trim().trim_start_matches('#'), 16).unwrap_or(0x6750A4) | 0xFF00_0000;
-    let variant = match a.variant {
+    let seed = u32::from_str_radix(a.seed.trim().trim_start_matches('#'), 16).unwrap_or(0x6750A4);
+    Theme::new(scheme_of(seed, a.variant, dark), dark)
+}
+
+/// The scheme a seed colour (`0xRRGGBB`) makes in a variant.
+pub fn scheme_of(seed: u32, variant: CfgVariant, dark: bool) -> ColorScheme {
+    let variant = match variant {
         CfgVariant::Fidelity => SchemeVariant::Fidelity,
         CfgVariant::TonalSpot => SchemeVariant::TonalSpot,
         CfgVariant::Vibrant => SchemeVariant::Vibrant,
     };
-    Theme::new(ColorScheme::from_seed(seed, variant, dark, Contrast::Standard), dark)
+    ColorScheme::from_seed(seed | 0xFF00_0000, variant, dark, Contrast::Standard)
 }
 
 impl eframe::App for App {
