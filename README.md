@@ -58,6 +58,8 @@ When a break ends the timer **doesn't** quietly carry on: a hand-drawn alarm pop
 | Paths — `youtube.com/shorts` | browser policies only, so the rest of YouTube keeps working |
 | Apps — `Telegram.exe`, `Discord.exe` | can't start (a tiny guard runs instead and says *Nope*); already running ones are closed within a second. On Linux they are closed within a second after they start |
 
+Removed some of the defaults? **Restore defaults** above each list brings them back and keeps your own entries — it only adds, so it works during the lock too.
+
 During a study day the block list **can only grow**, while the time settings stay yours: change the day end, the breaks or the work parts any time — what would loosen today (an earlier day end, longer breaks) starts tomorrow, and today's day end moves on the Today screen. The app can't be quit from the tray, and if the process is killed, `hosts` and policies stay in force while Task Scheduler (on Linux, a systemd user service) brings it back within 5 minutes. Want the break between blocks free? **Blocking → Access in breaks** opens everything while that break's timer runs; a pause and the short breaks between the parts of a block stay locked. Need out for real? **Emergency access** opens everything for 10 minutes after you type a long phrase by hand (pasting is disabled), and it goes to the log.
 
 <div align="center">

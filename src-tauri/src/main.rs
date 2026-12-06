@@ -156,6 +156,7 @@ fn main() {
             app::get_state,
             app::get_config,
             app::save_config,
+            app::blocklist_defaults,
             app::start_day,
             app::set_day_kind,
             app::extend_day_end,

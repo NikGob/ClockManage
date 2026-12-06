@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clockmanage_core::clock::{self, Ts, MIN};
 use clockmanage_core::chrono::{self, Datelike, NaiveDate};
-use clockmanage_core::config::{AgentSettings, DayKind, EditContext, NightStart, SchemeVariant, ThemeMode, MAX_PLAN_AHEAD_DAYS, MAX_TIME_OFF_DAYS, WEEKDAYS};
+use clockmanage_core::config::{AgentSettings, BlockList, DayKind, EditContext, NightStart, Phone, SchemeVariant, ThemeMode, MAX_PLAN_AHEAD_DAYS, MAX_TIME_OFF_DAYS, WEEKDAYS};
 use clockmanage_core::day::{fmt_change, fmt_day_min, fmt_min, same_name, worked_min, Event, Forecast, LockState, PlanBlock, QueuedSegment, SingleCfg};
 use clockmanage_core::stats::{self, DayStats};
 use clockmanage_core::view::{self, View};
@@ -1570,6 +1570,14 @@ pub fn get_config(s: S) -> Config {
 #[tauri::command(async)]
 pub fn save_config(s: S, cfg: Config) -> Result<Config, String> {
     apply_config(s.inner(), cfg)
+}
+
+/// The block lists of a new install, keyed like the Blocking screen's lists: its "Restore
+/// defaults" puts back the missing ones.
+#[tauri::command(async)]
+pub fn blocklist_defaults() -> Value {
+    let (list, phone) = (BlockList::default(), Phone::default());
+    json!({ "sites": list.sites, "apps": list.apps, "phone": phone.apps })
 }
 
 /// Save a whole config (settings screen, templates, the agent's templates and week) under the

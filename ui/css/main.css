@@ -68,7 +68,8 @@ body { background: var(--md-sys-color-surface); overflow: hidden; }
 /* ---- section primitives ---- */
 .section { display: flex; flex-direction: column; gap: 4px; }
 .section + .section { margin-top: 24px; }
-.section > h2 { font: 600 14px/20px var(--font); letter-spacing: .1px; color: var(--md-sys-color-primary); padding: 8px 0; }
+.section > h2, .section-head > h2 { font: 600 14px/20px var(--font); letter-spacing: .1px; color: var(--md-sys-color-primary); padding: 8px 0; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .surface { background: var(--md-sys-color-surface-container-low); border-radius: var(--shape-xl); }
 .pad { padding: 20px 24px; }
 .stack { display: flex; flex-direction: column; gap: 12px; }

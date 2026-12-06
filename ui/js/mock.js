@@ -202,6 +202,11 @@ export async function invoke(cmd, args) {
     case 'get_state': return snapshot();
     case 'get_config': return structuredClone(cfg);
     case 'save_config': Object.assign(cfg, args.cfg); return structuredClone(cfg);
+    case 'blocklist_defaults': return {
+      sites: ['web.telegram.org', 'x.com', 'twitter.com', 'twitch.tv', 'discord.com', 'discordapp.com', 'discord.gg', 'youtube.com/shorts', '2ch.su', '2ch.org', '2ch.life'],
+      apps: ['Telegram.exe', 'AyuGram.exe', 'Discord.exe', 'DiscordPTB.exe', 'DiscordCanary.exe'],
+      phone: ['org.telegram.messenger', 'com.discord', 'com.twitter.android', 'tv.twitch.android.app'],
+    };
     case 'get_overlay': return null;
     case 'set_day_kind': kind = args.kind; return null;
     case 'extend_day_end': dayEnd = args.minutes; return null;

@@ -299,6 +299,7 @@
   "blocking_removed": "Removed",
   "blocking_restart_firefox_now": "Restart Firefox now",
   "blocking_restart_firefox_when_the_lock_starts": "Restart Firefox when the lock starts",
+  "blocking_restore_defaults": "Restore defaults",
   "blocking_shorts_opened_by_a_click_inside": "Shorts opened by a click inside YouTube may show without a page reload — the policy applies on the next navigation or refresh.",
   "blocking_sites": "Sites",
   "blocking_the_app_runs_as_administrator_it": "The app runs as administrator: it can’t be closed during study, and hosts and browser policies stay in force even if the process is killed. Every 5 minutes the Task Scheduler brings it back.",

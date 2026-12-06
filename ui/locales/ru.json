@@ -299,6 +299,7 @@
   "blocking_removed": "Убрано",
   "blocking_restart_firefox_now": "Перезапустить Firefox сейчас",
   "blocking_restart_firefox_when_the_lock_starts": "Перезапускать Firefox при блокировке",
+  "blocking_restore_defaults": "Вернуть стандартные",
   "blocking_shorts_opened_by_a_click_inside": "Shorts, открытый кликом внутри YouTube, браузер может показать без перезагрузки страницы — политика сработает на следующем переходе или обновлении.",
   "blocking_sites": "Сайты",
   "blocking_the_app_runs_as_administrator_it": "Программа работает с правами администратора: закрыть её во время учёбы нельзя, а hosts и политики браузеров остаются в силе, даже если процесс убить. Каждые 5 минут планировщик поднимает её обратно.",

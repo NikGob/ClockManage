@@ -8,13 +8,14 @@ export function mountBlock(root, ctx) {
   let cfg = null;
   let last = null;
   let cfgSig = '';
+  let defaults = null;
 
   root.innerHTML = `
     <div class="readable">
       <section class="lock-hero" id="hero"><div class="lockart" id="lockart"></div><div id="hero-text" aria-live="polite"></div></section>
 
       <section class="section">
-        <h2>${tr('blocking_sites')}</h2>
+        <div class="section-head"><h2 id="sites-h">${tr('blocking_sites')}</h2><button class="btn text interactive" data-restore="sites" aria-describedby="sites-h" disabled>${tr('blocking_restore_defaults')}</button></div>
         <div class="surface pad stack">
           <div class="chips" id="sites"></div>
           <div class="add-row">
@@ -31,7 +32,7 @@ export function mountBlock(root, ctx) {
       </section>
 
       <section class="section">
-        <h2>${tr('blocking_apps')}</h2>
+        <div class="section-head"><h2 id="apps-h">${tr('blocking_apps')}</h2><button class="btn text interactive" data-restore="apps" aria-describedby="apps-h" disabled>${tr('blocking_restore_defaults')}</button></div>
         <div class="surface pad stack">
           <div class="chips" id="apps"></div>
           <div class="add-row">
@@ -43,7 +44,7 @@ export function mountBlock(root, ctx) {
       </section>
 
       <section class="section">
-        <h2>${tr('blocking_phone_apps')}</h2>
+        <div class="section-head"><h2 id="phone-h">${tr('blocking_phone_apps')}</h2><button class="btn text interactive" data-restore="phone" aria-describedby="phone-h" disabled>${tr('blocking_restore_defaults')}</button></div>
         <div class="surface pad stack">
           <div class="chips" id="phone-apps"></div>
           <div class="add-row">
@@ -99,6 +100,8 @@ export function mountBlock(root, ctx) {
     $('sites').innerHTML = chips(cfg.blocklist.sites, 'sites', !locked);
     $('apps').innerHTML = chips(cfg.blocklist.apps, 'apps', !locked);
     $('phone-apps').innerHTML = chips(cfg.phone.apps, 'phone', !locked);
+    // Restoring only adds, so it works during the lock too.
+    root.querySelectorAll('[data-restore]').forEach((b) => { b.disabled = !missing(b.dataset.restore).length; });
     // Off makes the lock stricter, so it works any time; on only outside the lock.
     const ba = $('ba');
     ba.checked = cfg.break_access;
@@ -176,6 +179,8 @@ export function mountBlock(root, ctx) {
   }
 
   const listOf = (c, kind) => (kind === 'phone' ? c.phone.apps : c.blocklist[kind]);
+  // Case-insensitive, like the backend's duplicate check.
+  const missing = (kind) => (defaults?.[kind] || []).filter((d) => !listOf(cfg, kind).some((s) => s.toLowerCase() === d.toLowerCase()));
 
   function addFrom(inputId, kind) {
     const inp = $(inputId);
@@ -206,6 +211,11 @@ export function mountBlock(root, ctx) {
     const name = listOf(cfg, kind)[i];
     save((c) => listOf(c, kind).splice(i, 1), `${tr('blocking_removed')}: ${name}`);
   });
+  root.querySelectorAll('[data-restore]').forEach((b) => b.addEventListener('click', () => {
+    const kind = b.dataset.restore;
+    const add = missing(kind);
+    save((c) => listOf(c, kind).push(...add), `${tr('blocking_added')}: ${add.join(', ')}`);
+  }));
   $('ff-now').addEventListener('click', async (e) => {
     const b = e.currentTarget;
     if (b.classList.contains('spin')) return;
@@ -225,6 +235,7 @@ export function mountBlock(root, ctx) {
     cfg = await call('get_config');
     renderCfg();
   }
+  call('blocklist_defaults').then((d) => { defaults = d; renderCfg(); });
 
   return {
     update(s) {
