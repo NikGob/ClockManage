@@ -6,7 +6,7 @@ use egui::{
     vec2,
 };
 
-use super::{anim, button::hit_rect, common, paint, paint::Radii};
+use super::{anim, button::interact, common, paint, paint::Radii};
 use crate::{
     Icon, Theme,
     tokens::{shape, state},
@@ -68,12 +68,7 @@ impl Widget for Switch<'_> {
             .id_salt
             .map_or_else(|| ui.next_auto_id(), |s| ui.id().with(s));
         let (visual, _) = ui.allocate_exact_size(vec2(TRACK_WIDTH, TRACK_HEIGHT), Sense::hover());
-        let sense = if self.enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let mut response = ui.interact(hit_rect(visual), id, sense);
+        let mut response = interact(ui, visual, id, self.enabled);
         if self.enabled && response.clicked() {
             *self.on = !*self.on;
             response.mark_changed();

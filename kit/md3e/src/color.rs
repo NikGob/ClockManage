@@ -143,9 +143,21 @@ impl ColorScheme {
     /// A scheme from an `0xAARRGGBB` (alpha ignored) seed.
     pub fn from_seed(argb: u32, variant: SchemeVariant, dark: bool, contrast: Contrast) -> Self {
         let source = Argb::from_u32(argb | 0xFF00_0000);
-        let scheme =
-            DynamicScheme::by_variant(source, &variant.to_material(), dark, Some(contrast.level()));
+        let scheme = DynamicScheme::by_variant(source, &variant.to_material(), dark, Some(contrast.level()));
         Self::from_material(&Scheme::from(scheme))
+    }
+
+    /// [`Self::from_seed`] plus the light-theme deepening the web UI applies
+    /// (`ui/js/theme.js`): surfaces a little under stock M3 so they are not paper-white,
+    /// and the selection colour moved with them so a chosen chip still reads.
+    pub fn for_app(argb: u32, variant: SchemeVariant, dark: bool, contrast: Contrast) -> Self {
+        let source = Argb::from_u32(argb | 0xFF00_0000);
+        let dynamic = DynamicScheme::by_variant(source, &variant.to_material(), dark, Some(contrast.level()));
+        let mut scheme = Self::from_material(&Scheme::from(dynamic.clone()));
+        if !dark {
+            deepen_light(&mut scheme, dynamic.neutral_palette.hue());
+        }
+        scheme
     }
 
     /// The static M3 baseline scheme (purple), exactly as tokens.md section
@@ -163,6 +175,29 @@ impl ColorScheme {
     pub fn scrim_overlay(&self) -> Color32 {
         self.scrim.gamma_multiply(SCRIM_OPACITY)
     }
+}
+
+/// Light surfaces sit 3.5 tones under stock M3, on the scheme's neutral hue, so they are not
+/// paper-white. The selection container moves with them; its on-colour stays dark enough to read.
+fn deepen_light(scheme: &mut ColorScheme, neutral_hue: f64) {
+    const LIGHT_SHIFT: f64 = 3.5;
+    const SELECT_SHIFT: f64 = 6.0;
+    let surface = |c: Color32| {
+        let [_, chroma, tone] = to_hct(c);
+        from_hct(neutral_hue, chroma.max(2.5), (tone - LIGHT_SHIFT).clamp(0.0, 100.0))
+    };
+    scheme.surface = surface(scheme.surface);
+    scheme.surface_dim = surface(scheme.surface_dim);
+    scheme.surface_bright = surface(scheme.surface_bright);
+    scheme.surface_container_lowest = surface(scheme.surface_container_lowest);
+    scheme.surface_container_low = surface(scheme.surface_container_low);
+    scheme.surface_container = surface(scheme.surface_container);
+    scheme.surface_container_high = surface(scheme.surface_container_high);
+    scheme.surface_container_highest = surface(scheme.surface_container_highest);
+    let [hue, chroma, tone] = to_hct(scheme.secondary_container);
+    scheme.secondary_container = from_hct(hue, chroma.max(14.0), (tone - SELECT_SHIFT).clamp(0.0, 100.0));
+    let [hue, chroma, tone] = to_hct(scheme.on_secondary_container);
+    scheme.on_secondary_container = from_hct(hue, chroma, tone.min(20.0));
 }
 
 impl Default for ColorScheme {
@@ -652,5 +687,19 @@ mod tests {
         assert_eq!(seed_from_image(&grey, 10, 10), None);
         let clear = vec![0u8; 16 * 16 * 4];
         assert_eq!(seed_from_image(&clear, 16, 16), None);
+    }
+
+    #[test]
+    fn app_light_scheme_is_deeper_than_stock() {
+        let seed = 0xFF2E_7D32;
+        let stock = ColorScheme::from_seed(seed, SchemeVariant::Fidelity, false, Contrast::Standard);
+        let app = ColorScheme::for_app(seed, SchemeVariant::Fidelity, false, Contrast::Standard);
+        let stock_tone = to_hct(stock.surface)[2];
+        let app_tone = to_hct(app.surface)[2];
+        assert!(app_tone < stock_tone - 2.0, "surface {app_tone} vs stock {stock_tone}");
+        assert!(to_hct(app.on_secondary_container)[2] <= 20.5);
+        let dark_stock = ColorScheme::from_seed(seed, SchemeVariant::Fidelity, true, Contrast::Standard);
+        let dark_app = ColorScheme::for_app(seed, SchemeVariant::Fidelity, true, Contrast::Standard);
+        assert_eq!(dark_stock.surface, dark_app.surface);
     }
 }

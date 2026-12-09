@@ -164,6 +164,7 @@ pub fn push(shared: &Shared, payload: &str) -> Result<bool, String> {
     let auth = webpush::vapid_auth(&key, &sub.endpoint, VAPID_SUBJECT, clock::now_ts() / 1000).map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e))?;
     let res = crate::meals::http()
         .post(&sub.endpoint)
+        .timeout(Duration::from_secs(25))
         .header("Authorization", auth)
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
@@ -185,7 +186,7 @@ pub fn push(shared: &Shared, payload: &str) -> Result<bool, String> {
 
 fn post_sealed(topic: &str, sealed: &str) -> Result<(), String> {
     for part in relay::parts(sealed) {
-        let res = crate::meals::http().post(format!("{NTFY}/{topic}")).body(part).send().map_err(|e| e.to_string())?;
+        let res = crate::meals::http().post(format!("{NTFY}/{topic}")).timeout(Duration::from_secs(25)).body(part).send().map_err(|e| e.to_string())?;
         if !res.status().is_success() {
             return Err(format!("ntfy: HTTP {}", res.status()));
         }
@@ -296,7 +297,7 @@ fn publish_day(shared: &Shared, now: Ts) {
 fn poll(shared: &Arc<Shared>) -> Result<(), String> {
     let Some((link, key)) = link(shared) else { return Ok(()) };
     let seen = shared.lock().cfg.iphone.relay_seen;
-    let text = crate::meals::http().get(format!("{NTFY}/{}/json?poll=1&since=12h", link.up)).send().and_then(|r| r.text()).map_err(|e| e.to_string())?;
+    let text = crate::meals::http().get(format!("{NTFY}/{}/json?poll=1&since=12h", link.up)).timeout(Duration::from_secs(25)).send().and_then(|r| r.text()).map_err(|e| e.to_string())?;
     let bodies: Vec<(i64, String)> = text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())

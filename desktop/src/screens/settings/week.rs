@@ -100,16 +100,22 @@ impl Settings {
         let locked = v.lock.base;
         // The time zone: only outside the lock.
         section(ui, None, None, |ui| {
-            let mut pick = None;
+            let live_off = snap.meta.tz_offset_min;
+            let desc = if cfg.tz.is_some() { tr("tz_auto_dst") } else { tr("tz_fixed_offset_note") };
+            let mut open_picker = false;
             item(ui, false, |ui| {
                 if locked {
                     ui.multiply_opacity(0.6);
                 }
-                sides(ui, None, |ui| texts(ui, tr("settings_time_zone"), Some(tip_tz()), None, false), |ui| pick = tz::picker(ui, cfg.tz_offset_min, !locked));
+                sides(
+                    ui,
+                    None,
+                    |ui| texts(ui, tr("settings_time_zone"), Some(tip_tz()), Some(desc), false),
+                    |ui| open_picker = tz::trigger(ui, cfg.tz.as_deref(), live_off, !locked),
+                );
             });
-            if let Some(o) = pick {
-                cfg.tz_offset_min = o;
-                self.save(c, cfg, None);
+            if open_picker {
+                self.tz_picker.open();
             }
         });
 
@@ -134,6 +140,7 @@ impl Settings {
                 let today = i == v.weekday;
                 let lk = look(&s, k);
                 let (slot, r) = ui.allocate_exact_size(vec2(w, 86.0), Sense::click());
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                 // A press sinks the tile a little (fast spatial spring); a new kind fades its colour in.
                 let motion = Theme::get(ui.ctx()).motion;
                 let id = ui.id().with(("cm-day-tile", i));
@@ -160,8 +167,6 @@ impl Settings {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(w - 6.0);
                 let g = ui.painter().layout_job(job);
                 ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 68.0 - g.size().y / 2.0), g, lk.kind);
-                let mark = if today { tr("settings_today_mark") } else { "" };
-                tip(&r, &tr!("settings_day_click_to_change", day = weekday_full(i), today = mark, kind = k.label().to_lowercase()));
                 // The day's type: a menu of the three, each with its plan.
                 let mut menu = Menu::new(("cm-week-kind", i));
                 let title = weekday_full(i);
@@ -171,7 +176,7 @@ impl Settings {
                 for kk in DayKind::ALL {
                     let p = cfg.profile(kk);
                     let sub = crate::screens::plan::summary(&p.plan) + if p.block { "" } else { tr("log_no_lock") };
-                    menu = menu.item(MenuItem::new(format!("{} · {sub}", kk.label())).icon(kind_icon(kk)).selected(kk == k));
+                    menu = menu.item(MenuItem::new(kk.label()).sub(sub).icon(kind_icon(kk)).selected(kk == k));
                 }
                 if let Some(n) = menu.attach(&r) {
                     let kk = DayKind::ALL[n];
@@ -242,7 +247,6 @@ impl Settings {
                     |ui| {
                         flip = labelled(ui, tr("day_block"), SWITCH, |ui| switch(ui, &format!("block-{}", k.key()), p.block, &format!("{}: {}", tr("settings_lock"), k.label()), Some(tr("settings_on_such_a_day_start_day")), true)).0;
                         let r = btn(ui, tr("main_plan"), Some(Icon::Edit), Style::Text, true);
-                        tip(&r, tr("settings_every_such_day_starts_with_this"));
                         plan = r.clicked();
                     },
                 );

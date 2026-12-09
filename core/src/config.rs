@@ -37,25 +37,47 @@ pub struct BlockList {
     pub apps: Vec<String>,
 }
 
+/// Default blocked sites for a fresh config and "Reset to defaults".
+pub const DEFAULT_SITES: [&str; 11] = [
+    "web.telegram.org",
+    "x.com",
+    "twitter.com",
+    "twitch.tv",
+    "discord.com",
+    "discordapp.com",
+    "discord.gg",
+    "youtube.com/shorts",
+    "2ch.su",
+    "2ch.org",
+    "2ch.life",
+];
+
+impl BlockList {
+    pub fn default_sites() -> Vec<String> {
+        DEFAULT_SITES.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Whether `sites` holds the exact default set of sites (case-insensitive, any order).
+    pub fn sites_are_default(&self) -> bool {
+        self.sites.iter().all(|s| DEFAULT_SITES.iter().any(|d| d.eq_ignore_ascii_case(s)))
+            && DEFAULT_SITES.iter().all(|d| self.sites.iter().any(|s| s.eq_ignore_ascii_case(d)))
+    }
+
+    /// Whether `sites` contains any site outside [`DEFAULT_SITES`].
+    pub fn has_custom_sites(&self) -> bool {
+        self.sites.iter().any(|s| !DEFAULT_SITES.iter().any(|d| d.eq_ignore_ascii_case(s)))
+    }
+
+    /// Whether resetting `sites` to [`DEFAULT_SITES`] changes the list and is allowed under `locked`.
+    pub fn can_reset_sites(&self, locked: bool) -> bool {
+        !self.sites_are_default() && !(locked && self.has_custom_sites())
+    }
+}
+
 impl Default for BlockList {
     fn default() -> Self {
         Self {
-            sites: [
-                "web.telegram.org",
-                "x.com",
-                "twitter.com",
-                "twitch.tv",
-                "discord.com",
-                "discordapp.com",
-                "discord.gg",
-                "youtube.com/shorts",
-                "2ch.su",
-                "2ch.org",
-                "2ch.life",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+            sites: Self::default_sites(),
             apps: ["Telegram.exe", "AyuGram.exe", "Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]
                 .iter()
                 .map(|s| s.to_string())
@@ -245,8 +267,8 @@ pub struct SegmentType {
     /// before 0.4.7 have none: an alarm segment (a nap) gets [`DEFAULT_PREP_MIN`].
     pub prep_min: Option<u32>,
     /// The longest it may run: picked at the start or stretched with "+10" up to here (a type
-    /// with access still opens everything for `minutes` only). Configs from before 0.7 have
-    /// none: see [`SegmentType::max`].
+    /// with access opens everything for its starting length, up to here; "+10" keeps the lock).
+    /// Configs from before 0.7 have none: see [`SegmentType::max`].
     pub max_min: Option<u32>,
 }
 
@@ -256,7 +278,7 @@ impl SegmentType {
     }
 
     /// The longest it may run; without a limit set, up to [`MAX_SEGMENT_MIN`]. A type with
-    /// access may run longer than usual too: everything is open for its usual length only.
+    /// access opens everything for the length it started with (up to here); "+10" runs locked.
     pub fn max(&self) -> u32 {
         self.max_min.unwrap_or(MAX_SEGMENT_MIN).clamp(self.minutes, MAX_SEGMENT_MIN)
     }
@@ -270,7 +292,7 @@ impl Default for SegmentType {
 
 pub fn default_segments(lunch_min: u32) -> Vec<SegmentType> {
     vec![
-        SegmentType { name: tr("config_lunch").into(), minutes: lunch_min, open_access: true, max_min: Some(lunch_min.max(60)), ..Default::default() },
+        SegmentType { name: tr("config_lunch").into(), minutes: lunch_min, open_access: true, max_min: Some(lunch_min.saturating_add(20).min(MAX_SEGMENT_MIN)), ..Default::default() },
         SegmentType { name: tr("config_nap").into(), minutes: 20, alarm: true, prep_min: Some(DEFAULT_PREP_MIN), max_min: Some(30), ..Default::default() },
         SegmentType { name: tr("config_walk").into(), minutes: 30, max_min: Some(90), ..Default::default() },
     ]
@@ -482,8 +504,13 @@ pub struct Config {
     pub profiles: Profiles,
     /// Minutes after local midnight when blocking ends (22:00 = 1320).
     pub day_end_min: u32,
-    /// Offset of the "study clock" from UTC. Moscow = +180, no DST.
+    /// Offset of the "study clock" from UTC (minutes). Used directly when `tz` is None,
+    /// and kept synced to the current offset of `tz` for legacy consumers.
     pub tz_offset_min: i32,
+    /// Optional IANA time zone (e.g. "Europe/Bratislava") with automatic DST transitions.
+    /// `None` uses the fixed UTC offset in `tz_offset_min`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz: Option<String>,
     /// The first start asks for the time zone (the system's is set meanwhile); off once answered.
     /// Missing in an old config.json -> false: it has its zone already.
     pub ask_time_zone: bool,
@@ -504,6 +531,10 @@ pub struct Config {
     pub reminder_sec: u32,
     pub sound: bool,
     pub overlay: bool,
+    /// Ask "What now?" 10 minutes after a block closes if nothing started since.
+    /// Missing in an existing config.json -> false (off by default).
+    #[serde(default)]
+    pub ask_what_now: bool,
     /// Restart a running Firefox when path rules (Shorts) start to apply.
     pub restart_firefox: bool,
     pub autostart: bool,
@@ -558,6 +589,7 @@ impl Default for Config {
             profiles: Profiles::default(),
             day_end_min: 22 * 60,
             tz_offset_min: 180,
+            tz: None,
             ask_time_zone: false,
             timing: Timing::default(),
             blocklist: BlockList::default(),
@@ -569,6 +601,7 @@ impl Default for Config {
             reminder_sec: 60,
             sound: true,
             overlay: true,
+            ask_what_now: false,
             restart_firefox: true,
             autostart: true,
             auto_update: true,
@@ -599,6 +632,14 @@ pub struct EditContext {
 }
 
 impl Config {
+    pub fn tz_spec(&self) -> crate::clock::TzSpec {
+        crate::clock::TzSpec::parse(self.tz.as_deref(), self.tz_offset_min)
+    }
+
+    pub fn tz_offset_at(&self, ts: crate::clock::Ts) -> i32 {
+        self.tz_spec().offset_min(ts)
+    }
+
     pub fn profile(&self, k: DayKind) -> &DayProfile {
         self.profiles.get(k)
     }
@@ -766,6 +807,8 @@ impl Config {
         self.emergency_min = self.emergency_min.clamp(1, 60);
         self.reminder_sec = self.reminder_sec.clamp(15, 600);
         self.day_end_min = self.day_end_min.min(24 * 60 - 1);
+        self.tz = self.tz.as_deref().and_then(crate::clock::parse_iana).map(|z| z.name().to_string());
+        self.tz_offset_min = self.tz_offset_min.clamp(-12 * 60, 14 * 60);
         self.night_start.until_min = self.night_start.until_min.min(MAX_NIGHT_UNTIL_MIN);
         self.night_start.hold_sec = self.night_start.hold_sec.clamp(1, MAX_NIGHT_HOLD_SEC);
         for k in DayKind::ALL {
@@ -861,14 +904,14 @@ impl Config {
         // Time settings are templates and change freely: today keeps its work parts and breaks
         // (the day state holds them), and a day end moved earlier waits for tomorrow
         // (`Day::keep_today`). Only what opens something earlier or for longer is refused.
-        if new.tz_offset_min != self.tz_offset_min {
+        if new.tz != self.tz || (new.tz.is_none() && new.tz_offset_min != self.tz_offset_min) {
             return Err(tr!("config_the_time_zone_can_only_be"));
         }
         for t in &new.segments {
             match self.segment_type(&t.name) {
-                // A segment that opens access would open it for longer (its usual length is how
-                // long access lasts; running longer keeps the lock).
-                Some(old) if old.open_access && t.open_access && (t.minutes > old.minutes || t.prep() > old.prep()) => {
+                // A segment that opens access would open it for longer (at start it can be picked
+                // up to its limit, and a stopwatch uses its usual length).
+                Some(old) if old.open_access && t.open_access && (t.minutes > old.minutes || t.max() > old.max() || t.prep() > old.prep()) => {
                     return Err(tr!("config_during_the_study_day_name_opens", name = old.name));
                 }
                 Some(old) if t.open_access && !old.open_access => {
@@ -1165,6 +1208,58 @@ mod tests {
     }
 
     #[test]
+    fn reset_default_sites_rules() {
+        let def = Config::default();
+        assert!(def.blocklist.sites_are_default());
+        assert!(!def.blocklist.has_custom_sites());
+        assert!(!def.blocklist.can_reset_sites(false));
+        assert!(!def.blocklist.can_reset_sites(true));
+
+        // Same set in another order or case is still the default set.
+        let mut reordered = def.clone();
+        reordered.blocklist.sites.reverse();
+        reordered.blocklist.sites[0] = reordered.blocklist.sites[0].to_uppercase();
+        assert!(reordered.blocklist.sites_are_default());
+        assert!(!reordered.blocklist.can_reset_sites(false));
+
+        // Missing defaults only: resetting only adds sites, so it works even while locked.
+        let mut subset = def.clone();
+        subset.blocklist.sites.retain(|s| s != "x.com" && s != "twitch.tv");
+        assert!(!subset.blocklist.sites_are_default());
+        assert!(!subset.blocklist.has_custom_sites());
+        assert!(subset.blocklist.can_reset_sites(false));
+        assert!(subset.blocklist.can_reset_sites(true));
+        assert!(subset.check_update(&def, EditContext { locked: true }).is_ok());
+        assert!(subset.check_update(&def, EditContext { locked: false }).is_ok());
+
+        // Empty list: restoring defaults works both unlocked and locked.
+        let mut empty = def.clone();
+        empty.blocklist.sites.clear();
+        assert!(empty.blocklist.can_reset_sites(false));
+        assert!(empty.blocklist.can_reset_sites(true));
+        assert!(empty.check_update(&def, EditContext { locked: true }).is_ok());
+
+        // Custom site added: resetting removes it, so it is allowed only outside the lock.
+        let mut custom = def.clone();
+        custom.blocklist.sites.push("reddit.com".into());
+        assert!(!custom.blocklist.sites_are_default());
+        assert!(custom.blocklist.has_custom_sites());
+        assert!(custom.blocklist.can_reset_sites(false));
+        assert!(!custom.blocklist.can_reset_sites(true));
+        assert!(custom.check_update(&def, EditContext { locked: false }).is_ok());
+        assert!(custom.check_update(&def, EditContext { locked: true }).is_err());
+
+        // Missing default plus custom site: still removes custom site, so blocked while locked.
+        let mut mixed = subset.clone();
+        mixed.blocklist.sites.push("reddit.com".into());
+        assert!(mixed.blocklist.has_custom_sites());
+        assert!(mixed.blocklist.can_reset_sites(false));
+        assert!(!mixed.blocklist.can_reset_sites(true));
+        assert!(mixed.check_update(&def, EditContext { locked: false }).is_ok());
+        assert!(mixed.check_update(&def, EditContext { locked: true }).is_err());
+    }
+
+    #[test]
     fn locked_time_settings_change_freely() {
         let cfg = Config::default();
         let ctx = EditContext { locked: true };
@@ -1236,15 +1331,16 @@ mod tests {
         assert!(c.check_update(&n, ctx).is_err());
         assert!(c.check_update(&n, EditContext { locked: false }).is_ok());
         // One with access only gets shorter: its limit too.
+        assert_eq!(Config::default().segments[0].max(), 65);
         let open = c.clone();
-        assert_eq!(open.segments[0].max(), 60);
+        assert_eq!(open.segments[0].max(), 80);
         let mut n = open.clone();
         n.segments[0].minutes += 15;
         assert!(open.check_update(&n, ctx).unwrap_err().contains(&open.segments[0].name));
-        // A longer limit only lets it run on locked: allowed.
+        // A longer limit would allow starting a longer segment with access: refused during lock.
         let mut n = open.clone();
         n.segments[0].max_min = Some(90);
-        assert!(open.check_update(&n, ctx).is_ok());
+        assert!(open.check_update(&n, ctx).is_err());
         n.segments[0].max_min = Some(50);
         n.segments[0].minutes = 10;
         assert!(open.check_update(&n, ctx).is_ok());
@@ -1388,5 +1484,19 @@ mod tests {
     fn old_pause_access_carries_over() {
         let c: Config = serde_json::from_str(r#"{"pause_access": true, "pause_access_min": 15}"#).unwrap();
         assert!(c.break_access);
+    }
+
+    #[test]
+    fn ask_what_now_defaults_off_and_is_editable() {
+        assert!(!Config::default().ask_what_now);
+        let mut missing: Config = serde_json::from_str("{}").unwrap();
+        assert!(!missing.ask_what_now);
+        missing.normalize();
+        assert!(!missing.ask_what_now);
+        assert_eq!(missing.agent_view()["ask_what_now"], false);
+        let (next, changed) = missing.agent_patch(&serde_json::json!({ "ask_what_now": true })).unwrap();
+        assert!(next.ask_what_now);
+        assert_eq!(changed, vec!["ask_what_now".to_string()]);
+        assert!(missing.check_update(&next, EditContext { locked: true }).is_ok());
     }
 }

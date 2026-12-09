@@ -5,7 +5,7 @@
 
 use egui::{Color32, Id, Rect, Response, Sense, Stroke, Ui, Vec2, Widget, WidgetInfo, WidgetType, pos2};
 
-use super::{anim, button::hit_rect, common, paint, paint::Radii};
+use super::{anim, button::interact, common, paint, paint::Radii};
 use crate::{Theme, tokens::state};
 
 /// The box.
@@ -55,8 +55,7 @@ impl Widget for Checkbox<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let id = self.id_salt.map_or_else(|| ui.next_auto_id(), |s| ui.id().with(s));
         let (visual, _) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
-        let sense = if self.enabled { Sense::click() } else { Sense::hover() };
-        let mut response = ui.interact(hit_rect(visual), id, sense);
+        let mut response = interact(ui, visual, id, self.enabled);
         if self.enabled && response.clicked() {
             *self.on = if self.mixed { true } else { !*self.on };
             response.mark_changed();

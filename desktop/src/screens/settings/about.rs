@@ -252,7 +252,7 @@ impl Settings {
                     }
                     install = r.clicked() && can_restart;
                 } else {
-                    check = btn(ui, tr("settings_check"), Some(Icon::Refresh), Style::Text, !busy).clicked();
+                    check = btn(ui, tr("settings_check"), Some(Icon::Refresh), Style::Text, !busy).clicked() && !busy;
                 }
             });
             if check {

@@ -4,15 +4,12 @@
 use std::sync::Arc;
 
 use egui::text::LayoutJob;
-use egui::{Color32, CornerRadius, Galley, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use nikgob_md3e::components::{anim, tooltip};
+use egui::{Color32, CornerRadius, Galley, Painter, Pos2, Rect, Ui, Vec2};
+use nikgob_md3e::components::anim;
 use nikgob_md3e::typography::para_shift;
-use nikgob_md3e::{lerp_color, with_opacity, Icon, Theme, TypeRole, TypeStyle};
+use nikgob_md3e::{with_opacity, Theme, TypeRole, TypeStyle};
 
-const HEIGHT: f32 = 40.0;
-const PAD: f32 = 16.0;
-const CHECK: f32 = 18.0;
-const GAP: f32 = 8.0;
+use crate::screens::segmented::Part;
 
 /// The web's 600 weight for titles and labels (`title-m`, `title-s`, `label-l`, `label-m`).
 pub fn strong(role: TypeRole) -> TypeStyle {
@@ -59,56 +56,9 @@ pub fn text(ui: &Ui, style: TypeStyle, text: impl Into<String>, color: Color32, 
 /// `.segmented`: an outlined pill of options, the chosen one filled with a check before its
 /// label. `Some(i)` when another option was clicked. Each option: its label and a tooltip.
 pub fn segmented(ui: &mut Ui, id_salt: &str, options: &[(&str, Option<&str>)], selected: usize) -> Option<usize> {
-    let ctx = ui.ctx().clone();
-    let theme = Theme::get(&ctx);
-    let (s, motion) = (theme.scheme, theme.motion);
     let id = ui.id().with(("cm-seg", id_salt));
-    let style = strong(TypeRole::LabelLarge);
-    let labels: Vec<Text> = options.iter().map(|(l, _)| text(ui, style, *l, Color32::PLACEHOLDER, f32::INFINITY)).collect();
-    // The check slides in on the chosen option, widening it.
-    let shown: Vec<f32> = (0..options.len()).map(|i| anim::fraction(&ctx, id.with(("ck", i)), if i == selected { 1.0 } else { 0.0 }, motion.fast_spatial).max(0.0)).collect();
-    let widths: Vec<f32> = labels.iter().zip(&shown).map(|(g, k)| PAD * 2.0 + g.size().x + k * (CHECK + GAP)).collect();
-    let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, HEIGHT), Sense::hover());
-    let painter = ui.painter_at(rect.expand(1.0));
-    let r = (HEIGHT / 2.0) as u8;
-    let mut out = None;
-    let mut x = rect.left();
-    let n = options.len();
-    for (i, ((label, w), k)) in labels.iter().zip(&widths).zip(&shown).enumerate() {
-        let seg = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, HEIGHT));
-        let resp = ui.interact(seg, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = match options[i].1 {
-            Some(t) => tooltip(resp, t, None),
-            None => resp,
-        };
-        if resp.clicked() && i != selected {
-            out = Some(i);
-        }
-        let (first, last) = (if i == 0 { r } else { 0 }, if i + 1 == n { r } else { 0 });
-        let corners = CornerRadius { nw: first, sw: first, ne: last, se: last };
-        let on = anim::fraction(&ctx, id.with(("on", i)), if i == selected { 1.0 } else { 0.0 }, motion.fast_effects).clamp(0.0, 1.0);
-        if on > 0.0 {
-            painter.rect_filled(seg, corners, with_opacity(s.secondary_container, on));
-        }
-        let fg = lerp_color(s.on_surface, s.on_secondary_container, on);
-        state_layer(ui, &resp, seg, corners, fg);
-        let k = k.clamp(0.0, 1.0);
-        let mut tx = seg.left() + PAD;
-        if k > 0.01 {
-            let size = CHECK * k;
-            let c = Pos2::new(tx + size / 2.0, seg.center().y);
-            Icon::Check.widget(false, with_opacity(fg, k), size).paint_at(ui, Rect::from_center_size(c, Vec2::splat(size)));
-        }
-        tx += k * (CHECK + GAP);
-        label.paint(&painter, Pos2::new(tx, seg.center().y - label.size().y / 2.0), fg);
-        if i > 0 {
-            painter.vline(seg.left(), rect.y_range(), Stroke::new(1.0, s.outline));
-        }
-        x += w;
-    }
-    painter.rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, s.outline), egui::StrokeKind::Inside);
-    out
+    let parts: Vec<Part<'_>> = options.iter().map(|(l, t)| Part::new(l).tip(*t)).collect();
+    crate::screens::segmented::segmented(ui, id, &parts, selected)
 }
 
 /// The hover and press layer of a clickable thing (`.interactive`), fading in and out.

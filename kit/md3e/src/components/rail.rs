@@ -2,7 +2,7 @@
 //! icon) and expanded (icon and label in a row), morphing between the two
 //! on a default spatial spring. A FAB / extended FAB sits on top.
 
-use egui::{Align2, Color32, Id, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, Id, Rect, Response, Stroke, Ui, pos2, vec2};
 
 use super::{anim, paint, paint::Radii};
 use crate::{
@@ -64,7 +64,7 @@ impl NavRail<'_> {
             let x = full.left() + 20.0 + (12.0 - 20.0) * k;
             let rect = Rect::from_min_size(pos2(x, y), vec2(w, 56.0));
             let id = self.id.with("fab");
-            let r = ui.interact(rect, id, Sense::click());
+            let r = super::button::press(ui, rect, id, true, true);
             let hovered = r.hovered();
             let pressed = r.is_pointer_button_down_on();
             let elevation = if hovered { Elevation::Level4 } else { Elevation::Level3 };
@@ -98,7 +98,7 @@ impl NavRail<'_> {
                 );
             }
             y = rect.bottom() + 40.0;
-            out.fab = Some(r.on_hover_text(label));
+            out.fab = Some(super::tooltip::tooltip(r, label, None));
         }
 
         let draw = |items: &[RailItem<'_>], selected: Option<usize>, y: &mut f32, group: &str| {
@@ -123,7 +123,7 @@ impl NavRail<'_> {
                 );
                 let ind = lerp_rect(ind_c, ind_e, k);
                 let id = self.id.with((group, i));
-                let resp = ui.interact(ind.union(row.shrink2(vec2(8.0, 0.0))), id, Sense::click());
+                let resp = super::button::press(ui, ind.union(row.shrink2(vec2(8.0, 0.0))), id, true, true);
                 let is_sel = selected == Some(i);
                 let sel_k = anim::fraction(
                     ui.ctx(),
@@ -197,7 +197,11 @@ impl NavRail<'_> {
                 if resp.clicked() {
                     clicked = Some(i);
                 }
-                let resp = if k < 0.5 { resp.on_hover_text(item.label) } else { resp };
+                let resp = if k < 0.5 {
+                    super::tooltip::tooltip(resp, item.label, None)
+                } else {
+                    resp
+                };
                 let _ = resp;
                 *y = row.bottom() + 4.0 + 8.0 * (1.0 - k);
             }

@@ -358,7 +358,7 @@ pub fn build(d: &DayState, cfg: &Config, now: Ts) -> View {
                 stopwatch: r.open_ended,
                 minutes: r.planned_min,
                 max_min: r.max(),
-                access: r.open_access,
+                access: r.access_end(now).is_some(),
                 ends_at: (!prep && !r.open_ended).then(|| r.planned_end()),
                 queued: vec![],
             }

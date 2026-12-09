@@ -124,9 +124,13 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     // A first run fills the defaults (plan names, the phrase) in the system language.
     clockmanage_core::i18n::set(system::ui_lang());
     let (mut cfg, first_run) = store.load_config_or_new();
+    let now = clock::now_ts();
     if first_run {
-        cfg.tz_offset_min = system::utc_offset_min();
+        cfg.tz = system::iana_tz();
+        cfg.tz_offset_min = if cfg.tz.is_some() { cfg.tz_offset_at(now) } else { system::utc_offset_min() };
         cfg.ask_time_zone = true;
+    } else if cfg.tz.is_some() {
+        cfg.tz_offset_min = cfg.tz_offset_at(now);
     }
     system::apply_lang(&cfg);
     let before_lang = cfg.clone();
@@ -135,7 +139,6 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
         cfg.mcp_port = mcp_server::free_port(cfg.phone.port);
     }
     store.save_config(&cfg);
-    let now = clock::now_ts();
     let mut day = app::load_today(&store, &cfg, now);
     // Today's plan, still the untouched template, takes the defaults' new names too.
     if day.started_at.is_none() && day.plan == before_lang.profile(day.kind).plan {

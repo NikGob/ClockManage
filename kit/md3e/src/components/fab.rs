@@ -9,7 +9,7 @@ use egui::{
     Vec2, Widget, WidgetInfo, WidgetType, pos2, vec2,
 };
 
-use super::{anim, button::hit_rect, common, paint, paint::Radii};
+use super::{anim, button::{hit_rect, interact, press}, common, paint, paint::Radii};
 use crate::{
     ColorScheme, Icon, Theme, TypeRole,
     tokens::{Elevation, shape},
@@ -177,7 +177,7 @@ impl Widget for Fab {
             .id_salt
             .map_or_else(|| ui.next_auto_id(), |salt| ui.id().with(salt));
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let response = ui.interact(hit_rect(rect), id, Sense::click());
+        let response = interact(ui, rect, id, true);
         if ui.is_rect_visible(rect) {
             paint_fab(
                 ui,
@@ -383,7 +383,7 @@ impl<'a> FabMenu<'a> {
             vec2(w, 56.0),
         );
         let fab_id = id.with("fab");
-        let response = ui.interact(hit_rect(vis), fab_id, Sense::click());
+        let response = interact(ui, vis, fab_id, true);
         if response.clicked() {
             open = !open;
             ctx.data_mut(|d| d.insert_temp(id.with("t"), now));
@@ -546,15 +546,7 @@ impl<'a> FabMenu<'a> {
                             Rect::from_min_size(pos2(ix, iy + slide), vec2(widths[i], ITEM_H));
                         let iid = id.with(("pill", i));
                         let active = open && p.alpha() > 0.5;
-                        let r = ui.interact(
-                            rect,
-                            iid,
-                            if active {
-                                Sense::click()
-                            } else {
-                                Sense::hover()
-                            },
-                        );
+                        let r = press(ui, rect, iid, active, true);
                         let a = p.alpha();
                         let radii = Radii::all(shape::FULL);
                         let painter = ui.painter();

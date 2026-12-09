@@ -160,7 +160,8 @@ pub fn journal_hours(actual_min: f64) -> f64 {
     (tenths / 150) as f64 * 0.25
 }
 
-pub fn day_stats(d: &DayState, tz: i32, now: clock::Ts) -> DayStats {
+pub fn day_stats(d: &DayState, tz: impl Into<clock::TzSpec>, now: clock::Ts) -> DayStats {
+    let tz = tz.into();
     let iso = |t: clock::Ts| clock::iso(t, tz);
     let blocks: Vec<BlockStats> = d
         .plan
@@ -313,6 +314,66 @@ pub fn week_monday(date: chrono::NaiveDate) -> chrono::NaiveDate {
     date - chrono::Duration::days(date.weekday().num_days_from_monday() as i64)
 }
 
+/// Normalize a block name to its subject group so numbered splits of one subject
+/// ("Экстернат 1", "Экстернат 2", "Математика (2)", "Math #2", "Math part 2") merge
+/// cleanly in weekly and trend summaries while preserving names like "CS 101", "B2", or "Физика 10 класс".
+pub fn subject_group_name(raw: &str) -> &str {
+    fn trim_sep(b: &str) -> &str {
+        b.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '·' | ':'))
+    }
+    fn valid_base(b: &str) -> bool {
+        let b = trim_sep(b);
+        let mut chars = b.chars();
+        let long_enough = chars.next().is_some() && chars.next().is_some();
+        long_enough && !b.chars().last().is_some_and(|c| c.is_ascii_digit())
+    }
+    fn is_small_num(tok: &str) -> bool {
+        let t = tok.trim_start_matches(['#', '№']);
+        (1..=2).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit()) && t.parse::<u32>().is_ok_and(|n| n >= 1)
+    }
+    fn strip_part_word(b: &str) -> &str {
+        let b = trim_sep(b);
+        if let Some((head, tail)) = b.rsplit_once(char::is_whitespace) {
+            let tl = tail.trim_end_matches('.').to_lowercase();
+            if matches!(tl.as_str(), "ч" | "часть" | "pt" | "part") && valid_base(head) {
+                return trim_sep(head);
+            }
+        }
+        b
+    }
+
+    let s = raw.trim();
+    if s.is_empty() {
+        return s;
+    }
+
+    // Parenthesized trailing block number: "Математика (2)"
+    if let Some(inner_rest) = s.strip_suffix(')') {
+        if let Some((head, num)) = inner_rest.rsplit_once('(') {
+            if is_small_num(num.trim()) && valid_base(head) {
+                return strip_part_word(head);
+            }
+        }
+    }
+
+    // Whitespace-separated trailing number: "Экстернат 1", "Экстернат #2", "Экстернат №3", "Экстернат — 2"
+    if let Some((head, tail)) = s.rsplit_once(char::is_whitespace) {
+        if is_small_num(tail) && valid_base(head) {
+            return strip_part_word(head);
+        }
+        // Compact Cyrillic/English part suffix without inner space: "Экстернат ч.2" / "Math pt.2"
+        let tl = tail.to_lowercase();
+        for prefix in ["ч.", "pt."] {
+            if let Some(rest) = tl.strip_prefix(prefix) {
+                if is_small_num(rest) && valid_base(head) {
+                    return trim_sep(head);
+                }
+            }
+        }
+    }
+    s
+}
+
 /// Build the week starting at `monday` from the stats of whatever days of it have a log.
 pub fn week_stats(monday: chrono::NaiveDate, days: &[DayStats]) -> WeekStats {
     let dates: Vec<String> = (0..7).map(|i| (monday + chrono::Duration::days(i)).format("%Y-%m-%d").to_string()).collect();
@@ -322,11 +383,12 @@ pub fn week_stats(monday: chrono::NaiveDate, days: &[DayStats]) -> WeekStats {
         let Some(col) = dates.iter().position(|x| *x == d.date) else { continue };
         actual += d.actual_min;
         for b in &d.blocks {
-            let key = b.name.trim().to_lowercase();
+            let group = subject_group_name(&b.name);
+            let key = group.to_lowercase();
             let i = match subjects.iter().position(|s| s.name.to_lowercase() == key) {
                 Some(i) => i,
                 None => {
-                    subjects.push(WeekSubject { name: b.name.trim().to_string(), hours: [0.0; 7], total: 0.0 });
+                    subjects.push(WeekSubject { name: group.to_string(), hours: [0.0; 7], total: 0.0 });
                     subjects.len() - 1
                 }
             };
@@ -386,7 +448,7 @@ pub fn week_tsv(w: &WeekStats) -> String {
     out
 }
 
-fn breaks(d: &DayState, now: clock::Ts, tz: i32) -> Vec<BreakStats> {
+fn breaks(d: &DayState, now: clock::Ts, tz: clock::TzSpec) -> Vec<BreakStats> {
     let iso = |t: clock::Ts| clock::iso(t, tz);
     // A lunch from before 0.3 shows up as an "Обед" segment.
     let legacy = d.lunch.iter().map(|l| {
@@ -471,10 +533,288 @@ pub fn to_csv(days: &[DayStats]) -> String {
     out
 }
 
+/// One week bar for the Journal Trends chart.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WeekBar {
+    pub week_start: String,
+    pub journal_hours: f64,
+    pub actual_min: f64,
+    pub study_days: u32,
+    pub emergencies: usize,
+}
+
+/// One day tile for the 28-day rhythm strip.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DayBar {
+    pub date: String,
+    pub actual_min: f64,
+    pub planned_min: u32,
+    pub emergencies: usize,
+    pub kind: DayKind,
+    pub started: bool,
+}
+
+/// Subject aggregate across a trends window.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SubjectTotal {
+    pub name: String,
+    pub actual_min: f64,
+    pub journal_hours: f64,
+    pub share: f32,
+}
+
+/// One end-of-block reflection note across days.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct NoteEntry {
+    pub date: String,
+    pub block: String,
+    pub note: String,
+    pub actual_min: f64,
+}
+
+/// Habit & focus analytics over a slice of saved days.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TrendsStats {
+    pub total_actual_min: f64,
+    pub total_journal_hours: f64,
+    pub study_days: u32,
+    pub avg_study_min: f64,
+    pub clean_streak: u32,
+    pub best_clean_streak: u32,
+    pub total_emergencies: usize,
+    pub autolock_count: u32,
+    pub avg_start_delay_min: Option<f64>,
+    pub weekly_bars: Vec<WeekBar>,
+    pub daily_bars: Vec<DayBar>,
+    pub subjects: Vec<SubjectTotal>,
+    pub notes: Vec<NoteEntry>,
+}
+
+/// Build multi-week habit trends from `days` (in any order). `window_days`: `Some(30)` / `Some(90)` / `None` (all time).
+pub fn trends_stats(today: chrono::NaiveDate, days: &[DayStats], window_days: Option<usize>) -> TrendsStats {
+    use std::collections::HashMap;
+    let cutoff = window_days.map(|n| today - chrono::Duration::days(n.saturating_sub(1) as i64));
+
+    let mut by_date: HashMap<chrono::NaiveDate, &DayStats> = HashMap::new();
+    let mut parsed: Vec<(chrono::NaiveDate, &DayStats)> = vec![];
+    for d in days {
+        if let Ok(dt) = chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d") {
+            if dt <= today {
+                by_date.insert(dt, d);
+                if cutoff.is_none_or(|c| dt >= c) {
+                    parsed.push((dt, d));
+                }
+            }
+        }
+    }
+    parsed.sort_by_key(|(dt, _)| *dt);
+
+    let mut total_actual_min = 0.0;
+    let mut total_journal_hours = 0.0;
+    let mut study_days: u32 = 0;
+    let mut total_emergencies: usize = 0;
+    let mut autolock_count: u32 = 0;
+    let mut delay_sum: f64 = 0.0;
+    let mut delay_n: u32 = 0;
+    let mut best_clean_streak: u32 = 0;
+    let mut cur_clean: u32 = 0;
+    let mut subj_map: Vec<(String, String, f64, f64)> = vec![];
+    let mut notes: Vec<NoteEntry> = vec![];
+
+    for (_, d) in &parsed {
+        let studied = d.started_at.is_some() || d.actual_min > 0.0;
+        total_actual_min += d.actual_min;
+        total_journal_hours += d.journal_total;
+        total_emergencies += d.emergency_count;
+        if let Some(a) = &d.autolock {
+            autolock_count += 1;
+            if let Some(del) = a.start_delay_min {
+                delay_sum += del as f64;
+                delay_n += 1;
+            }
+        }
+        if studied {
+            study_days += 1;
+            if d.emergency_count == 0 {
+                cur_clean += 1;
+                best_clean_streak = best_clean_streak.max(cur_clean);
+            } else {
+                cur_clean = 0;
+            }
+        }
+        for b in &d.blocks {
+            if b.actual_min > 0.0 {
+                let group = subject_group_name(&b.name);
+                let key = group.to_lowercase();
+                if let Some(slot) = subj_map.iter_mut().find(|s| s.0 == key) {
+                    slot.2 += b.actual_min;
+                    slot.3 += b.journal_hours;
+                } else {
+                    subj_map.push((key, group.to_string(), b.actual_min, b.journal_hours));
+                }
+            }
+            if let Some(n) = b.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                notes.push(NoteEntry {
+                    date: d.date.clone(),
+                    block: b.name.clone(),
+                    note: n.to_string(),
+                    actual_min: b.actual_min,
+                });
+            }
+        }
+    }
+    notes.reverse();
+
+    let clean_streak = cur_clean;
+    let avg_study_min = if study_days > 0 { ((total_actual_min / study_days as f64) * 10.0).round() / 10.0 } else { 0.0 };
+    let avg_start_delay_min = (delay_n > 0).then(|| ((delay_sum / delay_n as f64) * 10.0).round() / 10.0);
+
+    // Weekly bars: last 8 weeks for <= 30d, 12 weeks otherwise (ending on today's week).
+    let weeks_n: i64 = match window_days {
+        Some(n) if n <= 35 => 8,
+        _ => 12,
+    };
+    let this_mon = week_monday(today);
+    let mut weekly_bars = Vec::with_capacity(weeks_n as usize);
+    for w in (0..weeks_n).rev() {
+        let mon = this_mon - chrono::Duration::days(w * 7);
+        let mut actual = 0.0;
+        let mut journal = 0.0;
+        let mut sdays = 0u32;
+        let mut emg = 0usize;
+        for i in 0..7 {
+            let dt = mon + chrono::Duration::days(i);
+            if let Some(d) = by_date.get(&dt) {
+                actual += d.actual_min;
+                journal += d.journal_total;
+                emg += d.emergency_count;
+                if d.started_at.is_some() || d.actual_min > 0.0 {
+                    sdays += 1;
+                }
+            }
+        }
+        weekly_bars.push(WeekBar {
+            week_start: mon.format("%Y-%m-%d").to_string(),
+            journal_hours: (journal * 100.0).round() / 100.0,
+            actual_min: (actual * 10.0).round() / 10.0,
+            study_days: sdays,
+            emergencies: emg,
+        });
+    }
+
+    // Daily rhythm strip: last 28 days ending on today.
+    let mut daily_bars = Vec::with_capacity(28);
+    for i in (0..28).rev() {
+        let dt = today - chrono::Duration::days(i);
+        if let Some(d) = by_date.get(&dt) {
+            daily_bars.push(DayBar {
+                date: d.date.clone(),
+                actual_min: d.actual_min,
+                planned_min: d.planned_min,
+                emergencies: d.emergency_count,
+                kind: d.kind,
+                started: d.started_at.is_some() || d.actual_min > 0.0,
+            });
+        } else {
+            daily_bars.push(DayBar {
+                date: dt.format("%Y-%m-%d").to_string(),
+                actual_min: 0.0,
+                planned_min: 0,
+                emergencies: 0,
+                kind: DayKind::Off,
+                started: false,
+            });
+        }
+    }
+
+    // Top subjects sorted by actual minutes descending.
+    subj_map.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    let total_subj: f64 = subj_map.iter().map(|s| s.2).sum();
+    let subjects: Vec<SubjectTotal> = subj_map
+        .into_iter()
+        .map(|(_, name, actual, jh)| SubjectTotal {
+            name,
+            actual_min: (actual * 10.0).round() / 10.0,
+            journal_hours: (jh * 100.0).round() / 100.0,
+            share: if total_subj > 0.0 { (actual / total_subj) as f32 } else { 0.0 },
+        })
+        .collect();
+
+    TrendsStats {
+        total_actual_min: (total_actual_min * 10.0).round() / 10.0,
+        total_journal_hours: (total_journal_hours * 100.0).round() / 100.0,
+        study_days,
+        avg_study_min,
+        clean_streak,
+        best_clean_streak,
+        total_emergencies,
+        autolock_count,
+        avg_start_delay_min,
+        weekly_bars,
+        daily_bars,
+        subjects,
+        notes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn subject_group_merges_numbered_blocks_and_preserves_codes() {
+        assert_eq!(subject_group_name("Экстернат 1"), "Экстернат");
+        assert_eq!(subject_group_name("Экстернат 2"), "Экстернат");
+        assert_eq!(subject_group_name("Экстернат 3"), "Экстернат");
+        assert_eq!(subject_group_name("Экстернат"), "Экстернат");
+        assert_eq!(subject_group_name("Математика 1"), "Математика");
+        assert_eq!(subject_group_name("Математика (2)"), "Математика");
+        assert_eq!(subject_group_name("Математика №2"), "Математика");
+        assert_eq!(subject_group_name("Математика — 2"), "Математика");
+        assert_eq!(subject_group_name("Математика часть 2"), "Математика");
+        assert_eq!(subject_group_name("Экстернат ч.2"), "Экстернат");
+        assert_eq!(subject_group_name("CS 101"), "CS 101");
+        assert_eq!(subject_group_name("Английский B2"), "Английский B2");
+        assert_eq!(subject_group_name("Физика 10 класс"), "Физика 10 класс");
+        assert_eq!(subject_group_name("A 1"), "A 1");
+    }
+
+    #[test]
+    fn trends_computes_streaks_subjects_and_notes() {
+        let mut c = Config::study_week();
+        let mut make = |date: &str, mins: i64, note: Option<&str>, emergency: bool| {
+            c.profiles.full.plan = vec![crate::day::PlanBlock::new("Math", 90)];
+            let dt = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+            let ts = clock::date_minute(dt, 180, 10 * 60);
+            let mut d = DayState::new(ts, &c);
+            d.start_day(ts, &c).unwrap();
+            d.progress[0].work_ms = mins * MIN;
+            d.progress[0].note = note.map(str::to_string);
+            if emergency {
+                d.emergencies.push(crate::day::Emergency { at: ts, until: ts + 10 * MIN, ended_early: false, notified: false });
+            }
+            day_stats(&d, 180, ts)
+        };
+        let days = vec![
+            make("2026-09-28", 90, Some("phone buzzed"), true),
+            make("2026-09-29", 60, Some("felt sharp"), false),
+            make("2026-09-30", 120, None, false),
+        ];
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
+        let tr = trends_stats(today, &days, Some(30));
+        assert_eq!(tr.study_days, 3);
+        assert_eq!(tr.total_emergencies, 1);
+        assert_eq!(tr.clean_streak, 2);
+        assert_eq!(tr.best_clean_streak, 2);
+        assert_eq!(tr.weekly_bars.len(), 8);
+        assert_eq!(tr.daily_bars.len(), 28);
+        assert_eq!(tr.subjects.len(), 1);
+        assert_eq!(tr.subjects[0].name, "Math");
+        assert_eq!(tr.notes.len(), 2);
+        assert_eq!(tr.notes[0].date, "2026-09-29");
+        assert_eq!(tr.notes[0].note, "felt sharp");
+    }
 
     #[test]
     fn journal_hours_round_down_to_quarters() {

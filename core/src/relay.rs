@@ -6,9 +6,11 @@
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
+use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::webpush::{b64, unb64};
 
@@ -117,6 +119,85 @@ pub fn assemble(bodies: &[(i64, String)]) -> Vec<(i64, String)> {
     done
 }
 
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+/// Constant-time byte slice equality (tokens, PINs, MACs).
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
+/// 32-byte AES-256-GCM / HMAC key derived from a paired Android device token.
+pub fn lan_key(token: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"clockmanage-lan-v1:");
+    h.update(token.as_bytes());
+    h.finalize().into()
+}
+
+/// 32-byte AES-256-GCM key derived from the 6-digit pairing PIN (protects the token during pairing).
+pub fn pair_lan_key(pin: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"clockmanage-pair-lan-v1:");
+    h.update(pin.trim().as_bytes());
+    h.finalize().into()
+}
+
+/// Android pairing v2: the PC's one-off P-256 key for the open PIN. Both sides mix an ECDH
+/// secret into the key, so a recording of the pairing can't be opened by trying every PIN.
+pub struct PairKey {
+    secret: p256::SecretKey,
+    /// The public point, uncompressed SEC1, base64url.
+    pub public: String,
+}
+
+impl PairKey {
+    pub fn new() -> Self {
+        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        let secret = p256::SecretKey::random(&mut OsRng);
+        let public = b64(secret.public_key().to_encoded_point(false).as_bytes());
+        Self { secret, public }
+    }
+
+    /// The AES-256-GCM key of this pairing with the phone's public point `phone` (base64url)
+    /// and the PIN typed there. `None` for a point that isn't on the curve.
+    pub fn shared(&self, phone: &str, pin: &str) -> Option<[u8; 32]> {
+        let peer = p256::PublicKey::from_sec1_bytes(&unb64(phone).ok()?).ok()?;
+        let z = p256::ecdh::diffie_hellman(self.secret.to_nonzero_scalar(), peer.as_affine());
+        Some(pair_v2_key(z.raw_secret_bytes(), &unb64(&self.public).ok()?, &unb64(phone).ok()?, pin))
+    }
+}
+
+impl Default for PairKey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// HKDF-SHA256 of the ECDH secret, salted with both public points (PC's first) and bound to the
+/// PIN. The phone derives the same (`LanCrypto.pairV2Key` in `Net.kt`).
+pub fn pair_v2_key(z: &[u8], pc_public: &[u8], phone_public: &[u8], pin: &str) -> [u8; 32] {
+    let salt = [pc_public, phone_public].concat();
+    let info = format!("clockmanage-pair-v2:{}", pin.trim());
+    let mut out = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(Some(&salt), z).expand(info.as_bytes(), &mut out).expect("hkdf length");
+    out
+}
+
+/// Hex HMAC-SHA256 authenticating a LAN request without sending the raw token over Wi-Fi.
+pub fn lan_mac(key: &[u8; 32], method: &str, path: &str, ts_sec: i64, body: &[u8]) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac key");
+    mac.update(method.as_bytes());
+    mac.update(b"\n");
+    mac.update(path.as_bytes());
+    mac.update(b"\n");
+    mac.update(ts_sec.to_string().as_bytes());
+    mac.update(b"\n");
+    mac.update(&Sha256::digest(body));
+    hex(&mac.finalize().into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +208,35 @@ mod tests {
         let s = seal(&key, "диета: без сахара".as_bytes());
         assert_eq!(open(&key, &s).unwrap(), "диета: без сахара".as_bytes());
         assert!(open(&random(32), &s).is_err());
+    }
+
+    #[test]
+    fn lan_crypto_round_trip_and_mac() {
+        let key = lan_key("abcdef0123456789");
+        let s = seal(&key, br#"{"action":"emergency","phrase":"secret"}"#);
+        assert_eq!(open(&key, &s).unwrap(), br#"{"action":"emergency","phrase":"secret"}"#);
+        let m1 = lan_mac(&key, "POST", "/api/action", 1_700_000_000, s.as_bytes());
+        let m2 = lan_mac(&key, "POST", "/api/action", 1_700_000_000, s.as_bytes());
+        let m3 = lan_mac(&key, "POST", "/api/action", 1_700_000_001, s.as_bytes());
+        assert!(ct_eq(m1.as_bytes(), m2.as_bytes()));
+        assert!(!ct_eq(m1.as_bytes(), m3.as_bytes()));
+        assert_eq!(sha256_hex(b"hello").len(), 64);
+    }
+
+    #[test]
+    fn pair_v2_both_sides_derive_one_key_bound_to_the_pin() {
+        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        let pc = PairKey::new();
+        // The phone's side, as Net.kt does it: its own key, ECDH with the PC's point.
+        let phone = p256::SecretKey::random(&mut OsRng);
+        let phone_pub = phone.public_key().to_encoded_point(false);
+        let pc_point = p256::PublicKey::from_sec1_bytes(&unb64(&pc.public).unwrap()).unwrap();
+        let z = p256::ecdh::diffie_hellman(phone.to_nonzero_scalar(), pc_point.as_affine());
+        let on_phone = pair_v2_key(z.raw_secret_bytes(), &unb64(&pc.public).unwrap(), phone_pub.as_bytes(), "123456");
+        let phone_b64 = b64(phone_pub.as_bytes());
+        assert_eq!(pc.shared(&phone_b64, "123456"), Some(on_phone));
+        assert_ne!(pc.shared(&phone_b64, "123457"), Some(on_phone));
+        assert_eq!(pc.shared("bm90IGEgcG9pbnQ", "123456"), None);
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! AppImage replaces its own file when it installs by itself, a .deb installs through pkexec when
 //! the user presses "Restart and update".
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -26,6 +27,8 @@ const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY_MS: Ts = 6 * 3600 * 1000;
 /// An automatic install waits for this long without keyboard or mouse input.
 const AWAY_MS: u64 = 5 * 60 * 1000;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const META_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// A newer release: its version, the package to download and its signature.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,9 +41,9 @@ struct Release {
 #[derive(Default)]
 pub struct Updates {
     status: Mutex<UpdateStatus>,
-    /// The release found, with the package downloaded and verified (Windows). Linux: without it
-    /// until `install` (an AppImage is about 80 MB).
-    ready: Mutex<Option<(Release, Option<Vec<u8>>)>>,
+    /// The release found, with the verified package staged on disk in the app's private updates
+    /// directory (Windows). Linux: staged only during `install` (an AppImage is ~80 MB).
+    ready: Mutex<Option<(Release, Option<PathBuf>)>>,
     busy: Mutex<bool>,
     /// `by_itself()`, refreshed by the updater thread: on Linux it asks the desktop for the idle
     /// time, too slow for every snapshot.
@@ -77,19 +80,44 @@ impl Updates {
     }
 }
 
-/// The app's HTTP client (the updater, the Meals photos).
+/// Shared HTTP client from the backend (avoids spinning up a second TLS/connection pool).
 pub fn http() -> &'static reqwest::blocking::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        reqwest::blocking::Client::builder()
-            .user_agent(concat!("ClockManage/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(20))
-            // A package of 80 MB on a slow line.
-            .timeout(Duration::from_secs(30 * 60))
-            .build()
-            .expect("http client")
-    })
+    clockmanage_backend::meals::http_client()
+}
+
+/// Private staging folder inside ClockManage's own data directory (never world-writable `/tmp`).
+fn updates_dir(shared: &Shared) -> Result<PathBuf, String> {
+    let dir = shared.store.dir.join("updates");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir)
+}
+
+/// Remove any leftover installer files from previous runs.
+fn cleanup_stale(shared: &Shared) {
+    let dir = shared.store.dir.join("updates");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(80)
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') {
+        "ClockManage-update".to_owned()
+    } else {
+        clean
+    }
 }
 
 /// Restarting now loses nothing: no day or single timer runs and nothing is blocked.
@@ -119,6 +147,7 @@ pub fn spawn(u: EguiUpdater, shared: Arc<Shared>) {
     std::thread::Builder::new()
         .name("updater".into())
         .spawn(move || {
+            cleanup_stale(&shared);
             refresh(&u, &shared);
             std::thread::sleep(FIRST_CHECK);
             let mut last_check: Ts = 0;
@@ -144,7 +173,7 @@ pub fn spawn(u: EguiUpdater, shared: Arc<Shared>) {
         .expect("spawn updater");
 }
 
-/// Look for a newer release and download it (Windows). `manual`: the user pressed "Check now".
+/// Look for a newer release and stage it on disk (Windows). `manual`: the user pressed "Check now".
 fn check(u: &Updates, shared: &Arc<Shared>, manual: bool) {
     {
         let mut busy = lock(&u.busy);
@@ -163,16 +192,16 @@ fn check(u: &Updates, shared: &Arc<Shared>, manual: bool) {
                 s.state = "downloading";
                 s.version = Some(r.version.clone());
             });
-            download(&r).map(|bytes| Some((r, Some(bytes))))
+            download_to_disk(shared, &r).map(|path| Some((r, Some(path))))
         }
         other => Ok(other.map(|r| (r, None))),
     });
     let now = clock::now_ts();
     match res {
-        Ok(Some((release, bytes))) => {
+        Ok(Some((release, staged))) => {
             let version = release.version.clone();
-            let state = if bytes.is_some() { "ready" } else { "available" };
-            *lock(&u.ready) = Some((release, bytes));
+            let state = if staged.is_some() { "ready" } else { "available" };
+            *lock(&u.ready) = Some((release, staged));
             u.set(shared, |s| {
                 s.state = state;
                 s.version = Some(version.clone());
@@ -205,7 +234,7 @@ fn check(u: &Updates, shared: &Arc<Shared>, manual: bool) {
 
 /// The release in `latest.json`, if it is newer than this build and has a package for us.
 fn find() -> Result<Option<Release>, String> {
-    let res = http().get(LATEST).send().map_err(|e| e.to_string())?;
+    let res = http().get(LATEST).timeout(META_TIMEOUT).send().map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(res.status().to_string());
     }
@@ -245,15 +274,35 @@ fn newer(a: &str, b: &str) -> bool {
     parse(a) > parse(b)
 }
 
-/// The package, checked against the release's signature.
-fn download(r: &Release) -> Result<Vec<u8>, String> {
-    let res = http().get(&r.url).send().map_err(|e| e.to_string())?;
+/// Stream the package directly into the private `updates/` dir (unique, non-predictable filename)
+/// and verify its minisign signature before returning the path. Deletes the file on any failure.
+fn download_to_disk(shared: &Shared, r: &Release) -> Result<PathBuf, String> {
+    let dir = updates_dir(shared)?;
+    let mut res = http().get(&r.url).timeout(DOWNLOAD_TIMEOUT).send().map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(res.status().to_string());
     }
-    let bytes = res.bytes().map_err(|e| e.to_string())?.to_vec();
-    verify(&bytes, &r.signature, PUBKEY)?;
-    Ok(bytes)
+    let raw_name = r.url.rsplit('/').next().unwrap_or("ClockManage-update");
+    let safe_name = sanitize_filename(raw_name);
+    let nonce = clockmanage_core::relay::new_link().up;
+    let path = dir.join(format!("{}-{}-{safe_name}", sanitize_filename(&r.version), &nonce[..10]));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
+    if let Err(e) = std::io::copy(&mut res, &mut file).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e.to_string());
+    }
+    drop(file);
+    if let Err(e) = verify_file(&path, &r.signature, PUBKEY) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+fn verify_file(path: &Path, signature: &str, pubkey: &str) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    verify(&data, signature, pubkey)
 }
 
 /// minisign: both the key and the signature come base64-encoded, as the release tooling writes
@@ -274,32 +323,39 @@ fn install(u: &Updates, shared: &Arc<Shared>, auto: bool) -> Result<(), String> 
     if !safe_to_restart(shared) {
         return Err(tr("updater_the_update_installs_after_the_study").into());
     }
-    let Some((release, bytes)) = lock(&u.ready).take() else {
+    let Some((release, staged)) = lock(&u.ready).take() else {
         return Err(tr("updater_no_downloaded_update").into());
     };
-    let bytes = match bytes {
-        Some(b) => b,
-        // Linux: the check found the version only, so the package downloads now. `busy` keeps
-        // the 6-hourly check out meanwhile.
+    let path = match staged.filter(|p| p.exists()) {
+        Some(p) => {
+            // Re-verify right before executing so nothing modified the staged file while idle.
+            if let Err(e) = verify_file(&p, &release.signature, PUBKEY) {
+                let _ = std::fs::remove_file(&p);
+                return Err(keep(u, shared, release, tr!("settings_update_failed", error = e)));
+            }
+            p
+        }
+        // Linux (or missing staged file): download and verify onto disk now.
         None => {
             *lock(&u.busy) = true;
             u.set(shared, |s| {
                 s.state = "downloading";
                 s.version = Some(release.version.clone());
             });
-            let res = download(&release);
+            let res = download_to_disk(shared, &release);
             *lock(&u.busy) = false;
             match res {
                 // The download took a while: a day may have started or the user come back.
-                Ok(_) if !safe_to_restart(shared) || (auto && !user_away(shared)) => {
+                Ok(p) if !safe_to_restart(shared) || (auto && !user_away(shared)) => {
+                    let _ = std::fs::remove_file(&p);
                     return Err(keep(u, shared, release, tr("updater_the_update_installs_after_the_study").into()));
                 }
-                Ok(b) => b,
+                Ok(p) => p,
                 Err(e) => return Err(keep(u, shared, release, tr!("settings_update_failed", error = e))),
             }
         }
     };
-    match apply(&release, &bytes) {
+    match apply(&path) {
         Ok(()) => {
             // Lets go of the block list and the MCP port; the new version takes them over.
             let _ = shared.quit();
@@ -307,29 +363,28 @@ fn install(u: &Updates, shared: &Arc<Shared>, auto: bool) -> Result<(), String> 
         }
         Err(e) => {
             log::warn!("update install: {e}");
+            let _ = std::fs::remove_file(&path);
             Err(keep(u, shared, release, tr!("settings_update_failed", error = e)))
         }
     }
 }
 
-/// Keep the release found when it didn't install, but not its bytes: the next try downloads it
-/// again.
+/// Keep the release found when it didn't install, without holding a staged file: the next try
+/// downloads it again.
 fn keep(u: &Updates, shared: &Shared, release: Release, message: String) -> String {
     *lock(&u.ready) = Some((release, None));
     u.set(shared, |s| s.state = "available");
     message
 }
 
-/// Put the new version in place and start it in the tray.
-fn apply(release: &Release, bytes: &[u8]) -> Result<(), String> {
-    let name = release.url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("ClockManage-update");
-    let tmp: PathBuf = std::env::temp_dir().join(format!("clockmanage-{}-{name}", release.version));
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+/// Put the new version in place from the verified private file and start it in the tray.
+fn apply(staged: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         // The installer closes this app, installs over it and starts it again in the tray
         // (`/UPDATE`); started from here it keeps our admin rights, so no UAC prompt.
-        std::process::Command::new(&tmp).args(["/S", "/UPDATE"]).spawn().map_err(|e| e.to_string())?;
+        // Next startup cleans up `updates/`.
+        std::process::Command::new(staged).args(["/S", "/UPDATE"]).spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
     #[cfg(target_os = "linux")]
@@ -338,16 +393,16 @@ fn apply(release: &Release, bytes: &[u8]) -> Result<(), String> {
         if let Some(own) = clockmanage_backend::system::own_appimage() {
             // Replace our own file, then start the new one in the tray.
             let next = own.with_extension("new");
-            std::fs::copy(&tmp, &next).map_err(|e| e.to_string())?;
+            std::fs::copy(staged, &next).map_err(|e| e.to_string())?;
             std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             std::fs::rename(&next, &own).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(staged);
             std::process::Command::new(&own).arg("--background").spawn().map_err(|e| e.to_string())?;
             return Ok(());
         }
         // A .deb: pkexec asks for the password; the package's scripts restart the app.
-        let ok = std::process::Command::new("pkexec").arg("dpkg").arg("-i").arg(&tmp).status().map_err(|e| e.to_string())?.success();
-        let _ = std::fs::remove_file(&tmp);
+        let ok = std::process::Command::new("pkexec").arg("dpkg").arg("-i").arg(staged).status().map_err(|e| e.to_string())?.success();
+        let _ = std::fs::remove_file(staged);
         if !ok {
             return Err(tr("updater_the_package_didnt_install").into());
         }

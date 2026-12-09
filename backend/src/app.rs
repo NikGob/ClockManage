@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clockmanage_core::clock::{self, Ts, MIN};
 use clockmanage_core::chrono::{self, Datelike, NaiveDate};
-use clockmanage_core::config::{AgentSettings, DayKind, EditContext, NightStart, SchemeVariant, ThemeMode, MAX_PLAN_AHEAD_DAYS, MAX_TIME_OFF_DAYS, WEEKDAYS};
+use clockmanage_core::config::{AgentSettings, BlockList, DayKind, EditContext, NightStart, SchemeVariant, ThemeMode, MAX_PLAN_AHEAD_DAYS, MAX_TIME_OFF_DAYS, WEEKDAYS};
 use clockmanage_core::day::{fmt_change, fmt_day_min, fmt_min, same_name, worked_min, Event, Forecast, LockState, PlanBlock, QueuedSegment, SingleCfg};
 use clockmanage_core::stats::{self, DayStats};
 use clockmanage_core::view::{self, View};
@@ -78,6 +78,10 @@ pub struct Meta {
     pub phone: PhoneStatus,
     pub blocker_error: Option<String>,
     pub blocking_applied: bool,
+    /// Last disk write error (`config.json` / day log), shown in the problem banner so failures are never silent.
+    pub store_error: Option<String>,
+    /// Active browser without managed URL policies `(exe_name, display_name)` detected during a lock.
+    pub unmanaged_browser: Option<(String, String)>,
     pub sound: bool,
     pub overlay: bool,
     pub break_access: bool,
@@ -93,6 +97,7 @@ pub struct Meta {
     pub mini_contrast: bool,
     pub data_dir: String,
     pub tz_offset_min: i32,
+    pub tz: Option<String>,
     /// The interface language in force ("ru" | "en"): the setting, "auto" resolved.
     pub lang: &'static str,
     pub update: crate::UpdateStatus,
@@ -122,6 +127,8 @@ impl Shared {
                 phone: self.phone.status(&g.cfg, self.apk_dir.as_deref()),
                 blocker_error: blocker.error,
                 blocking_applied: blocker.active,
+                store_error: self.store.last_error(),
+                unmanaged_browser: blocker.unmanaged_browser,
                 sound: g.cfg.sound,
                 overlay: g.cfg.overlay,
                 break_access: g.cfg.break_access,
@@ -134,7 +141,8 @@ impl Shared {
                 variant: g.cfg.appearance.variant,
                 mini_contrast: g.cfg.appearance.mini_contrast,
                 data_dir: self.store.dir.display().to_string(),
-                tz_offset_min: g.cfg.tz_offset_min,
+                tz_offset_min: g.cfg.tz_offset_at(now),
+                tz: g.cfg.tz.clone(),
                 lang: clockmanage_core::i18n::get().key(),
                 update: self.updates.status(),
                 meals: g.cfg.meals.enabled,
@@ -165,6 +173,7 @@ impl Shared {
             (res, self.snapshot_locked(&g, now))
         };
         self.host.state(&snap);
+        self.phone.notify_state();
         self.update_tray(&snap.view);
         res
     }
@@ -597,7 +606,13 @@ fn tray_tooltip(v: &View) -> String {
 // ---------------- day rollover & ticker ----------------
 
 fn today_str(now: Ts, cfg: &Config) -> String {
-    clock::local_date(now, cfg.tz_offset_min).format("%Y-%m-%d").to_string()
+    clock::local_date(now, cfg.tz_spec()).format("%Y-%m-%d").to_string()
+}
+
+/// True only while a live phase is actively counting (not Idle, Done, or Paused): periodic
+/// crash-recovery saves run only then so an idle PC does not fsync every 10 seconds.
+fn day_ticking(day: &DayState) -> bool {
+    day.pause.is_none() && !matches!(day.phase, clockmanage_core::day::Phase::Idle | clockmanage_core::day::Phase::Done)
 }
 
 /// Load (or create) today's day, closing a day left open from an earlier date.
@@ -640,7 +655,7 @@ struct Want {
     /// For the "closed until …" notice.
     reason: String,
     focus_until: Option<Ts>,
-    tz: i32,
+    tz: clock::TzSpec,
 }
 
 #[derive(Default)]
@@ -687,10 +702,17 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
     loop {
         std::thread::sleep(Duration::from_millis(nap_ms as u64));
         let now = clock::now_ts();
-        let (events, snap, emit, want, resync) = {
+        let (events, snap, emit, notify_phone, want, resync) = {
             let mut g = shared.lock();
             let g = &mut *g;
             let resync = std::mem::take(&mut g.resync);
+            if g.cfg.tz.is_some() {
+                let off = g.cfg.tz_offset_at(now);
+                if g.cfg.tz_offset_min != off {
+                    g.cfg.tz_offset_min = off;
+                    g.force_emit = true;
+                }
+            }
             if !g.day.is_live(now, &g.cfg) {
                 g.day.finalize(now);
                 shared.store.save_day(&g.day);
@@ -703,7 +725,7 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
                 g.force_emit = true;
             }
             let events = g.day.tick(now, &g.cfg);
-            if !events.is_empty() || now - g.last_save > 10_000 {
+            if !events.is_empty() || (day_ticking(&g.day) && now - g.last_save > 10_000) {
                 shared.save_day(g, now);
             }
             let mut snap = shared.snapshot_locked(g, now);
@@ -720,7 +742,8 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
             let access = snap.view.lock.until.map(|u| u.rem_euclid(1000));
             let sec = (now - anchor).div_euclid(1000);
             let access_sec = access.map(|a| (now - a).div_euclid(1000)).unwrap_or(0);
-            let emit = g.force_emit || !events.is_empty() || sec != g.last_emit_sec || access_sec != g.last_access_sec;
+            let notify_phone = g.force_emit || !events.is_empty();
+            let emit = notify_phone || sec != g.last_emit_sec || access_sec != g.last_access_sec;
             g.force_emit = false;
             g.last_emit_sec = sec;
             g.last_access_sec = access_sec;
@@ -734,9 +757,9 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
                 restart_ff: g.cfg.restart_firefox,
                 reason: snap.view.lock.reason.clone(),
                 focus_until: snap.view.lock.focus_until,
-                tz: g.cfg.tz_offset_min,
+                tz: g.cfg.tz_spec(),
             };
-            (events, snap, emit, want, resync)
+            (events, snap, emit, notify_phone, want, resync)
         };
         {
             let (m, cv) = &*cell;
@@ -750,6 +773,9 @@ fn ticker(shared: Arc<Shared>, cell: HandoverCell) {
 
         if emit {
             shared.host.state(&snap);
+        }
+        if notify_phone {
+            shared.phone.notify_state();
         }
         if !events.is_empty() {
             shared.react(&events, &snap);
@@ -777,6 +803,7 @@ fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
     let mut last_kill: Ts = 0;
     let mut last_nope: Ts = 0;
     let mut last_tab_check: Ts = 0;
+    let mut last_ub_check: Ts = 0;
     let mut last_tab_hit: Option<(String, Ts)> = None;
     let mut last_beat: Ts = 0;
     let mut last_beat_blocked = false;
@@ -804,8 +831,9 @@ fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
             };
             let changed = {
                 let mut cur = shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner());
-                let changed = cur.error != status.error || cur.active != status.active;
-                *cur = status;
+                let prev_ub = if blocked { cur.unmanaged_browser.clone() } else { None };
+                let changed = cur.error != status.error || cur.active != status.active || cur.unmanaged_browser != prev_ub;
+                *cur = crate::blocker::Status { unmanaged_browser: prev_ub, ..status };
                 changed
             };
             if changed {
@@ -900,9 +928,42 @@ fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
         }
 
         // Foreground browser tab showing a blocked site -> wag a finger (once per site per 20 s).
+        // Also detect browsers whose URL policies ClockManage cannot write (DoH bypass risk).
         if blocked && now - last_tab_check >= 800 {
             last_tab_check = now;
-            let hit = shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).blocked_tab(&want.sites);
+            let (hit, unmanaged) = {
+                let b = shared.blocker.lock().unwrap_or_else(|e| e.into_inner());
+                (b.blocked_tab(&want.sites), b.unmanaged_browser())
+            };
+            let unmanaged = unmanaged.filter(|(exe, _)| !want.apps.iter().any(|a| a.eq_ignore_ascii_case(exe)));
+            if let Some(ub) = unmanaged {
+                let changed = {
+                    let mut cur = shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner());
+                    if cur.unmanaged_browser.as_ref() != Some(&ub) {
+                        cur.unmanaged_browser = Some(ub);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    shared.lock().force_emit = true;
+                }
+            } else if now - last_ub_check >= 5_000 {
+                // The warning stays while that browser runs (it may be just behind another
+                // window), and goes once it is closed.
+                last_ub_check = now;
+                let shown = shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner()).unmanaged_browser.clone();
+                let gone = shown.filter(|(exe, _)| !shared.blocker.lock().unwrap_or_else(|e| e.into_inner()).exe_running(exe));
+                if let Some((exe, _)) = gone {
+                    let mut cur = shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner());
+                    if cur.unmanaged_browser.as_ref().is_some_and(|(e, _)| *e == exe) {
+                        cur.unmanaged_browser = None;
+                        drop(cur);
+                        shared.lock().force_emit = true;
+                    }
+                }
+            }
             match hit {
                 Some(site) if last_tab_hit.as_ref().map(|(s, t)| s != &site || now - t > 20_000).unwrap_or(true) => {
                     last_tab_hit = Some((site.clone(), now));
@@ -911,6 +972,13 @@ fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
                     shared.nope(&tr!("app_site_after_studying", site = site));
                 }
                 _ => {}
+            }
+        } else if !blocked {
+            let mut cur = shared.blocker_status.lock().unwrap_or_else(|e| e.into_inner());
+            if cur.unmanaged_browser.is_some() {
+                cur.unmanaged_browser = None;
+                drop(cur);
+                shared.lock().force_emit = true;
             }
         }
     }
@@ -978,7 +1046,7 @@ impl McpHost for McpBridge {
     fn day_stats(&self, date: Option<&str>) -> Result<Value, String> {
         let now = clock::now_ts();
         let g = self.0.lock();
-        let tz = g.cfg.tz_offset_min;
+        let tz = g.cfg.tz_spec();
         let today = g.day.date.format("%Y-%m-%d").to_string();
         let stats = match date {
             None => stats::day_stats(&g.day, tz, now),
@@ -1112,7 +1180,7 @@ impl McpHost for McpBridge {
             "sites": g.cfg.blocklist.sites,
             "apps": g.cfg.blocklist.apps,
             "phone_apps": g.cfg.phone.apps,
-            "blocking": blocking_json(&lock, g.cfg.tz_offset_min),
+            "blocking": blocking_json(&lock, g.cfg.tz_spec()),
             "can_remove": !lock.base || g.cfg.agent_settings == AgentSettings::Always,
             "admin": self.0.admin,
         })
@@ -1415,7 +1483,7 @@ pub fn apply_finish(shared: &Arc<Shared>, name: Option<&str>, by: &str) -> Resul
             "planned_min": f.to_min,
             "now": v.phase.title,
             "phase": v.phase.kind,
-            "plan_forecast": forecast_json(&g.day.forecast(now, &g.cfg), g.cfg.tz_offset_min),
+            "plan_forecast": forecast_json(&g.day.forecast(now, &g.cfg), g.cfg.tz_spec()),
         });
         Ok((res, events))
     })?;
@@ -1434,7 +1502,7 @@ fn segment_minutes(shared: &Shared) -> (u32, u32) {
     g.day.segment().map(|r| (r.planned_min, r.prep_min)).unwrap_or((0, 0))
 }
 
-fn forecast_json(f: &Forecast, tz: i32) -> Value {
+fn forecast_json(f: &Forecast, tz: impl Into<clock::TzSpec>) -> Value {
     json!({
         "plan_left_min": (f.work_left_ms + MIN - 1) / MIN,
         "breaks_left_min": f.breaks_left_ms / MIN,
@@ -1473,7 +1541,7 @@ fn autolock_json(d: &DayState, cfg: &Config, now: Ts) -> Value {
     match view::AutoLockView::of(d, cfg, now) {
         Some(a) => json!({
             "time": a.time,
-            "at": clock::hm(a.at, cfg.tz_offset_min),
+            "at": clock::hm(a.at, cfg.tz_spec()),
             "on": a.on,
             "start_delay_min": a.start_delay_min,
         }),
@@ -1592,7 +1660,7 @@ pub fn apply_plan(shared: &Arc<Shared>, plan: Vec<PlanBlock>, close: &[bool], sa
             "locked": locked,
             "changes": changes,
             "changed": changes.iter().map(fmt_change).collect::<Vec<_>>(),
-            "plan_forecast": forecast_json(&g.day.forecast(now, &g.cfg), g.cfg.tz_offset_min),
+            "plan_forecast": forecast_json(&g.day.forecast(now, &g.cfg), g.cfg.tz_spec()),
         });
         Ok((res, changes, events))
     })?;
@@ -1609,7 +1677,8 @@ pub fn apply_plan(shared: &Arc<Shared>, plan: Vec<PlanBlock>, close: &[bool], sa
 
 /// One-off shift of today's day end from the UI or the agent.
 /// The lock as the agent sees it.
-fn blocking_json(l: &LockState, tz: i32) -> Value {
+fn blocking_json(l: &LockState, tz: impl Into<clock::TzSpec>) -> Value {
+    let tz = tz.into();
     json!({
         "active": l.blocked,
         "day_lock": l.base,
@@ -1642,7 +1711,7 @@ pub fn apply_blocklist(shared: &Arc<Shared>, remove: bool, sites: &[String], app
             "unchanged": ch.unchanged,
             "invalid": ch.invalid,
             "blocklist": { "sites": g.cfg.blocklist.sites, "apps": g.cfg.blocklist.apps },
-            "blocking": blocking_json(&lock, g.cfg.tz_offset_min),
+            "blocking": blocking_json(&lock, g.cfg.tz_spec()),
             "admin": shared.admin,
         });
         res[if remove { "removed" } else { "added" }] = json!({ "sites": ch.sites, "apps": ch.apps });
@@ -1663,7 +1732,7 @@ pub fn apply_blocklist(shared: &Arc<Shared>, remove: bool, sites: &[String], app
 pub fn apply_day_end(shared: &Arc<Shared>, time: &str, reason: Option<&str>, by: &str) -> Result<Value, String> {
     let (res, notice) = shared.mutate(|g, now| {
         let c = g.day.set_day_end(now, &g.cfg, time, reason, by)?;
-        let tz = g.cfg.tz_offset_min;
+        let tz = g.cfg.tz_spec();
         let changed = c.from_min != c.to_min;
         let lock = g.day.lock_state(now, &g.cfg);
         let res = json!({
@@ -1708,6 +1777,10 @@ pub fn get_config(s: S) -> Config {
     s.lock().cfg.clone()
 }
 
+pub fn default_sites() -> Vec<String> {
+    BlockList::default_sites()
+}
+
 pub fn save_config(s: S, cfg: Config) -> Result<Config, String> {
     apply_config(s, cfg)
 }
@@ -1737,6 +1810,9 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         // The iPhone link and the push keys change only through pairing.
         let i = &g.cfg.iphone;
         (cfg.iphone.link, cfg.iphone.subscription, cfg.iphone.vapid_key, cfg.iphone.relay_seen) = (i.link.clone(), i.subscription.clone(), i.vapid_key.clone(), i.relay_seen);
+        if cfg.tz.is_some() {
+            cfg.tz_offset_min = cfg.tz_offset_at(now);
+        }
         let free = by_agent && g.cfg.agent_settings == AgentSettings::Always;
         let ctx = EditContext { locked: g.day.base_lock(now, &g.cfg) && !free };
         g.cfg.check_update(&cfg, ctx)?;
@@ -2115,7 +2191,7 @@ pub fn list_days(s: S) -> Vec<DaySummary> {
     let now = clock::now_ts();
     let (tz, today) = {
         let g = s.lock();
-        (g.cfg.tz_offset_min, g.day.clone())
+        (g.cfg.tz_spec(), g.day.clone())
     };
     let today_str = today.date.format("%Y-%m-%d").to_string();
     let mut out = vec![];
@@ -2149,9 +2225,9 @@ pub fn day_stats(s: S, date: String) -> Result<DayStats, String> {
     let now = clock::now_ts();
     let g = s.lock();
     if g.day.date.format("%Y-%m-%d").to_string() == date {
-        return Ok(stats::day_stats(&g.day, g.cfg.tz_offset_min, now));
+        return Ok(stats::day_stats(&g.day, g.cfg.tz_spec(), now));
     }
-    let tz = g.cfg.tz_offset_min;
+    let tz = g.cfg.tz_spec();
     drop(g);
     let day = s.store.load_day(&date).ok_or(tr!("app_no_records_for_date", date = date))?;
     Ok(stats::day_stats(&day, tz, now))
@@ -2162,7 +2238,7 @@ pub fn week(shared: &Shared, date: Option<&str>) -> Result<(stats::WeekStats, St
     let now = clock::now_ts();
     let (tz, today, cfg) = {
         let g = shared.lock();
-        (g.cfg.tz_offset_min, g.day.clone(), g.cfg.clone())
+        (g.cfg.tz_spec(), g.day.clone(), g.cfg.clone())
     };
     let anchor = match date {
         Some(d) => clockmanage_core::chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").map_err(|_| tr("app_the_date_must_be_yyyy_mm"))?,
@@ -2183,6 +2259,45 @@ pub fn week(shared: &Shared, date: Option<&str>) -> Result<(stats::WeekStats, St
     Ok((w, tsv))
 }
 
+/// Habit & focus trends across saved days (`window_days`: Some(30), Some(90), or None for all time).
+pub fn trends_stats(s: S, window_days: Option<usize>) -> stats::TrendsStats {
+    let now = clock::now_ts();
+    let (tz, today) = {
+        let g = s.lock();
+        (g.cfg.tz_spec(), g.day.clone())
+    };
+    let today_str = today.date.format("%Y-%m-%d").to_string();
+    let mut dates = s.store.list_dates();
+    if !dates.contains(&today_str) {
+        dates.insert(0, today_str.clone());
+    }
+    // Load at least 12 weeks (84 days) so weekly bars stay populated even on a 30-day window.
+    let limit = match window_days {
+        Some(n) => n.max(90),
+        None => 3650,
+    };
+    let mut days = Vec::new();
+    for d in dates.into_iter().take(limit) {
+        let day = if d == today_str { Some(today.clone()) } else { s.store.load_day(&d) };
+        if let Some(day) = day {
+            days.push(stats::day_stats(&day, tz, now));
+        }
+    }
+    stats::trends_stats(today.date, &days, window_days)
+}
+
+/// Add a single app executable to the block list (used e.g. by the one-click unmanaged-browser banner).
+pub fn add_blocked_app(s: S, exe: String) -> Result<(), String> {
+    apply_blocklist(s, false, &[], &[exe.clone()], "ui")?;
+    let mut st = s.blocker_status.lock().unwrap_or_else(|e| e.into_inner());
+    if st.unmanaged_browser.as_ref().is_some_and(|(e, _)| e.eq_ignore_ascii_case(&exe)) {
+        st.unmanaged_browser = None;
+    }
+    drop(st);
+    s.lock().force_emit = true;
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct WeekView {
     week: stats::WeekStats,
@@ -2198,7 +2313,7 @@ pub fn export_log(s: S, format: String) -> Result<String, String> {
     let now = clock::now_ts();
     let (tz, today) = {
         let g = s.lock();
-        (g.cfg.tz_offset_min, g.day.clone())
+        (g.cfg.tz_spec(), g.day.clone())
     };
     let today_str = today.date.format("%Y-%m-%d").to_string();
     let mut days: Vec<DayStats> = vec![];

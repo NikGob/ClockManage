@@ -1,15 +1,42 @@
 //! Files on disk: config.json, days/YYYY-MM-DD.json (the log), exports.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use clockmanage_core::{Config, DayState};
 
 pub struct Store {
     pub dir: PathBuf,
+    /// Last write error of `config.json` and of the day log, kept apart: a good write of one
+    /// must not hide the other's failure.
+    config_error: Mutex<Option<String>>,
+    day_error: Mutex<Option<String>>,
 }
 
 fn bak_path(path: &Path) -> PathBuf {
     path.with_extension("bak")
+}
+
+/// Retry short-lived Windows sharing/access locks (antivirus, search indexer) when renaming.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let waits = [15u64, 40, 80, 150];
+    let mut last_err = None;
+    for attempt in 0..=waits.len() {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let transient = e.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+                if !transient || attempt == waits.len() {
+                    return Err(e);
+                }
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(waits[attempt]));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
 /// Survives a power cut: the new text reaches the disk (fsync) before it replaces the file,
@@ -20,18 +47,28 @@ pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
-    let tmp = path.with_extension("tmp");
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data.as_bytes())?;
-        f.sync_all()?;
+    // A temp file of its own per write: two writers of one file never share (and cut) it.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{seq}.tmp", std::process::id()));
+    let res = (|| {
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(data.as_bytes())?;
+            f.sync_all()?;
+        }
+        // A broken file never replaces the good backup. IgnoredAny validates JSON without allocating a DOM.
+        let current_ok = std::fs::read_to_string(path).is_ok_and(|s| serde_json::from_str::<serde::de::IgnoredAny>(&s).is_ok());
+        if current_ok {
+            rename_with_retry(path, &bak_path(path))?;
+        }
+        rename_with_retry(&tmp, path)
+    })();
+    if res.is_err() {
+        // A failed write leaves no stray temp file behind (each write has its own name).
+        let _ = std::fs::remove_file(&tmp);
     }
-    // A broken file never replaces the good backup.
-    let current_ok = std::fs::read_to_string(path).is_ok_and(|s| serde_json::from_str::<serde_json::Value>(&s).is_ok());
-    if current_ok {
-        std::fs::rename(path, bak_path(path))?;
-    }
-    std::fs::rename(&tmp, path)
+    res
 }
 
 /// The file, or its `.bak` when the file is missing or broken. A broken file with nothing to
@@ -53,7 +90,18 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(dir.join("days"));
-        Self { dir }
+        Self { dir, config_error: Mutex::new(None), day_error: Mutex::new(None) }
+    }
+
+    /// The write errors still standing (config first), joined.
+    pub fn last_error(&self) -> Option<String> {
+        let get = |m: &Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let all: Vec<String> = [get(&self.config_error), get(&self.day_error)].into_iter().flatten().collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    fn record(slot: &Mutex<Option<String>>, res: std::io::Result<()>) {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = res.err().map(|e| e.to_string());
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -74,8 +122,9 @@ impl Store {
     }
 
     pub fn save_config(&self, cfg: &Config) {
-        if let Ok(s) = serde_json::to_string_pretty(cfg) {
-            let _ = write_atomic(&self.config_path(), &s);
+        match serde_json::to_string_pretty(cfg) {
+            Ok(s) => Self::record(&self.config_error, write_atomic(&self.config_path(), &s)),
+            Err(e) => Self::record(&self.config_error, Err(std::io::Error::other(e))),
         }
     }
 
@@ -88,8 +137,9 @@ impl Store {
     }
 
     pub fn save_day(&self, day: &DayState) {
-        if let Ok(s) = serde_json::to_string_pretty(day) {
-            let _ = write_atomic(&self.day_path(&day.date.format("%Y-%m-%d").to_string()), &s);
+        match serde_json::to_string_pretty(day) {
+            Ok(s) => Self::record(&self.day_error, write_atomic(&self.day_path(&day.date.format("%Y-%m-%d").to_string()), &s)),
+            Err(e) => Self::record(&self.day_error, Err(std::io::Error::other(e))),
         }
     }
 

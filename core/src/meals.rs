@@ -10,11 +10,16 @@ use serde_json::json;
 
 use crate::clock::Ts;
 use crate::i18n::tr;
+use crate::tr;
 use crate::relay::Link;
 use crate::webpush::{Subscription, MAX_PLAINTEXT};
 
 /// The MCP tools the agent may call: the meal ones only.
 pub const AGENT_TOOLS: &str = "mcp__clockmanage__get_diet mcp__clockmanage__food_search mcp__clockmanage__food_menu mcp__clockmanage__set_meal_options";
+/// What Claude Code is asked to use. Its default and the `sonnet` alias still name
+/// `claude-sonnet-4-5-20250929`, retired on 2026-11-30: the API answers 404 and the pick dies.
+/// The full id is sent as-is; an alias would keep asking for the retired model.
+pub const CLAUDE_MODEL: &str = "claude-sonnet-5-5";
 /// The command of 0.5 builds, before the agent picker: a config holding it means Claude Code.
 const OLD_DEFAULT_AGENT: &str = "claude -p --mcp-config \"{mcp_config}\" --strict-mcp-config --allowedTools \"mcp__clockmanage__get_diet mcp__clockmanage__wolt_search mcp__clockmanage__wolt_menu mcp__clockmanage__set_meal_options\"";
 pub const MAX_KM: f64 = 15.0;
@@ -267,6 +272,16 @@ pub fn push_payload(p: &Picks, title: &str) -> String {
     out
 }
 
+/// What to show when the agent exits without offering picks. A retired model comes back as a
+/// raw API 404; that is said in words.
+pub fn agent_gave_up(output: &str) -> String {
+    if output.contains("not_found_error") && output.contains("model") {
+        tr("meals_claudes_model_is_no_longer_available").to_string()
+    } else {
+        tr!("meals_the_agent_ended_without_picks", output = output)
+    }
+}
+
 /// What the agent is told before a meal (English: the model reads it).
 pub fn agent_prompt(meal: &str, kind: &str, lang: &str) -> String {
     let when = if meal.is_empty() { "now".to_string() } else { format!("at {meal}") };
@@ -320,6 +335,15 @@ mod tests {
         assert_eq!([kind_at(8 * 60), kind_at(11 * 60), kind_at(15 * 60 + 59), kind_at(19 * 60)], ["breakfast", "lunch", "lunch", "dinner"]);
         assert!(agent_prompt("", "breakfast", "ru").contains("wants breakfast now"));
         assert!(agent_prompt("13:00", "lunch", "en").contains("Never pick drinks"));
+    }
+
+    #[test]
+    fn a_retired_model_is_said_in_words() {
+        let raw = r#"API Error 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-4-5-20250929"}}"#;
+        assert_eq!(agent_gave_up(raw), "Модель Claude больше недоступна. Обновите Claude Code и подберите ещё раз.");
+        let other = agent_gave_up("stopped");
+        assert!(other.contains("stopped"));
+        assert!(!other.contains("недоступна"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod dialogs;
 pub mod log;
 pub mod meals;
 pub mod plan;
+pub mod segmented;
 pub mod settings;
 pub mod today;
 

@@ -2,7 +2,8 @@
 //! square, corners that morph on press, toggles that change shape and colour.
 
 use egui::{
-    Color32, Id, Rect, Response, Sense, Stroke, Ui, Vec2, Widget, text::LayoutJob, vec2,
+    Color32, Id, LayerId, PointerButton, Rect, Response, Sense, Stroke, Ui, Vec2, Widget,
+    text::LayoutJob, vec2,
 };
 
 use super::{anim, paint, paint::Radii};
@@ -313,6 +314,186 @@ pub(crate) fn hit_rect(visual: Rect) -> Rect {
     visual.expand2(grow)
 }
 
+/// The visuals laid out through [`hit_area`] / [`obstacle`]: last pass's and this pass's.
+#[derive(Clone, Default)]
+struct Visuals {
+    pass: u64,
+    prev: Vec<(LayerId, Id, Rect)>,
+    cur: Vec<(LayerId, Id, Rect)>,
+}
+
+/// [`hit_rect`] that never overlaps a neighbour or steals its clicks.
+///
+/// Choice: expand small targets toward 48 dp only into available space,
+/// clamping halfway to any neighbouring control in the same layer (using
+/// controls already laid out this pass plus remaining controls from the
+/// previous pass). Two adjacent small buttons split any gap between them and
+/// never extend over each other's visual rect, regardless of layout order.
+pub(crate) fn hit_area(ui: &Ui, id: Id, visual: Rect) -> Rect {
+    record_visual(ui, id, visual, true)
+}
+
+/// Records a non-expanding control's visual rect so adjacent small buttons do
+/// not expand their 48 dp hit areas onto it.
+pub(crate) fn obstacle(ui: &Ui, id: Id, visual: Rect) {
+    let _ = record_visual(ui, id, visual, false);
+}
+
+fn record_visual(ui: &Ui, id: Id, visual: Rect, expand: bool) -> Rect {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    let pass = ctx.cumulative_pass_nr();
+    let key = Id::new("md3e-hit-visuals").with(ctx.viewport_id());
+    let full = if expand { hit_rect(visual) } else { visual };
+    let (hit, needs_repaint) = ctx.data_mut(|d| {
+        let v = d.get_temp_mut_or_default::<Visuals>(key);
+        if v.pass != pass {
+            v.prev = std::mem::take(&mut v.cur);
+            v.pass = pass;
+        }
+        let had_prev = expand && v.prev.iter().any(|(l, o, _)| *l == layer && *o == id);
+        let hit = if full == visual {
+            full
+        } else {
+            let cur_others = v
+                .cur
+                .iter()
+                .filter(|(l, o, _)| *l == layer && *o != id)
+                .map(|(_, _, r)| *r);
+            let prev_others = v
+                .prev
+                .iter()
+                .filter(|(l, o, _)| {
+                    *l == layer
+                        && *o != id
+                        && !v.cur.iter().any(|(cl, co, _)| *cl == layer && *co == *o)
+                })
+                .map(|(_, _, r)| *r);
+            clamp_hit(visual, full, cur_others.chain(prev_others))
+        };
+        v.cur.push((layer, id, visual));
+        (hit, expand && !had_prev && full != visual)
+    });
+    if needs_repaint {
+        // One pass so any earlier sibling sees this rect in `prev` before pointer hits land.
+        ctx.request_repaint();
+    }
+    hit
+}
+
+/// Cuts `hit` (grown around `visual`) back to halfway between `visual` and
+/// each of `others` that lies beside it.
+fn clamp_hit(visual: Rect, mut hit: Rect, others: impl Iterator<Item = Rect>) -> Rect {
+    for o in others {
+        // Not in the way, or overlapping the visual itself (a row, a background).
+        if !o.intersects(hit) || visual.intersect(o).is_positive() {
+            continue;
+        }
+        let gaps = [
+            visual.min.x - o.max.x,
+            o.min.x - visual.max.x,
+            visual.min.y - o.max.y,
+            o.min.y - visual.max.y,
+        ];
+        let mut side = 0;
+        for (i, g) in gaps.iter().enumerate() {
+            if *g > gaps[side] {
+                side = i;
+            }
+        }
+        let half = gaps[side].max(0.0) * 0.5;
+        match side {
+            0 => hit.min.x = hit.min.x.max(visual.min.x - half),
+            1 => hit.max.x = hit.max.x.min(visual.max.x + half),
+            2 => hit.min.y = hit.min.y.max(visual.min.y - half),
+            _ => hit.max.y = hit.max.y.min(visual.max.y + half),
+        }
+    }
+    hit
+}
+
+/// The response of a control drawn in `visual`: [`hit_area`] around it and
+/// [`press`]'s senses, with the pointing hand while it is enabled.
+pub(crate) fn interact(ui: &Ui, visual: Rect, id: Id, enabled: bool) -> Response {
+    press(ui, hit_area(ui, id, visual), id, enabled, true)
+}
+
+#[derive(Clone, Default)]
+struct Armed {
+    pass: u64,
+    id: Option<Id>,
+}
+
+/// The senses of a pressable control over `hit`.
+///
+/// Enabled, a press released over it is a click even when egui would drop
+/// it: held past egui's 0.8 s click limit or moved past its 6 pt (a slow
+/// frame, a shaky hand), as a browser still clicks a button pressed and
+/// released on it. `hand` shows the pointing hand over it.
+///
+/// Disabled, uses [`Sense::hover()`] so it never reports clicks, never takes
+/// focus or pressed state, and still reports hover so tooltips show.
+pub(crate) fn press(ui: &Ui, hit: Rect, id: Id, enabled: bool, hand: bool) -> Response {
+    use egui::response::Flags;
+    if !enabled {
+        return ui.interact(hit, id, Sense::hover());
+    }
+    let ctx = ui.ctx();
+    let pass = ctx.cumulative_pass_nr();
+    let (primary_down, primary_pressed, primary_released, press_origin) = ctx.input(|i| {
+        (
+            i.pointer.button_down(PointerButton::Primary),
+            i.pointer.button_pressed(PointerButton::Primary),
+            i.pointer.button_released(PointerButton::Primary),
+            i.pointer.press_origin(),
+        )
+    });
+    let mut r = ui.interact(hit, id, Sense::click_and_drag());
+    let already_clicked = r.clicked();
+    let drag_stopped = r.drag_stopped_by(PointerButton::Primary);
+    let hovered = r.hovered();
+    let contains = r.contains_pointer();
+    let down_on = r.is_pointer_button_down_on();
+    let same_frame = primary_pressed && press_origin.is_some_and(|p| point_over(&r, p));
+    let key = Id::new("md3e-press-armed").with(ctx.viewport_id());
+    let fake_click = ctx.data_mut(|d| {
+        let armed = d.get_temp_mut_or_default::<Armed>(key);
+        if armed.pass != pass {
+            armed.pass = pass;
+            if primary_pressed || (!primary_down && !primary_released) {
+                armed.id = None;
+            }
+        }
+        let was_armed = armed.id == Some(id);
+        let fire = !already_clicked
+            && primary_released
+            && (drag_stopped || was_armed || same_frame)
+            && hovered
+            && contains;
+        if down_on && primary_down {
+            armed.id = Some(id);
+        } else if was_armed && !primary_down {
+            armed.id = None;
+        }
+        fire
+    });
+    if fake_click {
+        r.flags.insert(Flags::FAKE_PRIMARY_CLICKED);
+    }
+    if hand && hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r
+}
+
+fn point_over(r: &Response, global_pos: egui::Pos2) -> bool {
+    let pos = r
+        .ctx
+        .layer_transform_from_global(r.layer_id)
+        .map_or(global_pos, |t| t * global_pos);
+    r.interact_rect.contains(pos)
+}
+
 /// A labelled button with an optional leading icon.
 #[must_use = "call .ui(ui) or ui.add(button)"]
 pub struct Button {
@@ -459,7 +640,7 @@ impl Widget for Button {
             .id_salt
             .map_or_else(|| ui.next_auto_id(), |s| ui.id().with(s));
         let (visual, _) = ui.allocate_exact_size(size, Sense::hover());
-        let response = ui.interact(hit_rect(visual), id, Sense::click());
+        let response = interact(ui, visual, id, self.enabled);
 
         if ui.is_rect_visible(visual) {
             let rest = self.radii.unwrap_or_else(|| {
@@ -672,7 +853,7 @@ impl Widget for IconButton {
             .id_salt
             .map_or_else(|| ui.next_auto_id(), |s| ui.id().with(s));
         let (visual, _) = ui.allocate_exact_size(size, Sense::hover());
-        let mut response = ui.interact(hit_rect(visual), id, Sense::click());
+        let mut response = interact(ui, visual, id, self.enabled);
 
         if ui.is_rect_visible(visual) {
             let rest = self.radii.unwrap_or_else(|| {
@@ -709,7 +890,8 @@ impl Widget for IconButton {
             }
         }
         if let Some(tip) = &self.tooltip {
-            response = response.on_hover_text(tip);
+            // The kit's tooltip: on a disabled button too.
+            response = super::tooltip::tooltip(response, tip, None);
         }
         let label = self.tooltip.clone().unwrap_or_else(|| self.icon.name().to_owned());
         response.widget_info(|| {
@@ -733,5 +915,217 @@ impl Button {
 impl IconButton {
     pub(crate) fn height(&self) -> f32 {
         self.size.height()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Context, CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+
+    use super::*;
+    use crate::components::{Checkbox, FilterChip, ListItem, Menu, MenuItem, Switch};
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        crate::typography::install_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        crate::icons::install(&ctx);
+        Theme::default().install(&ctx);
+        ctx
+    }
+
+    fn run_frame(
+        ctx: &Context,
+        time: f64,
+        events: Vec<Event>,
+        mut f: impl FnMut(&mut Ui),
+    ) -> CursorIcon {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| f(ui));
+        out.textures_delta.clear();
+        out.platform_output.cursor_icon
+    }
+
+    #[test]
+    fn disabled_controls_ignore_clicks_and_show_no_pointing_hand() {
+        let ctx = ctx();
+        let mut on = false;
+        let mut checked = false;
+
+        let step = |t: f64, events: Vec<Event>, on: &mut bool, checked: &mut bool| {
+            let mut rects = [Rect::NOTHING; 5];
+            let mut clicked = false;
+            let cursor = run_frame(&ctx, t, events, |ui| {
+                let b = ui.add(Button::new("Save").enabled(false).id_salt("b"));
+                let i = ui.add(IconButton::new(Icon::Add).enabled(false).id_salt("i"));
+                let s = ui.add(Switch::new(on).enabled(false).id_salt("s"));
+                let c = ui.add(Checkbox::new(checked).enabled(false).id_salt("c"));
+                let ch = ui.add(FilterChip::new("Chip", false).enabled(false).id_salt("ch"));
+                rects = [b.rect, i.rect, s.rect, c.rect, ch.rect];
+                clicked = b.clicked() || i.clicked() || s.clicked() || c.clicked() || ch.clicked();
+            });
+            (rects, clicked, cursor)
+        };
+
+        step(0.0, Vec::new(), &mut on, &mut checked);
+        let (rects, _, _) = step(0.05, Vec::new(), &mut on, &mut checked);
+        let mut t = 0.1;
+        for r in rects {
+            let at = r.center();
+            let (_, cl, cur) = step(t, vec![Event::PointerMoved(at)], &mut on, &mut checked);
+            assert!(!cl && cur != CursorIcon::PointingHand);
+            t += 0.05;
+            let (_, cl, cur) = step(
+                t,
+                vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+                &mut on,
+                &mut checked,
+            );
+            assert!(!cl && cur != CursorIcon::PointingHand);
+            t += 0.05;
+            let (_, cl, cur) = step(
+                t,
+                vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+                &mut on,
+                &mut checked,
+            );
+            assert!(!cl && cur != CursorIcon::PointingHand);
+            t += 0.05;
+        }
+        assert!(!on && !checked);
+    }
+
+    #[test]
+    fn enabled_controls_show_pointing_hand_on_hover() {
+        let ctx = ctx();
+        let mut on = false;
+        let mut checked = false;
+        let mut menu_open = true;
+
+        let step = |t: f64, events: Vec<Event>, on: &mut bool, checked: &mut bool, menu_open: &mut bool| {
+            let mut rects = [Rect::NOTHING; 6];
+            let mut menu_rows = Vec::new();
+            let cursor = run_frame(&ctx, t, events, |ui| {
+                rects[0] = ui.add(Button::new("Save").id_salt("b")).rect;
+                rects[1] = ui.add(IconButton::new(Icon::Add).id_salt("i")).rect;
+                rects[2] = ui.add(Switch::new(on).id_salt("s")).rect;
+                rects[3] = ui.add(Checkbox::new(checked).id_salt("c")).rect;
+                rects[4] = ui.add(FilterChip::new("Chip", false).id_salt("ch")).rect;
+                rects[5] = ListItem::new("Row").id_salt("li").show(ui).rect;
+                let anchor = Rect::from_min_size(pos2(300.0, 200.0), vec2(40.0, 40.0));
+                Menu::new("m").item(MenuItem::new("Pick")).popup(ui.ctx(), anchor, menu_open);
+                menu_rows = Menu::row_rects(ui.ctx(), "m").unwrap_or_default();
+            });
+            (rects, menu_rows, cursor)
+        };
+
+        let mut menu_rows = Vec::new();
+        for k in 0..20 {
+            (_, menu_rows, _) = step(k as f64 * 0.05, Vec::new(), &mut on, &mut checked, &mut menu_open);
+        }
+        let (_, _, cur) = step(1.1, vec![Event::PointerMoved(menu_rows[0].center())], &mut on, &mut checked, &mut menu_open);
+        assert_eq!(cur, CursorIcon::PointingHand);
+        menu_open = false;
+        let mut rects = [Rect::NOTHING; 6];
+        for k in 0..20 {
+            (rects, _, _) = step(1.2 + k as f64 * 0.05, Vec::new(), &mut on, &mut checked, &mut menu_open);
+        }
+        for (idx, r) in rects.into_iter().enumerate() {
+            let (_, _, cursor) = step(2.5 + idx as f64 * 0.05, vec![Event::PointerMoved(r.center())], &mut on, &mut checked, &mut menu_open);
+            assert_eq!(cursor, CursorIcon::PointingHand, "control {idx} missed PointingHand");
+        }
+    }
+
+    #[test]
+    fn adjacent_small_buttons_do_not_steal_visual_clicks() {
+        let ctx = ctx();
+        let mut t = 0.0;
+        let mut run = |events: Vec<Event>| {
+            t += 0.05;
+            let mut r1 = Rect::NOTHING;
+            let mut r2 = Rect::NOTHING;
+            let mut c1 = false;
+            let mut c2 = false;
+            run_frame(&ctx, t, events, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let b1 = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).id_salt("left"));
+                    let b2 = ui.add(IconButton::new(Icon::Add).size(Size::Xs).id_salt("right"));
+                    r1 = b1.rect;
+                    r2 = b2.rect;
+                    c1 = b1.clicked();
+                    c2 = b2.clicked();
+                });
+            });
+            (r1, r2, c1, c2)
+        };
+        run(Vec::new());
+        let (r1, r2, _, _) = run(Vec::new());
+        // Click near b1's right visual edge (which un-clamped b2 hit_rect would overlap).
+        let on_b1 = pos2(r1.right() - 2.0, r1.center().y);
+        run(vec![Event::PointerMoved(on_b1)]);
+        run(vec![Event::PointerButton { pos: on_b1, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        let (_, _, c1, c2) = run(vec![Event::PointerButton { pos: on_b1, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        assert_eq!((c1, c2), (true, false));
+        // Click near b2's left visual edge.
+        let on_b2 = pos2(r2.left() + 2.0, r2.center().y);
+        run(vec![Event::PointerMoved(on_b2)]);
+        run(vec![Event::PointerButton { pos: on_b2, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        let (_, _, c1, c2) = run(vec![Event::PointerButton { pos: on_b2, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        assert_eq!((c1, c2), (false, true));
+    }
+
+    #[test]
+    fn slow_and_laggy_clicks_and_in_bounds_jitter_register() {
+        let ctx = ctx();
+        let run = |time: f64, events: Vec<Event>| {
+            let mut rect = Rect::NOTHING;
+            let mut clicked = false;
+            run_frame(&ctx, time, events, |ui| {
+                let b = ui.add(Button::new("Confirm action").min_width(120.0).id_salt("slow"));
+                rect = b.rect;
+                clicked = b.clicked();
+            });
+            (rect, clicked)
+        };
+        run(0.0, Vec::new());
+        let (rect, _) = run(0.05, Vec::new());
+        let p = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // 1. Slow hold (> 0.8 s) with intermediate frame.
+        let at = rect.center();
+        run(0.1, vec![Event::PointerMoved(at)]);
+        run(0.2, vec![p(at, true)]);
+        run(1.3, Vec::new());
+        assert!(run(1.4, vec![p(at, false)]).1, "slow hold should click on release");
+
+        // 2. Single > 0.8 s frame stall (no intermediate frame between press and release).
+        run(2.0, vec![p(at, true)]);
+        assert!(run(3.2, vec![p(at, false)]).1, "single laggy frame should still click");
+
+        // 3. > 6 pt jitter while staying over the button.
+        let p1 = pos2(rect.left() + 10.0, rect.center().y);
+        let p2 = pos2(rect.right() - 10.0, rect.center().y);
+        run(4.0, vec![Event::PointerMoved(p1)]);
+        run(4.05, vec![p(p1, true)]);
+        run(4.1, vec![Event::PointerMoved(p2)]);
+        assert!(run(4.15, vec![p(p2, false)]).1, "in-bounds jitter should still click");
+
+        // 4. Drag outside and release outside: must NOT click.
+        let outside = pos2(rect.right() + 50.0, rect.center().y);
+        run(5.0, vec![Event::PointerMoved(at)]);
+        run(5.05, vec![p(at, true)]);
+        run(5.1, vec![Event::PointerMoved(outside)]);
+        assert!(!run(5.15, vec![p(outside, false)]).1, "release outside button must not click");
     }
 }

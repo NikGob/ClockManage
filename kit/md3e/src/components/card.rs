@@ -137,17 +137,12 @@ impl Card {
             .data(|d| d.get_temp(id.with("h")))
             .unwrap_or(self.min_height);
         let guess = Rect::from_min_size(top_left, vec2(width, last_h.max(self.min_height)));
-        let sense = if self.clickable && self.enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let response = ui.interact(guess, id, sense);
+        let interactive = self.clickable && self.enabled;
+        let response = super::button::press(ui, guess, id, interactive, interactive);
 
         // Background first, from last frame's height.
         let radii = Radii::all(shape::MEDIUM);
         let (fill, border, rest) = container_colors(self.kind, &s);
-        let interactive = self.clickable && self.enabled;
         let elevation = if interactive && response.hovered() && rest == Elevation::Level1 {
             Elevation::Level2
         } else {
@@ -378,7 +373,7 @@ impl MediaCard {
             .map_or_else(|| ui.next_auto_id(), |salt| ui.id().with(salt));
         let w = self.width;
         let (rect, _) = ui.allocate_exact_size(vec2(w, Self::height(w)), Sense::hover());
-        let response = ui.interact(rect, id, Sense::click());
+        let response = super::button::press(ui, rect, id, true, true);
         let radii = Radii::all(shape::MEDIUM);
         // While the menu of its ⋮ is open (below the card, so the pointer
         // leaves it) the card stays as under the pointer and keeps its ⋮.

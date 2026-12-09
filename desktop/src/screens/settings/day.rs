@@ -5,13 +5,14 @@ use clockmanage_backend::app;
 use clockmanage_core::config::{DayKind, MAX_NIGHT_HOLD_SEC, MAX_NIGHT_UNTIL_MIN};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::{tr, Config};
-use egui::{pos2, vec2, Align, Context, CornerRadius, Frame, Id, Label, Layout, Margin, Rect, Response, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align, Context, CornerRadius, Frame, Id, Label, Layout, Margin, Rect, Response, Sense, Ui};
 use nikgob_md3e::components::{Dialog, Style};
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
-use super::tz::utc_label;
+use super::tz::tz_label;
 use super::{btn, hm, item, row, section, sides, stepper, sub_row, switch, texts, time_field, Settings, Step};
 use crate::app::Ctx;
+use crate::screens::dialogs::{focus_once, phrase_field};
 
 impl Settings {
     pub(super) fn study_day(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config) {
@@ -20,7 +21,7 @@ impl Settings {
         let min = tr("overlay_min");
         section(ui, Some(tr("settings_study_day")), Some(tr("settings_when_the_lock_lifts_how_a")), |ui| {
             // The day end.
-            let mut desc = format!("{} ({})", tr("settings_the_lock_lifts_at_this_time"), utc_label(cfg.tz_offset_min));
+            let mut desc = format!("{} ({})", tr("settings_the_lock_lifts_at_this_time"), tz_label(cfg.tz.as_deref(), snap.meta.tz_offset_min));
             if v.day_end_changed {
                 desc += &format!(" · {} {}{}", tr("settings_today_until"), v.day_end, if v.day_end_next_day { tr("settings_night") } else { "" });
             }
@@ -180,7 +181,10 @@ impl Settings {
 /// from the next day.
 #[derive(Default)]
 pub struct AutolockLater {
+    /// What the dialog asks about; kept after it closes so it fades out with its text.
     open: Option<(DayKind, Option<u32>, String, String)>,
+    /// Whether the dialog is up (it fades out once this goes false).
+    shown: bool,
     typed: String,
     /// The phrase field takes the focus once, when the dialog opens.
     focus: bool,
@@ -188,12 +192,13 @@ pub struct AutolockLater {
 
 impl AutolockLater {
     fn open(&mut self, cfg: &Config, k: DayKind, min: Option<u32>) {
-        if self.open.is_some() {
+        if self.shown {
             return;
         }
         let from = hm(cfg.profile(k).autolock_min);
         let to = min.map_or_else(|| tr("dialog_autolock_off").to_string(), hm);
         self.open = Some((k, min, from, to));
+        self.shown = true;
         self.typed.clear();
         self.focus = true;
     }
@@ -211,7 +216,8 @@ impl AutolockLater {
         if mistake {
             counter += &format!("{}{}", tr("dialog_mistake_at_character"), same + 1);
         }
-        let mut open = true;
+        let shown = self.shown;
+        let mut open = shown;
         let mut pasted = false;
         let (mut cancel, mut change) = (false, false);
         Dialog::new("cm-autolock-later", tr("dialog_a_later_autolock")).max_width(560.0).show_with(ctx, &mut open, |ui| {
@@ -228,20 +234,18 @@ impl AutolockLater {
             ui.add_space(16.0);
             ui.label(TypeRole::LabelMedium.emphasized().rich(tr("dialog_phrase"), if mistake { s.error } else { s.on_surface_variant }));
             ui.add_space(4.0);
-            // No shortcuts: pasting is off.
-            pasted = ui.input_mut(|i| {
-                let n = i.events.len();
-                i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
-                n != i.events.len()
-            });
+            // No shortcuts: pasting is off (while it is up, not while it fades out).
+            if shown {
+                pasted = ui.input_mut(|i| {
+                    let n = i.events.len();
+                    i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
+                    n != i.events.len()
+                });
+            }
             // The field takes the focus once the dialog can have it (not while it fades in).
             let id = Id::new("cm-autolock-phrase");
-            if self.focus {
-                if ui.memory(|m| m.has_focus(id)) {
-                    self.focus = false;
-                } else {
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
+            if shown {
+                focus_once(ui, id, &mut self.focus);
             }
             phrase_field(ui, id, &mut self.typed, mistake);
             ui.add_space(4.0);
@@ -253,6 +257,11 @@ impl AutolockLater {
                 cancel = btn(ui, tr("ui_cancel"), None, Style::Text, true).clicked();
             });
         });
+        if !shown {
+            // Fading out: nothing in it acts any more.
+            self.focus = false;
+            return;
+        }
         if pasted {
             c.say(tr("dialog_pasting_is_off_type_it_by"));
         }
@@ -264,40 +273,11 @@ impl AutolockLater {
             });
         }
         if !open || cancel || change {
-            // Cancelled, the screen shows today's autolock again.
-            self.open = None;
-            self.typed.clear();
+            // Cancelled, the screen shows today's autolock again; the dialog fades out.
+            self.shown = false;
+            self.focus = false;
+            ctx.request_repaint();
         }
-    }
-}
-
-/// The phrase typed by hand: an outlined field of three lines, red on a mistake.
-fn phrase_field(ui: &mut Ui, id: Id, buf: &mut String, mistake: bool) {
-    let s = Theme::get(ui.ctx()).scheme;
-    let focused = ui.memory(|m| m.has_focus(id));
-    let w = if focused { 2.0 } else { 1.0 };
-    let color = if mistake {
-        s.error
-    } else if focused {
-        s.primary
-    } else {
-        s.outline
-    };
-    let out = Frame::new().stroke(Stroke::new(w, color)).corner_radius(4).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-        ui.add(
-            egui::TextEdit::multiline(buf)
-                .id(id)
-                .frame(Frame::NONE)
-                .margin(Margin::ZERO)
-                .font(TypeRole::BodyLarge.font_id())
-                .text_color(s.on_surface)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        )
-    });
-    // A click on the frame's padding goes to the text too.
-    if ui.interact(out.response.rect, id.with("frame"), Sense::click()).clicked() {
-        ui.memory_mut(|m| m.request_focus(id));
     }
 }
 

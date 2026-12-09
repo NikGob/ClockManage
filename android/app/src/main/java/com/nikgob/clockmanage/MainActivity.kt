@@ -892,7 +892,7 @@ class MainActivity : Activity() {
             e.segment -> {
                 // Back early: the segment ends and the next part starts, one press.
                 if (s.canBackStart && !e.alarm) want(tr("today_back_start"), "back_start", "segment", R.drawable.ic_play)
-                want(if (e.alarm) tr("app_im_up") else tr("overlay_done"), "end_segment", "segment", if (e.alarm) R.drawable.ic_alarm else R.drawable.ic_check)
+                want(if (e.alarm) tr("app_im_up") else if (s.canBackStart) tr("today_done_dont_start") else tr("overlay_done"), "end_segment", "segment", if (e.alarm) R.drawable.ic_alarm else R.drawable.ic_check)
                 if (s.canSegmentMinutes && s.segMinutes > 5) want(tr("today_minus_min", "min" to 5), "segment_minutes:${s.segMinutes - 5}", null, R.drawable.ic_timer)
                 if (s.canSegmentMinutes && s.segMinutes < s.segMax) want(tr("today_plus_min", "min" to 10), "segment_minutes:${minOf(s.segMax, s.segMinutes + 10)}", null, R.drawable.ic_timer)
             }

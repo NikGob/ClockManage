@@ -3,6 +3,7 @@
 
 pub(super) mod seg;
 mod table;
+mod trends;
 
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use clockmanage_core::chrono::{Datelike, Duration, NaiveDate};
 use clockmanage_core::clock::MIN;
 use clockmanage_core::config::DayKind;
 use clockmanage_core::i18n::tr;
-use clockmanage_core::stats::{DayStats, WeekStats};
+use clockmanage_core::stats::{DayStats, TrendsStats, WeekStats};
 use clockmanage_core::tr;
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
@@ -24,6 +25,7 @@ use self::table::{Cell, Table};
 use super::Route;
 use crate::app::{Ctx, Loader};
 use crate::widgets;
+use crate::widgets::doodle::Doodle;
 
 /// From this width of the screen the list and a day's details stand side by side. (The web
 /// splits from 740, where the tables of a day spill out of the details; here they keep room.)
@@ -44,6 +46,24 @@ enum Mode {
     #[default]
     Days,
     Week,
+    Trends,
+}
+
+impl Mode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Mode::Week,
+            2 => Mode::Trends,
+            _ => Mode::Days,
+        }
+    }
+    fn as_u8(self) -> u8 {
+        match self {
+            Mode::Days => 0,
+            Mode::Week => 1,
+            Mode::Trends => 2,
+        }
+    }
 }
 
 /// One line of the list of days.
@@ -118,6 +138,7 @@ type Week = (WeekStats, String);
 #[derive(Default)]
 pub struct Log {
     mode: Mode,
+    mode_loaded: bool,
     days_loader: Loader<Vec<Day>>,
     days: Option<Result<Vec<Day>, String>>,
     selected: Option<String>,
@@ -130,13 +151,23 @@ pub struct Log {
     week_of: Option<String>,
     week_loader: Loader<Week>,
     week: Option<Result<Week, String>>,
+    trends_period: trends::Period,
+    trends_loader: Loader<TrendsStats>,
+    trends: Option<Result<TrendsStats, String>>,
+    notes_filter: String,
     last_refresh: Option<i64>,
     sig: Option<DaySig>,
+    empty_doodle: Option<Doodle>,
 }
 
 impl Log {
     pub fn entered(&mut self) {
+        if !self.mode_loaded {
+            self.mode_loaded = true;
+            self.mode = Mode::from_u8(crate::winstate::get().log_tab);
+        }
         self.last_refresh = None;
+        self.empty_doodle = None;
         self.refresh();
     }
 
@@ -144,9 +175,14 @@ impl Log {
         self.days_loader.reload();
         self.detail_loader.reload();
         self.week_loader.reload();
+        self.trends_loader.reload();
     }
 
     pub fn show(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
+        if !self.mode_loaded {
+            self.mode_loaded = true;
+            self.mode = Mode::from_u8(crate::winstate::get().log_tab);
+        }
         // Today's numbers move: fetch again every 30 s and when the day itself changes.
         let v = &c.snap.view;
         let sig = DaySig::of(v);
@@ -164,64 +200,102 @@ impl Log {
         match self.mode {
             Mode::Days => self.days_body(ui, c),
             Mode::Week => self.week_body(ui, c),
+            Mode::Trends => self.trends_body(ui, c),
         }
     }
 
     /// Take whatever finished loading.
     fn pull(&mut self, c: &Ctx<'_>) {
-        if self.mode == Mode::Days {
-            if let Some(r) = self.days_loader.get(c, load_days).and_then(|mut g| g.take()) {
-                if let Ok(days) = &r
-                    && !self.selected.as_ref().is_some_and(|s| days.iter().any(|d| &d.date == s))
-                {
-                    self.selected = days.first().map(|d| d.date.clone());
+        match self.mode {
+            Mode::Days => {
+                if let Some(r) = self.days_loader.get(c, load_days).and_then(|mut g| g.take()) {
+                    if let Ok(days) = &r
+                        && !self.selected.as_ref().is_some_and(|s| days.iter().any(|d| &d.date == s))
+                    {
+                        self.selected = days.first().map(|d| d.date.clone());
+                    }
+                    self.days = Some(r);
                 }
-                self.days = Some(r);
+                if self.detail_for != self.selected {
+                    self.detail_for = self.selected.clone();
+                    self.detail_loader = Loader::default();
+                }
+                if let Some(date) = self.selected.clone()
+                    && let Some(r) = self.detail_loader.get(c, move |s| app::day_stats(s, date)).and_then(|mut g| g.take())
+                {
+                    self.detail = Some(r);
+                }
             }
-            if self.detail_for != self.selected {
-                self.detail_for = self.selected.clone();
-                self.detail_loader = Loader::default();
+            Mode::Week => {
+                let date = self.week_of.clone();
+                if let Some(r) = self.week_loader.get(c, move |s| app::week(s, date.as_deref())).and_then(|mut g| g.take()) {
+                    self.week = Some(r);
+                }
             }
-            if let Some(date) = self.selected.clone()
-                && let Some(r) = self.detail_loader.get(c, move |s| app::day_stats(s, date)).and_then(|mut g| g.take())
-            {
-                self.detail = Some(r);
-            }
-        } else {
-            let date = self.week_of.clone();
-            if let Some(r) = self.week_loader.get(c, move |s| app::week(s, date.as_deref())).and_then(|mut g| g.take()) {
-                self.week = Some(r);
+            Mode::Trends => {
+                let win = self.trends_period.window_days();
+                if let Some(r) = self.trends_loader.get(c, move |s| Ok(app::trends_stats(s, win))).and_then(|mut g| g.take()) {
+                    self.trends = Some(r);
+                }
             }
         }
     }
 
-    /// [✓ Days | Week], and the export on the right (the web has it in the top bar).
+    /// [✓ Days | Week | Trends] here, and the export in the top bar (as the web puts it).
     fn top_row(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
-        ui.horizontal(|ui| {
-            let opts = [(tr("log_days"), None), (tr("log_week"), Some(tr("log_journal_hours_by_subject_for_the")))];
-            let sel = usize::from(self.mode == Mode::Week);
-            if let Some(i) = segmented(ui, "log-mode", &opts, sel) {
-                self.set_mode(if i == 0 { Mode::Days } else { Mode::Week });
-            }
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for (label, format) in [("CSV", "csv"), ("JSON", "json")] {
-                    if ui.add(Button::new(label).icon(Icon::Download).style(Style::Text).size(Size::S).id_salt(("cm-log-export", format))).clicked() {
-                        c.run_say(move |s| app::export_log(s, format.to_owned()).map(|path| format!("{}: {path}", tr("log_saved"))));
-                    }
+        c.top_actions(ui, |ui| {
+            for (label, format) in [("CSV", "csv"), ("JSON", "json")] {
+                if ui.add(Button::new(label).icon(Icon::Download).style(Style::Text).size(Size::S).id_salt(("cm-log-export", format))).clicked() {
+                    c.run_say(move |s| app::export_log(s, format.to_owned()).map(|path| format!("{}: {path}", tr("log_saved"))));
                 }
-            });
+            }
         });
+        let opts = [
+            (tr("log_days"), None),
+            (tr("log_week"), Some(tr("log_journal_hours_by_subject_for_the"))),
+            (tr("log_trends"), None),
+        ];
+        let sel = self.mode.as_u8() as usize;
+        if let Some(i) = segmented(ui, "log-mode", &opts, sel) {
+            self.set_mode(Mode::from_u8(i as u8));
+        }
     }
 
     fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+        crate::winstate::update(|st| st.log_tab = mode.as_u8());
         match mode {
             Mode::Week => self.week_loader.reload(),
+            Mode::Trends => self.trends_loader.reload(),
             Mode::Days => {
                 self.days_loader.reload();
                 self.detail_loader.reload();
             }
+        }
+    }
+
+    fn trends_body(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
+        let s = Theme::get(ui.ctx()).scheme;
+        let data = match &self.trends {
+            None => return loading(ui),
+            Some(Err(e)) => {
+                widgets::text(ui, TypeRole::BodyLarge, e, s.on_surface);
+                return;
+            }
+            Some(Ok(st)) => st.clone(),
+        };
+        if data.study_days == 0 && data.notes.is_empty() && data.weekly_bars.iter().all(|w| w.actual_min == 0.0) {
+            ScrollArea::vertical().id_salt("cm-log-trends-empty").auto_shrink([false, false]).show(ui, |ui| empty(ui, c, &mut self.empty_doodle));
+            return;
+        }
+        let res = trends::show(ui, &data, &mut self.trends_period, &mut self.notes_filter);
+        if res.period_changed {
+            self.trends_loader.reload();
+        }
+        if let Some(date) = res.open_day {
+            self.selected = Some(date);
+            self.detail_open = true;
+            self.set_mode(Mode::Days);
         }
     }
 
@@ -236,7 +310,7 @@ impl Log {
             Some(Ok(d)) => d.clone(),
         };
         if !days.iter().any(|d| d.started || d.actual_min > 0.0) {
-            ScrollArea::vertical().id_salt("cm-log-empty").auto_shrink([false, false]).show(ui, |ui| empty(ui, c));
+            ScrollArea::vertical().id_salt("cm-log-empty").auto_shrink([false, false]).show(ui, |ui| empty(ui, c, &mut self.empty_doodle));
             return;
         }
         let w = ui.available_width();
@@ -324,8 +398,9 @@ impl Log {
                     if w.time_off.iter().any(|&o| o) {
                         chip(ui, Icon::Weekend, tr("settings_time_off"));
                     }
-                    let b = Button::new(tr("log_copy_as_a_table")).icon(Icon::Copy).style(Style::Tonal).size(Size::S).enabled(!w.subjects.is_empty());
-                    if ui.add(b).clicked() {
+                    let has_subjects = !w.subjects.is_empty();
+                    let b = Button::new(tr("log_copy_as_a_table")).icon(Icon::Copy).style(Style::Tonal).size(Size::S).enabled(has_subjects);
+                    if ui.add(b).clicked() && has_subjects {
                         ui.ctx().copy_text(tsv.clone());
                         c.say(tr("log_copied_paste_it_into_a_spreadsheet"));
                     }
@@ -377,15 +452,13 @@ fn loading(ui: &mut Ui) {
 }
 
 /// No day with any work yet: what will be here, and the way to the timer (`.empty`).
-fn empty(ui: &mut Ui, c: &mut Ctx<'_>) {
+fn empty(ui: &mut Ui, c: &mut Ctx<'_>, doodle: &mut Option<Doodle>) {
     let s = Theme::get(ui.ctx()).scheme;
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 12.0;
         ui.add_space(48.0);
-        // The web draws a book here; a soft disc with the log's icon stands in.
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(160.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 80.0, lerp_color(s.surface_container_high, s.primary, 0.14));
-        Icon::History.widget(false, s.primary, 80.0).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(80.0)));
+        let now = ui.input(|i| i.time);
+        doodle.get_or_insert_with(|| Doodle::new("empty", 0, now, 900.0, true)).show(ui, 180.0);
         ui.label(TypeRole::HeadlineSmall.style().rich(tr("log_the_log_is_empty_so_far"), s.on_surface));
         ui.scope(|ui| {
             ui.set_max_width(560.0);

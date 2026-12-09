@@ -64,6 +64,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::get_config,
+            commands::get_default_sites,
             commands::save_config,
             commands::start_day,
             commands::set_day_kind,

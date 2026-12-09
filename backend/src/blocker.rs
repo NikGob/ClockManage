@@ -49,6 +49,8 @@ pub struct Blocker {
 pub struct Status {
     pub error: Option<String>,
     pub active: bool,
+    /// `(exe_name, display_name)` of an active browser whose policies ClockManage cannot enforce.
+    pub unmanaged_browser: Option<(String, String)>,
 }
 
 /// Remove launch-guard redirects for these exes (only entries pointing at our guard).
@@ -129,8 +131,41 @@ pub fn with_section(content: &str, sites: &[String]) -> String {
     base + &hosts_section(sites)
 }
 
-const BROWSERS: [&str; 7] = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "browser.exe", "opera.exe", "vivaldi.exe"];
+const BROWSERS: [&str; 12] = [
+    "chrome.exe",
+    "chromium.exe",
+    "msedge.exe",
+    "brave.exe",
+    "firefox.exe",
+    "browser.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "zen.exe",
+    "arc.exe",
+    "librewolf.exe",
+    "floorp.exe",
+];
 const BLOCKED_PAGE_TITLES: [&str; 3] = ["blocked page", "страница заблокирована", "заблокированная страница"];
+
+/// Known browsers on Windows whose enterprise URL policies ClockManage cannot write directly.
+/// If the user opens one during a study lock, encrypted DNS (DoH) can bypass `hosts`.
+const UNMANAGED_BROWSERS: [(&str, &str); 10] = [
+    ("opera.exe", "Opera"),
+    ("opera_gx.exe", "Opera GX"),
+    ("zen.exe", "Zen Browser"),
+    ("arc.exe", "Arc"),
+    ("tor.exe", "Tor Browser"),
+    ("waterfox.exe", "Waterfox"),
+    ("librewolf.exe", "LibreWolf"),
+    ("floorp.exe", "Floorp"),
+    ("thorium.exe", "Thorium"),
+    ("palemoon.exe", "Pale Moon"),
+];
+
+pub fn match_unmanaged_browser(exe: &str) -> Option<(&'static str, &'static str)> {
+    let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_ascii_lowercase();
+    UNMANAGED_BROWSERS.iter().copied().find(|(k, _)| *k == base)
+}
 
 pub fn match_blocked_tab(exe: &str, title: &str, sites: &[String]) -> Option<String> {
     let exe = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_ascii_lowercase();
@@ -182,7 +217,7 @@ impl Blocker {
     }
 
     pub fn status(&self) -> Status {
-        Status { error: self.last_error.clone(), active: self.applied.active }
+        Status { error: self.last_error.clone(), active: self.applied.active, unmanaged_browser: None }
     }
 
     fn persist(&self) {
@@ -256,6 +291,19 @@ impl Blocker {
         match_blocked_tab(&exe, &title, sites)
     }
 
+    /// If the focused window is a known browser without managed policies (where DoH can bypass
+    /// `hosts`), return `(exe_name, display_name)`.
+    pub fn unmanaged_browser(&self) -> Option<(String, String)> {
+        let (exe, _) = platform::foreground_window()?;
+        let (k, name) = match_unmanaged_browser(&exe)?;
+        Some((k.to_string(), name.to_string()))
+    }
+
+    /// Whether a process of this exe (`opera.exe`) runs (Windows only; false elsewhere).
+    pub fn exe_running(&self, exe: &str) -> bool {
+        platform::exe_running(exe)
+    }
+
     /// Redirect launches of blocked apps to the guard (`cm-guard.exe` next to our exe) while
     /// `apps` is Some; remove every redirect we made when None. The guard stops the launch
     /// before the app starts, so Windows shows no "cannot access" error as it does when a
@@ -308,10 +356,12 @@ mod platform {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    const CHROMIUM_KEYS: [&str; 4] = [
+    const CHROMIUM_KEYS: [&str; 6] = [
         r"SOFTWARE\Policies\Google\Chrome\URLBlocklist",
+        r"SOFTWARE\Policies\Chromium\URLBlocklist",
         r"SOFTWARE\Policies\Microsoft\Edge\URLBlocklist",
         r"SOFTWARE\Policies\BraveSoftware\Brave\URLBlocklist",
+        r"SOFTWARE\Policies\Vivaldi\URLBlocklist",
         r"SOFTWARE\Policies\YandexBrowser\URLBlocklist",
     ];
     const FIREFOX_KEY: &str = r"SOFTWARE\Policies\Mozilla\Firefox\WebsiteFilter\Block";
@@ -525,6 +575,10 @@ mod platform {
         !processes("firefox.exe").is_empty()
     }
 
+    pub fn exe_running(name: &str) -> bool {
+        !processes(name).is_empty()
+    }
+
     /// (exe path, title) of the foreground window.
     const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
 
@@ -557,9 +611,15 @@ mod platform {
 
     pub fn ifeo_present(exe: &str, guard: &std::path::Path) -> bool {
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        hklm.open_subkey_with_flags(format!(r"{IFEO}\{exe}"), KEY_READ | KEY_WOW64_64KEY)
-            .and_then(|k| k.get_value::<String, _>("Debugger"))
-            .is_ok_and(|v| v == guard_value(guard))
+        let want = guard_value(guard);
+        // Ours in every view, except where somebody else's debugger stands: `ifeo_set` leaves
+        // that one alone, so counting it as missing would clear and re-set ours every check.
+        ifeo_views().iter().all(|&view| {
+            match hklm.open_subkey_with_flags(format!(r"{IFEO}\{exe}"), KEY_READ | view).and_then(|k| k.get_value::<String, _>("Debugger")) {
+                Ok(v) => v == want || !v.to_ascii_lowercase().contains("cm-guard.exe"),
+                Err(_) => false,
+            }
+        })
     }
 
     pub fn ifeo_clear(exe: &str, _guard: &std::path::Path) {
@@ -770,13 +830,15 @@ mod platform {
     /// The binary the polkit rule names (`exec.path`): pkexec runs only this one.
     const HELPER: &str = "/usr/bin/clockmanage";
     pub const HELPER_ARG: &str = "--block-sites";
-    /// Chrome, Chromium (Debian and Ubuntu), Edge, Brave, Yandex: our own file in each, read live.
-    const CHROMIUM_DIRS: [&str; 6] = [
+    /// Chrome, Chromium (Debian and Ubuntu), Edge, Brave, Vivaldi, Opera, Yandex: our own file in each, read live.
+    const CHROMIUM_DIRS: [&str; 8] = [
         "etc/opt/chrome/policies/managed",
         "etc/chromium/policies/managed",
         "etc/chromium-browser/policies/managed",
         "etc/opt/edge/policies/managed",
         "etc/brave/policies/managed",
+        "etc/vivaldi/policies/managed",
+        "etc/opt/opera/policies/managed",
         "etc/opt/yandex/browser/policies/managed",
     ];
     const OURS: &str = "clockmanage.json";
@@ -1091,6 +1153,9 @@ mod platform {
     pub fn foreground_window() -> Option<(String, String)> {
         None
     }
+    pub fn exe_running(_: &str) -> bool {
+        false
+    }
     pub fn ifeo_set(_: &str, _: &std::path::Path) -> bool {
         false
     }
@@ -1132,6 +1197,9 @@ mod platform {
     }
     pub fn foreground_window() -> Option<(String, String)> {
         None
+    }
+    pub fn exe_running(_: &str) -> bool {
+        false
     }
     pub fn ifeo_set(_: &str, _: &std::path::Path) -> bool {
         false
@@ -1175,6 +1243,14 @@ mod tests {
         assert_eq!(match_blocked_tab(chrome, "Лекция по матану - YouTube - Google Chrome", &sites), None);
         assert_eq!(match_blocked_tab(r"C:\x\Code.exe", "x.com - Visual Studio Code", &sites), None);
         assert!(match_blocked_tab(r"C:\ff\firefox.exe", "Страница заблокирована — Mozilla Firefox", &sites).is_some());
+    }
+
+    #[test]
+    fn unmanaged_browser_detection() {
+        assert_eq!(match_unmanaged_browser(r"C:\Users\u\AppData\Local\Programs\Opera\opera.exe"), Some(("opera.exe", "Opera")));
+        assert_eq!(match_unmanaged_browser(r"C:\Program Files\Zen Browser\zen.exe"), Some(("zen.exe", "Zen Browser")));
+        assert_eq!(match_unmanaged_browser(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), None);
+        assert_eq!(match_unmanaged_browser(r"C:\Program Files\Vivaldi\Application\vivaldi.exe"), None);
     }
 
     #[test]

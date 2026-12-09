@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use clockmanage_backend::{app, iphone};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::{tr, Config, Ts};
-use egui::{vec2, Id, Label, Rect, Sense, Ui};
+use egui::{vec2, Id, Label, Sense, Ui};
 use nikgob_md3e::components::Style;
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
@@ -180,12 +180,17 @@ impl Settings {
         }
         // Where the web app lives (a fork can host its own).
         item(ui, false, |ui| {
-            let r = ui.add(Label::new(TypeRole::BodyLarge.style().rich(tr("meals_web_app_address"), s.on_surface)).sense(Sense::click()));
             let icon = if self.pwa_open { Icon::ExpandLess } else { Icon::ExpandMore };
-            let at = Rect::from_min_size(egui::pos2(r.rect.right() + 8.0, r.rect.center().y - 12.0), vec2(24.0, 24.0));
-            icon.widget(false, s.on_surface, 24.0).paint_at(ui, at);
-            let r = r.union(ui.interact(at, Id::new("cm-pwa-more"), Sense::click()));
-            if r.clicked() {
+            let clicked = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let r = ui.add(Label::new(TypeRole::BodyLarge.style().rich(tr("meals_web_app_address"), s.on_surface)).sense(Sense::click()));
+                    let (at, ir) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    icon.widget(false, s.on_surface, 24.0).paint_at(ui, at);
+                    r.union(ir).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                })
+                .inner;
+            if clicked {
                 self.pwa_open = !self.pwa_open;
             }
             if self.pwa_open {

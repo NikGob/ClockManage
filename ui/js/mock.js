@@ -13,8 +13,14 @@ const t0 = Date.now();
 const MIN = 60000;
 let update = q.get('update') || 'latest';
 
+const DEFAULT_SITES = [
+  'web.telegram.org', 'x.com', 'twitter.com', 'twitch.tv',
+  'discord.com', 'discordapp.com', 'discord.gg',
+  'youtube.com/shorts', '2ch.su', '2ch.org', '2ch.life',
+];
+
 const cfg = {
-  week: ['full', 'full', 'light', 'full', 'full', 'off', 'off'], day_end_min: 1320, tz_offset_min: 180,
+  week: ['full', 'full', 'light', 'full', 'full', 'off', 'off'], day_end_min: 1320, tz_offset_min: 180, tz: null,
   // ?tz=ask: a first start, which asks for the time zone.
   ask_time_zone: q.get('tz') === 'ask',
   night_start: { enabled: true, until_min: 300, after_day_end: true, hold_sec: 2 }, lang: q.get('lang') || 'auto',
@@ -31,8 +37,8 @@ const cfg = {
   // `?bap=1` with `ba=1`: the breaks between parts open too.
   break_access_parts: q.get('bap') === '1',
   emergency_phrase: L('Я осознанно прерываю учебный день, понимаю что это попадёт в лог, и через десять минут вернусь к работе', 'I am consciously interrupting my study day, I understand this goes to the log, and I will be back to work in ten minutes'),
-  emergency_min: 10, reminder_sec: 60, sound: true, overlay: true, restart_firefox: true, autostart: true, auto_update: true, mcp_enabled: true, mcp_port: 47812, agent_settings: 'outside_study',
-  segments: [{ name: L('Обед', 'Lunch'), minutes: 45, alarm: false, open_access: true, prep_min: 0, max_min: 60 }, { name: L('Сон', 'Nap'), minutes: 20, alarm: true, open_access: false, prep_min: 10, max_min: 30 }, { name: L('Прогулка', 'Walk'), minutes: 30, alarm: false, open_access: false, prep_min: 0, max_min: 90 }],
+  emergency_min: 10, reminder_sec: 60, sound: true, overlay: true, ask_what_now: false, restart_firefox: true, autostart: true, auto_update: true, mcp_enabled: true, mcp_port: 47812, agent_settings: 'outside_study',
+  segments: [{ name: L('Обед', 'Lunch'), minutes: 45, alarm: false, open_access: true, prep_min: 0, max_min: 65 }, { name: L('Сон', 'Nap'), minutes: 20, alarm: true, open_access: false, prep_min: 10, max_min: 30 }, { name: L('Прогулка', 'Walk'), minutes: 30, alarm: false, open_access: false, prep_min: 0, max_min: 90 }],
   phone: { enabled: q.get('phone') !== '0', port: 47811, apps: ['org.telegram.messenger', 'com.discord'], devices: [] },
   meals: {
     // ?meals=0 previews the app with Meals off (its default): no menu item, no MCP tools.
@@ -107,7 +113,7 @@ function phase(now) {
       const queue = q.get('queue') ? [L('Прогулка 30 мин', 'Walk 30 min')] : [];
       const queued = q.get('queue') ? [{ name: L('Прогулка', 'Walk'), minutes: 30, stopwatch: false, starts_at: now + dur - e, ends_at: now + dur - e + 30 * MIN, access: false }] : [];
       return { kind: 'segment', title: sw ? L('Обед', 'Lunch') : L('Сон', 'Nap'), subtitle: sub, block: 1, dur_ms: dur, elapsed_ms: e, remaining_ms: dur - e, running: true, paused: false, waiting_ms: 0, alarm: !sw, prep, stopwatch: sw, queue,
-        minutes: dur / MIN, max_min: sw ? 60 : 30, access: false, ends_at: prep || sw ? null : now + dur - e, queued };
+        minutes: dur / MIN, max_min: sw ? 65 : 30, access: false, ends_at: prep || sw ? null : now + dur - e, queued };
     }
     case 'await': return { kind: 'await', title: L('Перерыв окончен', 'Break over'), subtitle: L('Словацкий · часть 2 из 2', 'Spanish · part 2 of 2'), block: 1, dur_ms: 0, elapsed_ms: 0, remaining_ms: 0, running: false, paused: false, waiting_ms: 74000 + el };
     case 'done': return { kind: 'done', title: L('День закрыт', 'Day closed'), subtitle: L('Все блоки отсижены', 'All blocks done'), block: null, dur_ms: 0, elapsed_ms: 0, remaining_ms: 0, running: false, paused: false, waiting_ms: 0 };
@@ -207,6 +213,7 @@ export async function invoke(cmd, args) {
   switch (cmd) {
     case 'get_state': return snapshot();
     case 'get_config': return structuredClone(cfg);
+    case 'get_default_sites': return [...DEFAULT_SITES];
     case 'save_config': Object.assign(cfg, args.cfg); return structuredClone(cfg);
     case 'autolock_later': { const t = new Date(Date.now() + 86400000); cfg.profiles[args.profile].autolock_next = { from: t.toISOString().slice(0, 10), min: args.min }; return structuredClone(cfg); }
     case 'autolock_cancel': delete cfg.profiles[args.profile].autolock_next; return structuredClone(cfg);

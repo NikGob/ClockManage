@@ -6,7 +6,7 @@ mod padlock;
 use std::sync::{Arc, Mutex};
 
 use clockmanage_backend::{app, Shared};
-use clockmanage_core::config::DayKind;
+use clockmanage_core::config::{BlockList, DayKind};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use clockmanage_core::view::View;
@@ -16,11 +16,11 @@ use std::collections::HashSet;
 use egui::emath::TSTransform;
 use egui::text::LayoutJob;
 use egui::{pos2, vec2, Align, Color32, CornerRadius, Layout, Margin, Rect, Response, Sense, Ui, UiBuilder};
-use nikgob_md3e::components::{anim, Button, IconButton, InputChip, LoadingIndicator, Size, Style, Switch, TextField};
+use nikgob_md3e::components::{anim, Button, IconButton, InputChip, LoadingIndicator, Size, Style, Switch, TextField, TooltipExt};
 use nikgob_md3e::{Icon, Theme, TypeRole, TypeStyle};
 
 use super::dialogs::EmergencyDialog;
-use crate::app::Ctx;
+use crate::app::{Ctx, Undo};
 use crate::widgets::{self, hm, mmss};
 
 /// The longest a line of this screen runs, as the web UI's `.readable`.
@@ -84,6 +84,10 @@ enum After {
     },
     Removed {
         name: String,
+    },
+    Reset {
+        prev: Vec<String>,
+        can_undo: bool,
     },
 }
 
@@ -192,6 +196,26 @@ impl Block {
                             self.focus = Some(list);
                         }
                         After::Removed { name } => c.say(format!("{}: {name}", tr("blocking_removed"))),
+                        After::Reset { prev, can_undo } => {
+                            let msg = tr("blocking_default_sites_restored");
+                            if can_undo {
+                                c.say_undoable(
+                                    msg,
+                                    10.0,
+                                    Undo {
+                                        label: tr("blocking_undo"),
+                                        run: Box::new(move |s| {
+                                            let mut cfg = app::get_config(s);
+                                            cfg.blocklist.sites = prev;
+                                            app::save_config(s, cfg)?;
+                                            Ok(tr("blocking_previous_sites_restored").to_owned())
+                                        }),
+                                    },
+                                );
+                            } else {
+                                c.say(msg);
+                            }
+                        }
                     }
                     if latest {
                         self.cfg = Some(saved);
@@ -231,7 +255,30 @@ impl Block {
             anim::fraction_starts_at(ctx, egui::Id::new(("cm-block-chip", key)), 0.0);
         }
 
-        section(ui, tr("blocking_sites"));
+        let bl = &self.cfg(c).blocklist;
+        let can_reset = bl.can_reset_sites(locked);
+        let lock_blocked = locked && bl.has_custom_sites();
+        let mut reset_sites = false;
+        section_action(ui, tr("blocking_sites"), |ui| {
+            let mut r = ui.add(
+                Button::new(tr("blocking_reset_to_defaults"))
+                    .icon(Icon::Refresh)
+                    .style(Style::Text)
+                    .size(Size::Xs)
+                    .enabled(can_reset)
+                    .id_salt("cm-block-reset-sites"),
+            );
+            if lock_blocked {
+                r = r.md3_tooltip(tr("config_while_the_lock_is_on_sites"), None);
+            }
+            reset_sites = r.clicked() && can_reset;
+        });
+        if reset_sites {
+            let prev = self.cfg(c).blocklist.sites.clone();
+            let mut next = self.cfg(c).clone();
+            next.blocklist.sites = BlockList::default_sites();
+            self.save(c, ctx, next, false, After::Reset { prev, can_undo: !locked });
+        }
         pad_surface(ui, fill, |ui| {
             self.list(ui, c, ctx, List::Sites, locked);
             ui.add_space(12.0);
@@ -366,7 +413,10 @@ impl Block {
         let field_w = if stacked { w } else { w - button_w(ui, add_label) - 8.0 };
         let mut add = false;
         let layout = if stacked { Layout::top_down(Align::Max) } else { Layout::left_to_right(Align::Center) };
-        ui.allocate_ui_with_layout(vec2(w, 56.0), layout, |ui| {
+        // Stacked: the field, 8 apart, then the button under it.
+        let field_h = nikgob_md3e::components::textfield::HEIGHT;
+        let h = if stacked { field_h + 8.0 + Size::S.height() } else { field_h };
+        ui.allocate_ui_with_layout(vec2(w, h), layout, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let out = TextField::new(&mut self.inputs[list as usize], label)
                 .outlined()
@@ -448,7 +498,7 @@ impl Block {
         let mut open = false;
         setting_surface(ui, s.surface_container_low, |ui| {
             row(ui, &format!("{} {min} {}", tr("blocking_open_everything_for"), tr("blocking_minutes")), Some(d), button_w(ui, label), false, |ui| {
-                open = danger_button(ui, label, v.can.emergency).clicked();
+                open = danger_button(ui, label, v.can.emergency).clicked() && v.can.emergency;
             });
         });
         if open {
@@ -500,6 +550,18 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(8.0 + 4.0);
 }
 
+/// A section heading with a right-aligned action on the same line.
+fn section_action(ui: &mut Ui, title: &str, action: impl FnOnce(&mut Ui)) {
+    let s = Theme::get(ui.ctx()).scheme;
+    ui.add_space(24.0);
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(w, 36.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.label(TypeRole::TitleSmall.emphasized().rich(title, s.primary));
+        ui.with_layout(Layout::right_to_left(Align::Center), action);
+    });
+    ui.add_space(4.0);
+}
+
 /// A surface holding a list (the web UI's `.surface.pad`).
 fn pad_surface(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(28)).inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| {
@@ -547,6 +609,7 @@ fn row(ui: &mut Ui, title: &str, desc: Option<&str>, controls_w: f32, clickable:
     let top = rect.center().y - text_h / 2.0;
     let text_rect = Rect::from_min_size(pos2(rect.left(), top), vec2(text_w, text_h));
     let resp = ui.interact(text_rect, ui.id().with(("cm-block-row", title)), if clickable { Sense::click() } else { Sense::hover() });
+    let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t_h = t.size().y;
     ui.painter().galley(pos2(rect.left(), top + t_shift), t, s.on_surface);
     if let Some((g, shift)) = d {

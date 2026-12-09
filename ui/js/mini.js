@@ -61,11 +61,12 @@ function render(s) {
       break;
     case 'segment': {
       const over = p.remaining_ms < 0;
+      const done = v.can.back_start && !p.alarm ? ['play', tr('today_back_start')] : ['check', tr('mini_done_with', { p: p.title.toLowerCase() })];
       if (p.stopwatch) {
         frac = p.dur_ms ? Math.min(1, p.elapsed_ms / p.dur_ms) : 0;
         setTime(mmss(p.elapsed_ms));
         label = `${p.title} · ${tr('mini_untimed')}`;
-        btn = ['check', tr('mini_done_with', { p: p.title.toLowerCase() })];
+        btn = done;
         break;
       }
       frac = over ? 1 : p.elapsed_ms / p.dur_ms;
@@ -76,7 +77,7 @@ function render(s) {
         break;
       }
       label = over ? `${p.title} · ${tr('mini_over')}` : p.title;
-      btn = p.alarm ? ['alarm', tr('app_im_up')] : ['check', tr('mini_done_with', { p: p.title.toLowerCase() })];
+      btn = p.alarm ? ['alarm', tr('app_im_up')] : done;
       break;
     }
     case 'await':

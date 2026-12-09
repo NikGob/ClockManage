@@ -281,12 +281,7 @@ impl<'a> ListItem<'a> {
             .map_or_else(|| ui.next_auto_id(), |salt| ui.id().with(salt));
         let height = self.height();
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let sense = if self.enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let response = ui.interact(rect, id, sense);
+        let response = super::button::press(ui, rect, id, self.enabled, true);
 
         // Drag handle (registered right after the row so it wins).
         let handle_rect = Rect::from_min_size(
@@ -313,7 +308,7 @@ impl<'a> ListItem<'a> {
         };
         let lead = lead_rect
             .filter(|_| self.hover_play && self.enabled)
-            .map(|r| ui.interact(r, id.with("lead-play"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand));
+            .map(|r| super::button::press(ui, r, id.with("lead-play"), true, true));
         // The pointer on a link of the supporting text is on the row too
         // (last frame's answer: the links are laid out with the text).
         let link_hover_key = id.with("link-hover");

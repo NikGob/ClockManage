@@ -29,14 +29,14 @@ fastframe-text.workspace = true
 fastframe-tray.workspace = true
 fastframe-instance.workspace = true
 log.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # The doodles' ink, rastered so it can take the web's texture (already in the tree for SVG).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 notify-rust = "4"
-# Self-update: latest.json and the package, checked with minisign.
+# Self-update: latest.json and the package, checked with minisign (reuses backend's HTTP/TLS pool).
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
 minisign-verify = "0.2"
 base64 = "0.22"
 
@@ -44,8 +44,10 @@ base64 = "0.22"
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
-# The mini timer's and the passive card's windows cut to their shape.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+# Direct3D 11 + DirectComposition GPU composition for translucent overlays and popups.
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# The mini timer's and the card's windows: shape, monitor placement and overlay styles.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 # The winit eframe runs on (patched to the fork): the caption colours.
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 

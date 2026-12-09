@@ -11,9 +11,10 @@ use clockmanage_core::tr;
 use clockmanage_core::view::View;
 use egui::text::LayoutJob;
 use egui::{Color32, Context, Event, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use nikgob_md3e::components::{paint, Dialog, IconButton, InputChip, Radii, Size, Switch, TextField};
+use nikgob_md3e::components::{Dialog, IconButton, InputChip, Size, Switch, TextField};
 use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole, TypeStyle};
 
+use super::segmented::{segmented, Part};
 use super::today::btn::{self, Big, Look, Spec};
 use crate::app::Ctx;
 use crate::widgets::{self, dur};
@@ -66,7 +67,7 @@ struct Pick {
 /// picks go to its queue; during a work part they start instead of the break after it.
 #[derive(Default)]
 pub struct SegmentDialog {
-    open: bool,
+    pub open: bool,
     picks: Vec<Pick>,
     stopwatch: bool,
 }
@@ -95,7 +96,8 @@ impl SegmentDialog {
         // Where the picks start: after the running segment / part and the queue, or now.
         let start_at = v.phase.queued.last().map(|q| q.ends_at).or(if running || work { v.phase.ends_at } else { None }).unwrap_or(v.now);
         let types: Vec<SegmentType> = c.snap.meta.segments.clone();
-        let mut open = self.open;
+        let shown = self.open;
+        let mut open = shown;
         let mut drop: Option<usize> = None;
         let mut picked: Option<usize> = None;
         let out = Dialog::new("cm-segment", headline).supporting(supporting).show_with(ctx, &mut open, |ui| {
@@ -115,7 +117,8 @@ impl SegmentDialog {
                 ui.add_space(16.0);
             }
             // How it counts: down from its length, or up without an end.
-            if let Some(sw) = segmented(ui, "cm-seg-mode", &[(tr("dialog_timed"), Icon::Schedule), (tr("dialog_untimed"), Icon::Timer)], usize::from(self.stopwatch)) {
+            let modes = [Part::new(tr("dialog_timed")).icon(Icon::Schedule), Part::new(tr("dialog_untimed")).icon(Icon::Timer)];
+            if let Some(sw) = segmented(ui, Id::new("cm-seg-mode"), &modes, usize::from(self.stopwatch)) {
                 self.stopwatch = sw == 1;
             }
             ui.add_space(16.0);
@@ -169,11 +172,11 @@ impl SegmentDialog {
                                     ui.label(TypeRole::BodySmall.style().rich(&until, s.on_surface_variant));
                                     let less = ui.add(IconButton::new(Icon::Remove).size(Size::Xs).enabled(p.minutes > 5).tooltip(tr!("today_minus_min", min = step(p.minutes, false))).id_salt(("less", i)));
                                     let more = ui.add(IconButton::new(Icon::Add).size(Size::Xs).enabled(p.minutes < p.max).tooltip(tr!("today_plus_min", min = step(p.minutes, true))).id_salt(("more", i)));
-                                    if less.clicked() {
+                                    if less.clicked() && p.minutes > 5 {
                                         let k = step(p.minutes, false);
                                         p.minutes = (p.minutes.div_ceil(k) * k).saturating_sub(k).max(5);
                                     }
-                                    if more.clicked() {
+                                    if more.clicked() && p.minutes < p.max {
                                         let k = step(p.minutes, true);
                                         p.minutes = (p.minutes / k * k + k).min(p.max);
                                     }
@@ -195,7 +198,7 @@ impl SegmentDialog {
             let acts = [(tr("ui_cancel"), None, Look::Text, true), (ok_label, Some(Icon::Play), Look::Filled, !self.picks.is_empty())];
             match actions(ui, "cm-seg-act", &acts, false, false) {
                 Some(0) => self.open = false,
-                Some(_) => {
+                Some(_) if !self.picks.is_empty() => {
                     let items: Vec<SegmentPick> = self.picks.iter().map(|p| SegmentPick { name: p.name.clone(), minutes: Some(p.minutes), stopwatch: p.stopwatch }).collect();
                     let names = self.picks.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(" → ");
                     let queued = running || work;
@@ -205,9 +208,12 @@ impl SegmentDialog {
                     });
                     self.open = false;
                 }
-                None => {}
+                _ => {}
             }
         });
+        if !shown {
+            return;
+        }
         if let Some(i) = picked.and_then(|i| types.get(i)) {
             let prep = if self.stopwatch { 0 } else { i.prep() };
             self.picks.push(Pick { name: i.name.clone(), minutes: i.minutes, max: i.max().max(i.minutes), prep, stopwatch: self.stopwatch });
@@ -219,6 +225,9 @@ impl SegmentDialog {
             open = false;
         }
         self.open = open;
+        if !self.open {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -226,48 +235,6 @@ impl SegmentDialog {
 /// so a long walk is a few presses away.
 fn step(minutes: u32, up: bool) -> u32 {
     if (up && minutes >= 60) || (!up && minutes > 60) { 15 } else { 5 }
-}
-
-/// A segmented button (the web's `.segmented`): an outlined pill cut into parts, the picked one
-/// filled. Returns the part clicked.
-fn segmented(ui: &mut Ui, id: &str, parts: &[(&str, Icon)], picked: usize) -> Option<usize> {
-    let s = Theme::get(ui.ctx()).scheme;
-    let style = TypeStyle::new(14.0, 20.0, 600, 0.1);
-    let widths: Vec<f32> = parts.iter().map(|(l, _)| ui.painter().layout_job(style.job((*l).to_owned(), Color32::WHITE)).size().x + 32.0 + 28.0).collect();
-    let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 40.0), Sense::hover());
-    let mut x = rect.left();
-    let mut clicked = None;
-    for (i, ((label, icon), w)) in parts.iter().zip(&widths).enumerate() {
-        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, 40.0));
-        let resp = ui.interact(r, Id::new((id, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let radii = match (i, parts.len()) {
-            (0, 1) => Radii::all(20.0),
-            (0, _) => Radii::sides(20.0, 0.0),
-            (i, n) if i + 1 == n => Radii::sides(0.0, 20.0),
-            _ => Radii::all(0.0),
-        };
-        let on = i == picked;
-        let fg = if on { s.on_secondary_container } else { s.on_surface };
-        if on {
-            paint::container(ui.painter(), r, radii, s.secondary_container, Stroke::NONE);
-        }
-        paint::state_layer(ui.painter(), r, radii, fg, if resp.hovered() { 0.08 } else { 0.0 });
-        let g = ui.painter().layout_job(style.job((*label).to_owned(), fg));
-        let cw = 20.0 + 8.0 + g.size().x;
-        let cx = r.center().x - cw * 0.5;
-        icon.widget(false, fg, 20.0).paint_at(ui, Rect::from_min_size(Pos2::new(cx, r.center().y - 10.0), Vec2::splat(20.0)));
-        ui.painter().galley(Pos2::new(cx + 28.0, r.center().y - g.size().y * 0.5), g, fg);
-        if i > 0 {
-            ui.painter().line_segment([Pos2::new(r.left(), r.top()), Pos2::new(r.left(), r.bottom())], Stroke::new(1.0, s.outline));
-        }
-        if resp.clicked() {
-            clicked = Some(i);
-        }
-        x += w;
-    }
-    paint::container(ui.painter(), rect.shrink(0.5), Radii::all(20.0), Color32::TRANSPARENT, Stroke::new(1.0, s.outline));
-    clicked
 }
 
 /// Buttons that wrap into rows, 8 apart. Returns the index clicked.
@@ -308,14 +275,17 @@ fn wrap_buttons(ui: &mut Ui, id: &str, items: &[(String, Icon)], look: Look, s: 
 /// few minutes.
 #[derive(Default)]
 pub struct EmergencyDialog {
-    open: bool,
+    pub open: bool,
     phrase: String,
+    /// The phrase field takes the focus once, when the dialog opens.
+    focus: bool,
 }
 
 impl EmergencyDialog {
     pub fn open(&mut self) {
         self.open = true;
         self.phrase.clear();
+        self.focus = true;
     }
 
     pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
@@ -336,7 +306,8 @@ impl EmergencyDialog {
         let typed: Vec<char> = norm(&self.phrase).chars().collect();
         let same = typed.iter().zip(&target).take_while(|(a, b)| a == b).count();
         let ok = typed == target;
-        let mut open = self.open;
+        let shown = self.open;
+        let mut open = shown;
         let out = Dialog::new("cm-emergency", tr("blocking_emergency_access")).show_with(ctx, &mut open, |ui| {
             let s = Theme::get(ui.ctx()).scheme;
             ui.add_space(16.0);
@@ -364,25 +335,40 @@ impl EmergencyDialog {
             if wrong {
                 count_line += &format!("{}{}", tr("dialog_mistake_at_character"), same + 1);
             }
-            let field = TextField::new(&mut self.phrase, tr("dialog_phrase")).outlined().request_focus(true).id_salt("cm-emergency-phrase");
-            let field = if wrong { field.error(count_line) } else { field.supporting(count_line) };
-            let _ = field.show(ui);
+            // Three lines, as the web UI's textarea: the label over it, the count under it.
+            let tone = if wrong { s.error } else { s.on_surface_variant };
+            ui.label(TypeRole::LabelMedium.emphasized().rich(tr("dialog_phrase"), tone));
+            ui.add_space(4.0);
+            let id = Id::new("cm-emergency-phrase");
+            if shown {
+                focus_once(ui, id, &mut self.focus);
+            }
+            phrase_field(ui, id, &mut self.phrase, wrong);
+            ui.add_space(4.0);
+            ui.label(TypeRole::LabelMedium.emphasized().rich(count_line, tone));
             let open_for = format!("{} {} {}", tr("dialog_open_for"), cfg.emergency_min, tr("overlay_min"));
             let acts = [(tr("dialog_never_mind_back_to_work"), None, Look::Text, true), (open_for.as_str(), Some(Icon::LockOpen), Look::Filled, ok)];
             match actions(ui, "cm-emergency-act", &acts, true, false) {
                 Some(0) => self.open = false,
-                Some(_) => {
+                Some(_) if ok => {
                     let phrase = self.phrase.clone();
                     c.run(move |s| app::emergency(s, phrase).map(|_| ()));
                     self.open = false;
                 }
-                None => {}
+                _ => {}
             }
         });
+        if !shown {
+            self.focus = false;
+            return;
+        }
         if out.dismissed || !self.open {
             open = false;
         }
         self.open = open;
+        if !self.open {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -391,13 +377,55 @@ fn norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Gives `id` the focus until it has it, then lets go (`pending` clears), so the other fields
+/// and the buttons can be clicked and tabbed to after the dialog opened.
+pub(crate) fn focus_once(ui: &Ui, id: Id, pending: &mut bool) {
+    if !*pending {
+        return;
+    }
+    if ui.memory(|m| m.has_focus(id)) {
+        *pending = false;
+    } else {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+/// The phrase typed by hand: an outlined field of three lines (the web's `textarea rows="3"`),
+/// red on a mistake.
+pub(crate) fn phrase_field(ui: &mut Ui, id: Id, buf: &mut String, mistake: bool) {
+    let s = Theme::get(ui.ctx()).scheme;
+    let focused = ui.memory(|m| m.has_focus(id));
+    let w = if focused { 2.0 } else { 1.0 };
+    let color = if mistake {
+        s.error
+    } else if focused {
+        s.primary
+    } else {
+        s.outline
+    };
+    // One widget, padding and all: a click anywhere in the box goes to the text.
+    let r = ui.add(
+        egui::TextEdit::multiline(buf)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::symmetric(14, 10))
+            .font(TypeRole::BodyLarge.font_id())
+            .text_color(s.on_surface)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY),
+    );
+    ui.painter().rect_stroke(r.rect, egui::CornerRadius::same(4), Stroke::new(w, color), egui::StrokeKind::Inside);
+}
+
 /// A one-off day end for today, later when there is no time or earlier to finish sooner: the
 /// time, a reason for the log, and whether the rest of the plan fits before it.
 #[derive(Default)]
 pub struct DayEndDialog {
-    open: bool,
+    pub open: bool,
     time: String,
     reason: String,
+    /// The time field takes the focus once, when the dialog opens.
+    focus: bool,
 }
 
 impl DayEndDialog {
@@ -405,6 +433,7 @@ impl DayEndDialog {
         self.open = true;
         self.time = v.day_end.clone();
         self.reason.clear();
+        self.focus = true;
     }
 
     pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
@@ -423,16 +452,20 @@ impl DayEndDialog {
                 (tr!("dialog_left_of_study_of_breaks", work_left_ms = dur(f.work_left_ms), breaks_left_ms = dur(f.breaks_left_ms), fit = fit), false)
             }
         };
-        let mut open = self.open;
+        let shown = self.open;
+        let mut open = shown;
         let supporting = format!("{} {}{}", tr("dialog_today_only_the_setting_stays"), v.day_end_base, tr("dialog_the_lock_the_timers_and_the"));
         let mut submit: Option<String> = None;
         let out = Dialog::new("cm-dayend", tr("dialog_day_end")).supporting(supporting).show_with(ctx, &mut open, |ui| {
             let s = Theme::get(ui.ctx()).scheme;
             ui.add_space(16.0);
             let half = ((ui.available_width() - 16.0) * 0.5).max(160.0);
-            let out = TextField::new(&mut self.time, tr("dialog_day_end_field")).outlined().placeholder("23:00").supporting(tr("dialog_later_than_now_and_no_later")).width(half.min(ui.available_width())).request_focus(true).id_salt("cm-dayend-time").show(ui);
+            let focus = shown && std::mem::take(&mut self.focus);
+            let out = TextField::new(&mut self.time, tr("dialog_day_end_field")).outlined().placeholder("23:00").supporting(tr("dialog_later_than_now_and_no_later")).width(half.min(ui.available_width())).request_focus(focus).id_salt("cm-dayend-time").show(ui);
             ui.add_space(12.0);
-            let _ = TextField::new(&mut self.reason, tr("dialog_reason_for_the_log_optional")).outlined().id_salt("cm-dayend-reason").show(ui);
+            // Enter in the reason saves too, as in the time field.
+            let why = TextField::new(&mut self.reason, tr("dialog_reason_for_the_log_optional")).outlined().id_salt("cm-dayend-reason").show(ui);
+            let entered = out.submitted || why.submitted;
             ui.add_space(12.0);
             text(ui, TypeRole::BodyMedium, &fit, if bad { s.error } else { s.on_surface });
             let back = format!("{} {}", tr("dialog_back_to"), v.day_end_base);
@@ -447,10 +480,14 @@ impl DayEndDialog {
                 Some(i) if i + 1 == n => submit = Some(self.time.trim().to_owned()),
                 Some(0) if v.day_end_changed => submit = Some(v.day_end_base.clone()),
                 Some(_) => self.open = false,
-                None if out.submitted && !bad => submit = Some(self.time.trim().to_owned()),
+                None if entered && !bad => submit = Some(self.time.trim().to_owned()),
                 None => {}
             }
         });
+        if !shown {
+            self.focus = false;
+            return;
+        }
         if let Some(time) = submit {
             let reason = Some(self.reason.trim().to_owned()).filter(|r| !r.is_empty());
             c.run_say(move |s| {
@@ -469,40 +506,49 @@ impl DayEndDialog {
             open = false;
         }
         self.open = open;
+        if !self.open {
+            ctx.request_repaint();
+        }
     }
 }
 
 /// "Один таймер": no day plan, work and a break in rounds until stopped.
 pub struct SingleDialog {
-    open: bool,
+    pub open: bool,
     work: String,
     brk: String,
     has_break: bool,
     block: bool,
+    /// The work field takes the focus once, when the dialog opens.
+    focus: bool,
 }
 
 impl Default for SingleDialog {
     fn default() -> Self {
-        Self { open: false, work: "45".into(), brk: "10".into(), has_break: true, block: true }
+        Self { open: false, work: "45".into(), brk: "10".into(), has_break: true, block: true, focus: false }
     }
 }
 
 impl SingleDialog {
     pub fn open(&mut self) {
-        *self = Self { open: true, ..Self::default() };
+        *self = Self { open: true, focus: true, ..Self::default() };
     }
 
     pub fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
-        let mut open = self.open;
+        let shown = self.open;
+        let mut open = shown;
         let mut start = false;
         let out = Dialog::new("cm-single", tr("dialog_single_timer")).supporting(tr("dialog_no_day_plan_work_a_break")).show_with(ctx, &mut open, |ui| {
             let s = Theme::get(ui.ctx()).scheme;
             ui.add_space(16.0);
             let half = ((ui.available_width() - 16.0) * 0.5).max(120.0);
+            let mut entered = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                let _ = TextField::new(&mut self.work, tr("dialog_work_min")).outlined().width(half).request_focus(true).id_salt("cm-single-work").show(ui);
-                let _ = TextField::new(&mut self.brk, tr("dialog_break_min")).outlined().width(half).enabled(self.has_break).id_salt("cm-single-break").show(ui);
+                let focus = shown && std::mem::take(&mut self.focus);
+                let work = TextField::new(&mut self.work, tr("dialog_work_min")).outlined().width(half).request_focus(focus).id_salt("cm-single-work").show(ui);
+                let brk = TextField::new(&mut self.brk, tr("dialog_break_min")).outlined().width(half).enabled(self.has_break).id_salt("cm-single-break").show(ui);
+                entered = work.submitted || brk.submitted;
             });
             ui.add_space(16.0);
             toggle_line(ui, tr("dialog_break_after_work"), &mut self.has_break, "cm-single-hb", &s);
@@ -512,9 +558,14 @@ impl SingleDialog {
             match actions(ui, "cm-single-act", &acts, false, false) {
                 Some(0) => self.open = false,
                 Some(_) => start = true,
+                None if entered => start = true,
                 None => {}
             }
         });
+        if !shown {
+            self.focus = false;
+            return;
+        }
         if start {
             match self.work.trim().parse::<u32>() {
                 Ok(work) if (1..=240).contains(&work) => {
@@ -530,6 +581,9 @@ impl SingleDialog {
             open = false;
         }
         self.open = open;
+        if !self.open {
+            ctx.request_repaint();
+        }
     }
 }
 

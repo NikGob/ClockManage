@@ -24,7 +24,7 @@ use self::btn::{Big, Look, Spec};
 use self::dial::{Ctl, Slot};
 use super::dialogs::{DayEndDialog, EmergencyDialog, SegmentDialog, SingleDialog};
 use super::Route;
-use crate::app::Ctx;
+use crate::app::{Ctx, Undo};
 use crate::widgets::{dur, hm, mmss};
 
 /// From this content width the plan stands beside the timer (the web's 920 px window).
@@ -38,14 +38,18 @@ pub struct Today {
     day_end: DayEndDialog,
     single: SingleDialog,
     finish_open: bool,
+    finish_was_open: bool,
     night_open: bool,
+    night_was_open: bool,
     /// The emergency count when the dialog was opened: when it grows, the access opened.
     emergency_from: Option<usize>,
     note: String,
     note_for: Option<usize>,
-    /// The buttons under the dial as last drawn; a click on them is ignored until then (they
-    /// just changed under the pointer), and the button it hit shakes.
+    /// The buttons under the dial as last drawn; a release of a press that was already down over
+    /// them when they changed is ignored briefly, and the button it hit shakes.
     ctl_sig: String,
+    ctl_changed_at: f64,
+    last_press_at: f64,
     shield_until: f64,
     shaken: Option<(String, f64)>,
     /// The phase title as last drawn, and when it changed (the new one slides in).
@@ -182,6 +186,10 @@ impl Today {
     pub fn show(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
         let v = c.snap.view.clone();
         let ctx = ui.ctx().clone();
+        let (now, pressed) = ctx.input(|i| (i.time, i.pointer.any_pressed()));
+        if pressed {
+            self.last_press_at = now;
+        }
         if self.emergency_from.is_some_and(|from| v.emergency_count > from) {
             self.emergency_from = None;
             c.say(tr!("blocking_emergency_access_for_min_logged", emergency_min = c.cfg.emergency_min));
@@ -223,15 +231,16 @@ impl Today {
     }
 
     /// "Мини-таймер" in the title row, at its right end (the web's top-bar action of Today).
-    fn mini_button(&self, ui: &Ui, c: &Ctx<'_>) {
+    /// Reflects whether the floating mini timer is currently open.
+    fn mini_button(&self, ui: &mut Ui, c: &Ctx<'_>) {
+        let open = c.bridge.mini_open.load(std::sync::atomic::Ordering::Relaxed);
         let label = tr("app_mini_timer");
-        let w = btn::width(ui, label, true, Big::M, Look::Tonal);
-        let right = ui.max_rect().right();
+        let look = if open { Look::Filled } else { Look::Tonal };
+        let w = btn::width(ui, label, true, Big::M, look);
         let s = Theme::get(ui.ctx()).scheme;
-        let pos = Pos2::new(right - w, ui.ctx().content_rect().top() + 16.0);
-        egui::Area::new(Id::new("cm-today-mini")).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+        c.top_actions(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
-            let spec = Spec::new(Id::new("cm-today-mini-btn"), label, Big::M, Look::Tonal, btn::colors(Look::Tonal, &s, None)).icon(Icon::Pip);
+            let spec = Spec::new(Id::new("cm-today-mini-btn"), label, Big::M, look, btn::colors(look, &s, None)).icon(Icon::Pip);
             if btn::paint(ui, rect, spec).clicked() {
                 c.bridge.ask_toggle_mini();
             }
@@ -297,7 +306,8 @@ impl Today {
                 self.title = title.clone();
             }
             let t = ((now - self.title_at) / 0.4) as f32;
-            let (alpha, dy) = if t < 1.0 && !theme.reduced_motion {
+            let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+            let (alpha, dy) = if t < 1.0 && !theme.reduced_motion && !minimized {
                 ctx.request_repaint();
                 let e = 1.0 - (1.0 - t.max(0.0)).powi(4);
                 (e, 10.0 * (1.0 - e))
@@ -316,34 +326,55 @@ impl Today {
             let h = dial::height(ui, &ctls, ui.available_width());
             let used = ui.cursor().top() - top;
             ui.add_space((520.0 - 48.0 - used - h).max(16.0));
+            let ctl_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), h));
             let sig = ctls.iter().map(|c| format!("{}:{}:{:?}:{:?}:{:?}", c.key, c.label, c.look, c.big, c.slot)).collect::<Vec<_>>().join("|");
-            if sig != self.ctl_sig {
-                // The buttons just changed under the pointer: a click meant for the old ones
-                // ("Обед" pressed twice) must not land on the new one ("Закончить обед").
-                if !self.ctl_sig.is_empty() {
-                    self.shield_until = now + 0.9;
-                }
-                self.ctl_sig = sig;
-            }
+            let down_over = !self.ctl_sig.is_empty() && sig != self.ctl_sig && ui.input(|i| i.pointer.any_down()) && ui.rect_contains_pointer(ctl_rect);
+            self.note_controls(sig, now, down_over);
             let shaken = self.shaken.clone();
             let card = look.colored.then_some((look.bg, look.fg));
             if let Some(i) = dial::controls(ui, &ctls, card, &|k| shaken.as_ref().filter(|(key, _)| key == k).map(|(_, t)| *t)) {
-                if now < self.shield_until {
-                    self.shield_until = now + 0.7;
-                    self.shaken = Some((ctls[i].key.clone(), now));
-                } else {
+                let pointer_release = ui.input(|i| i.pointer.any_released());
+                if self.take_control_click(items[i].0, &ctls[i].key, now, pointer_release) {
                     self.act(items[i].0, c, v);
                 }
             }
         });
         let rect = resp.response.rect;
         ui.painter().set(back, Shape::Path(PathShape::convex_polygon(paint::rounded_rect_points(rect, Radii::all(radius)), bg, Stroke::NONE)));
-        if look.over && !theme.reduced_motion {
-            // Over its time the card breathes red.
+        if look.over && !theme.reduced_motion && crate::widgets::awake(&ctx) {
+            // Over its time the card breathes red (pauses when unfocused, like CSS `.still`).
             let k = 0.5 - 0.5 * ((now as f32) * std::f32::consts::TAU / 2.6).cos();
             let inner = rect.shrink(3.0);
             ui.painter().set(glow, Shape::Path(PathShape::closed_line(paint::rounded_rect_points(inner, Radii::all(radius - 3.0)), Stroke::new(6.0, s.error.gamma_multiply(0.35 * k)))));
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            crate::widgets::repaint_in(&ctx, 1.0 / 30.0);
+        }
+    }
+
+    fn note_controls(&mut self, sig: String, now: f64, down_over_controls: bool) {
+        if sig != self.ctl_sig {
+            // Only shield if a pointer press was already down directly over the buttons as they
+            // changed, so a first click on a newly appeared button always registers.
+            if !self.ctl_sig.is_empty() {
+                self.ctl_changed_at = now;
+                if down_over_controls {
+                    self.shield_until = now + 0.5;
+                }
+            }
+            self.ctl_sig = sig;
+        }
+    }
+
+    fn take_control_click(&mut self, act: Act, key: &str, now: f64, pointer_release: bool) -> bool {
+        // Skipping a break is always allowed (Undo brings the break back); otherwise block only
+        // a stale pointer press that began before the buttons changed, never extending lockout.
+        let skip = matches!(act, Act::StartNext);
+        let stale_press = pointer_release && self.last_press_at <= self.ctl_changed_at;
+        if !skip && now < self.shield_until && stale_press {
+            self.shaken = Some((key.to_owned(), now));
+            false
+        } else {
+            self.shield_until = 0.0;
+            true
         }
     }
 
@@ -364,7 +395,14 @@ impl Today {
                     _ => None,
                 };
                 match said {
-                    Some(text) => c.run_say(move |s| app::start_next(s, Some(expect)).map(|()| text.to_owned())),
+                    Some(text) => c.run_undoable(
+                        move |s| app::start_next(s, Some(expect)).map(|()| text.to_owned()),
+                        10.0,
+                        Undo {
+                            label: tr("today_cancel"),
+                            run: Box::new(|s| app::undo_skip(s).map(|()| tr("today_the_break_goes_on").to_owned())),
+                        },
+                    ),
                     None => c.run(move |s| app::start_next(s, Some(expect))),
                 }
             }
@@ -452,7 +490,13 @@ impl Today {
                 let t = if v.study_day && v.after_day_end {
                     tr!("today_no_lock_after", v = end)
                 } else if v.study_day && v.autolock.as_ref().is_some_and(|a| !a.on) {
-                    tr!("today_the_lock_turns_on_at_or_with_start", time = v.autolock.as_ref().map(|a| a.time.clone()).unwrap_or_default())
+                    let al = v.autolock.as_ref().unwrap();
+                    let mut s_line = tr!("today_the_lock_turns_on_at_or_with_start", time = al.time.clone());
+                    let left_ms = al.at - v.now;
+                    if left_ms > 0 && left_ms <= 3 * 60 * MIN {
+                        s_line.push_str(&format!(" ({})", tr!("today_in_dur", dur = dur(left_ms))));
+                    }
+                    s_line
                 } else if v.study_day {
                     tr("today_the_lock_turns_on_with_start").to_owned()
                 } else {
@@ -489,7 +533,22 @@ impl Today {
         let id = Id::new("cm-today-lockline");
         let w = ui.available_width();
         let close_label = tr("today_close_access");
-        let corner_w = if end_access { btn::width(ui, close_label, false, Big::M, Look::Text) + 8.0 } else if emergency { 40.0 } else { 0.0 };
+        let sos_id = id.with("sos");
+        let sos_label = tr("today_emergency");
+        let sos_style = TypeStyle::new(13.0, 20.0, 600, 0.0);
+        let sos_k = if emergency {
+            let active = ui.ctx().read_response(sos_id).is_some_and(|r| r.hovered() || r.has_focus());
+            anim::fraction(ui.ctx(), sos_id.with("open"), if active { 1.0 } else { 0.0 }, theme.motion.fast_spatial).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let sos_w = if emergency {
+            let g = ui.painter().layout_job(sos_style.job(sos_label.to_owned(), Color32::WHITE));
+            32.0 + (g.size().x + 6.0 + 14.0 + 2.0) * sos_k
+        } else {
+            0.0
+        };
+        let corner_w = if end_access { btn::width(ui, close_label, false, Big::M, Look::Text) + 8.0 } else if emergency { sos_w + 8.0 } else { 0.0 };
         let text_h: f32 = ui.ctx().data(|d| d.get_temp(id.with("h"))).unwrap_or(20.0);
         let row_h = text_h.max(40.0);
         let (row, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
@@ -532,7 +591,7 @@ impl Today {
             if btn::paint(ui, r, spec).clicked() {
                 c.run(app::end_access);
             }
-        } else if emergency && sos(ui, id.with("sos"), Pos2::new(row.right(), row.top() + 4.0), &s) {
+        } else if emergency && sos(ui, sos_id, Pos2::new(row.right(), row.top() + 4.0), &s, sos_k, &sos_style, sos_label) {
             self.emergency.open();
             self.emergency_from = Some(v.emergency_count);
         }
@@ -708,7 +767,8 @@ impl Today {
         let f = &v.forecast;
         if v.mode == Mode::Plan && !v.completed && f.work_left_ms > 0 && !v.after_day_end {
             let (t, col) = if f.fits { (tr!("today_the_plan_fits_to_spare", margin_ms = dur(f.margin_ms)), s.primary) } else { (tr!("today_the_plan_is_too_long", f = dur(-f.margin_ms)), s.error) };
-            job.append(&format!("\n{t}"), 0.0, body.text_format(col));
+            let eta = tr!("today_finish_around", time = hm(f.finish_at, c.snap.meta.tz_offset_min));
+            job.append(&format!("\n{t} · {eta}"), 0.0, body.text_format(col));
         }
         job.wrap.max_width = text_w;
         let g = ui.painter().layout_job(job);
@@ -773,6 +833,7 @@ impl Today {
         let i = v.phase.block.or(v.blocks.iter().position(|b| b.current));
         let Some((i, b)) = i.and_then(|i| v.blocks.get(i).map(|b| (i, b))) else {
             self.finish_open = false;
+            self.finish_was_open = false;
             return;
         };
         let theme = Theme::get(ctx);
@@ -782,7 +843,9 @@ impl Today {
         let cut = (i64::from(b.minutes) - to).max(0);
         let name = b.name.clone();
         let next = next_after(v, i);
+        let just_opened = self.finish_open && !self.finish_was_open;
         let mut open = self.finish_open;
+        let enabled = open;
         let mut done = false;
         let mut cancel = false;
         let out = nikgob_md3e::components::Dialog::new("cm-finish", format!("{}{}{}", tr("dialog_close"), name, tr("dialog_now"))).show_with(ctx, &mut open, |ui| {
@@ -810,10 +873,13 @@ impl Today {
             let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
             let hr = Rect::from_min_size(Pos2::new(row.right() - wh, row.top()), Vec2::new(wh, 40.0));
             let nr = Rect::from_min_size(Pos2::new(hr.left() - 8.0 - wn, row.top()), Vec2::new(wn, 40.0));
-            cancel = btn::paint(ui, nr, Spec::new(Id::new("cm-finish-no"), no, Big::M, Look::Text, btn::colors(Look::Text, &s, None))).clicked();
-            done = btn::hold(ui, hr, Spec::new(Id::new("cm-finish-hold"), hold, Big::M, Look::Tonal, btn::colors(Look::Tonal, &s, None)).icon(Icon::Check), 3.0, s.primary);
+            cancel = btn::paint(ui, nr, Spec::new(Id::new("cm-finish-no"), no, Big::M, Look::Text, btn::colors(Look::Text, &s, None)).enabled(enabled)).clicked();
+            done = btn::hold(ui, hr, Spec::new(Id::new("cm-finish-hold"), hold, Big::M, Look::Tonal, btn::colors(Look::Tonal, &s, None)).icon(Icon::Check).enabled(enabled).focus(just_opened), 3.0, s.primary);
         });
-        if done {
+        if just_opened {
+            ctx.request_repaint();
+        }
+        if self.finish_open && done {
             let n = name.clone();
             c.run_say(move |s| {
                 app::finish_block(s, Some(n))?;
@@ -824,12 +890,15 @@ impl Today {
             open = false;
         }
         self.finish_open = open;
+        self.finish_was_open = open;
     }
 
     /// A start at night takes a hold, so one stray click doesn't start the day.
     fn night_dialog(&mut self, ctx: &egui::Context, c: &mut Ctx<'_>, v: &View) {
         let s = Theme::get(ctx).scheme;
+        let just_opened = self.night_open && !self.night_was_open;
         let mut open = self.night_open;
+        let enabled = open;
         let mut done = false;
         let mut cancel = false;
         let sec = v.night_hold_sec.max(1);
@@ -840,16 +909,20 @@ impl Today {
             let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
             let hr = Rect::from_min_size(Pos2::new(row.right() - wh, row.top()), Vec2::new(wh, 40.0));
             let nr = Rect::from_min_size(Pos2::new(hr.left() - 8.0 - wn, row.top()), Vec2::new(wn, 40.0));
-            cancel = btn::paint(ui, nr, Spec::new(Id::new("cm-night-no"), no, Big::M, Look::Text, btn::colors(Look::Text, &s, None))).clicked();
-            done = btn::hold(ui, hr, Spec::new(Id::new("cm-night-hold"), &hold, Big::M, Look::Tonal, btn::colors(Look::Tonal, &s, None)).icon(Icon::Play), sec as f32, s.primary);
+            cancel = btn::paint(ui, nr, Spec::new(Id::new("cm-night-no"), no, Big::M, Look::Text, btn::colors(Look::Text, &s, None)).enabled(enabled)).clicked();
+            done = btn::hold(ui, hr, Spec::new(Id::new("cm-night-hold"), &hold, Big::M, Look::Tonal, btn::colors(Look::Tonal, &s, None)).icon(Icon::Play).enabled(enabled).focus(just_opened), sec as f32, s.primary);
         });
-        if done {
+        if just_opened {
+            ctx.request_repaint();
+        }
+        if self.night_open && done {
             c.run(|s| app::start_day(s, Some(true)));
         }
         if done || cancel || out.dismissed {
             open = false;
         }
         self.night_open = open;
+        self.night_was_open = open;
     }
 }
 
@@ -875,10 +948,20 @@ fn card(ui: &mut Ui, fill: Color32, margin: Margin, add: impl FnOnce(&mut Ui)) {
 fn when_button(ui: &mut Ui, text: &str, color: Color32, style: TypeStyle) -> egui::Response {
     let g = ui.painter().layout_job(style.job(text.to_owned(), color));
     let size = Vec2::new(g.size().x + 2.0 + 18.0, 20.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let id = ui.next_auto_id();
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut hit = rect.expand2(Vec2::new(((48.0 - size.x) * 0.5).max(0.0), ((48.0 - size.y) * 0.5).max(0.0)));
+    hit.max.x = hit.max.x.min(ui.max_rect().right());
+    let resp = btn::click_interact(ui, hit, id);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    let focused = resp.has_focus() && ui.ctx().memory(|m| m.focused() == Some(id));
+    let pill = rect.expand2(Vec2::new(4.0, 2.0));
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect.expand2(Vec2::new(4.0, 2.0)), 8.0, color.gamma_multiply(0.1));
+    if resp.hovered() || focused {
+        p.rect_filled(pill, 8.0, color.gamma_multiply(0.1));
+    }
+    if focused {
+        paint::focus_ring(p, pill, Radii::all(8.0), Theme::get(ui.ctx()).scheme.secondary);
     }
     let base = rect.left_center();
     let gw = g.size().x;
@@ -892,7 +975,7 @@ fn when_button(ui: &mut Ui, text: &str, color: Color32, style: TypeStyle) -> egu
     }
     let open = ui.ctx().data(|d| d.get_temp::<bool>(resp.id.with("md3e-menu-open"))).unwrap_or(false);
     caret(ui, Pos2::new(rect.right() - 9.0, rect.center().y), resp.id, open, color.gamma_multiply(0.7));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp
 }
 
 /// The small triangle of a control that opens a menu: it turns over while the menu is open.
@@ -903,20 +986,16 @@ fn caret(ui: &Ui, center: Pos2, id: Id, open: bool, color: Color32) {
 }
 
 /// The emergency button in the corner: a quiet icon that unfolds into a labelled red pill under
-/// the pointer. `right_top`: its top-right corner. True when clicked.
-fn sos(ui: &mut Ui, id: Id, right_top: Pos2, s: &ColorScheme) -> bool {
-    let ctx = ui.ctx().clone();
-    let motion = Theme::get(&ctx).motion;
-    let label = tr("today_emergency");
-    let style = TypeStyle::new(13.0, 20.0, 600, 0.0);
-    let hovered = ctx.read_response(id).is_some_and(|r| r.hovered());
-    let k = anim::fraction(&ctx, id.with("open"), if hovered { 1.0 } else { 0.0 }, motion.fast_spatial).clamp(0.0, 1.0);
+/// hover or focus. `right_top`: its top-right corner. True when clicked.
+fn sos(ui: &mut Ui, id: Id, right_top: Pos2, s: &ColorScheme, k: f32, style: &TypeStyle, label: &str) -> bool {
     let rest = lerp_color(s.on_surface_variant, s.error, 0.7).gamma_multiply(0.7);
     let content = lerp_color(rest, s.on_error_container, k);
     let g = ui.painter().layout_job(style.job(label.to_owned(), content.gamma_multiply(k)));
     let w = 32.0 + (g.size().x + 6.0 + 14.0 + 2.0) * k;
     let rect = Rect::from_min_max(Pos2::new(right_top.x - w, right_top.y), Pos2::new(right_top.x, right_top.y + 32.0));
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hit = rect.expand2(Vec2::new(((48.0 - w) * 0.5).max(0.0), 8.0));
+    let resp = btn::click_interact(ui, hit, id);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     if k > 0.01 {
         ui.painter().rect_filled(rect, 16.0, s.error_container.gamma_multiply(k));
     }
@@ -924,8 +1003,8 @@ fn sos(ui: &mut Ui, id: Id, right_top: Pos2, s: &ColorScheme) -> bool {
     if k > 0.05 {
         ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.left() + 8.0 + 20.0 + 6.0, rect.center().y - g.size().y * 0.5), g, content);
     }
-    if k > 0.0 && k < 1.0 {
-        ctx.request_repaint();
+    if resp.has_focus() && ui.ctx().memory(|m| m.focused() == Some(id)) {
+        paint::focus_ring(ui.painter(), rect, Radii::all(16.0), s.secondary);
     }
     resp.clicked()
 }
@@ -953,7 +1032,8 @@ fn kind_chip(ui: &mut Ui, rect: Rect, k: DayKind) -> egui::Response {
     let theme = Theme::get(&ctx);
     let s = theme.scheme;
     let id = Id::new("cm-kind-chip");
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hit = rect.expand2(Vec2::new(((48.0 - rect.width()) * 0.5).max(0.0), ((48.0 - rect.height()) * 0.5).max(0.0)));
+    let resp = btn::click_interact(ui, hit, id);
     let open = ctx.data(|d| d.get_temp::<bool>(id.with("md3e-menu-open"))).unwrap_or(false);
     let (bg, fg, icon_c, border) = match k {
         DayKind::Full => (tint(&s, 0.22), s.on_surface, s.primary, Color32::TRANSPARENT),
@@ -966,6 +1046,9 @@ fn kind_chip(ui: &mut Ui, rect: Rect, k: DayKind) -> egui::Response {
     let rr = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.05 * press));
     paint::container(ui.painter(), rr, Radii::all(r), bg, if border.a() > 0 { Stroke::new(1.0, border) } else { Stroke::NONE });
     paint::state_layer(ui.painter(), rr, Radii::all(r), fg, if resp.hovered() { 0.08 } else { 0.0 });
+    if resp.has_focus() && ctx.memory(|m| m.focused() == Some(id)) {
+        paint::focus_ring(ui.painter(), rr, Radii::all(r), s.secondary);
+    }
     let mut x = rr.left() + 10.0;
     kind_icon(k).widget(true, icon_c, 18.0).paint_at(ui, Rect::from_min_size(Pos2::new(x, rr.center().y - 9.0), Vec2::splat(18.0)));
     x += 18.0 + 6.0;
@@ -988,7 +1071,7 @@ fn block_row(ui: &mut Ui, i: usize, b: &clockmanage_core::view::BlockView, since
     let id = Id::new(("cm-block", i));
     let flash = (since_done / 1.2) as f32;
     let mut fill = if b.current { tint(s, 0.22) } else { Color32::TRANSPARENT };
-    if (0.0..1.0).contains(&flash) && !theme.reduced_motion {
+    if (0.0..1.0).contains(&flash) && !theme.reduced_motion && ctx.input(|i| i.viewport().minimized != Some(true)) {
         fill = lerp_color(s.primary_container, fill, flash);
         ctx.request_repaint();
     }
@@ -1031,12 +1114,16 @@ fn block_row(ui: &mut Ui, i: usize, b: &clockmanage_core::view::BlockView, since
     let mw = mg.size().x;
     ui.painter().galley(Pos2::new(right - mw, line_y - mg.size().y * 0.5), mg, meta_col);
     let name_col = if quiet { s.on_surface_variant } else { s.on_surface };
+    let name_max_w = (right - mw - 16.0 - name_x).max(20.0);
     let mut job = LayoutJob::single_section(b.name.clone(), TypeStyle::new(16.0, 24.0, if brk { 500 } else { 600 }, 0.15).text_format(name_col));
-    job.wrap.max_width = (right - mw - 16.0 - name_x).max(20.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(name_max_w);
     let ng = ui.painter().layout_job(job);
-    ui.painter().galley(Pos2::new(name_x, line_y - ng.size().y * 0.5), ng, name_col);
+    let name_pos = Pos2::new(name_x, line_y - ng.size().y * 0.5);
+    if ng.elided {
+        let nr = Rect::from_min_size(Pos2::new(name_x, rect.top() + 8.0), Vec2::new(name_max_w, 30.0));
+        ui.interact(nr, id.with("name-tip"), Sense::hover()).md3_tooltip(&b.name, None);
+    }
+    ui.painter().galley(name_pos, ng, name_col);
     if bar {
         let r = Rect::from_min_max(Pos2::new(name_x, line_y + 12.0 + 4.0), Pos2::new(right, line_y + 12.0 + 8.0));
         let f = b.work_ms as f32 / (f64::from(b.minutes.max(1)) * 60_000.0) as f32;
@@ -1256,7 +1343,7 @@ fn controls(v: &View) -> Vec<(Act, Press)> {
             }
             if c.back_start && !p.alarm && !c.lay_down {
                 // Back without starting: the timer waits for the part.
-                b(Act::EndSegment, tr!("mini_done_with", p = p.title.to_lowercase()), Look::Tonal, Big::Lg, Icon::Check, more);
+                b(Act::EndSegment, tr("today_done_dont_start").into(), Look::Tonal, Big::Lg, Icon::Check, more);
             }
             if c.segment {
                 b(Act::Segment, tr("dialog_queue").into(), Look::Tonal, Big::Lg, Icon::Add, if c.segment_minutes { more } else { row });
@@ -1292,5 +1379,69 @@ fn start_label(p: &clockmanage_core::view::PhaseView) -> String {
         Some(1) => tr!("today_start", p = p.subtitle.split(" · ").next().unwrap_or_default()),
         Some(m) => tr!("today_start_part", m = m),
         None => tr("overlay_start").into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_click_registers_when_no_pointer_was_down() {
+        let mut t = Today::default();
+        t.note_controls("work".into(), 1.0, false);
+        t.note_controls("break".into(), 2.0, false);
+        t.last_press_at = 2.05;
+        assert!(t.take_control_click(Act::Pause, "toggle", 2.1, true));
+    }
+
+    #[test]
+    fn shield_blocks_stale_press_without_extending_and_never_blocks_skip() {
+        let mut t = Today::default();
+        t.note_controls("work".into(), 1.0, false);
+        t.last_press_at = 1.9;
+        t.note_controls("lunch".into(), 2.0, true);
+        // Stale release at 2.1 is blocked and does not extend shield_until past 2.5.
+        assert!(!t.take_control_click(Act::Pause, "toggle", 2.1, true));
+        assert!((t.shield_until - 2.5).abs() < 1e-6);
+        assert!(!t.take_control_click(Act::Pause, "toggle", 2.4, true));
+        assert!((t.shield_until - 2.5).abs() < 1e-6);
+        // Skip-break always goes through even during the shield window.
+        assert!(t.take_control_click(Act::StartNext, "StartNext:skip", 2.2, true));
+        // A fresh press after the transition registers right away.
+        t.note_controls("segment".into(), 3.0, true);
+        t.last_press_at = 3.05;
+        assert!(t.take_control_click(Act::EndSegment, "EndSegment:done", 3.1, true));
+    }
+
+    #[test]
+    fn lunch_controls_distinguish_back_start_from_end_without_starting() {
+        use clockmanage_core::day::{PlanBlock, QueuedSegment};
+        use clockmanage_core::{view, Config, DayState};
+
+        let mut cfg = Config::default();
+        cfg.week[0] = DayKind::Full;
+        cfg.profiles.full.plan = vec![PlanBlock::new("Math", 45), PlanBlock::new("History", 45)];
+        let now = 1_790_589_600_000; // Monday 2026-09-28 10:00:00Z
+        let mut d = DayState::new(now, &cfg);
+        d.start_day(now, &cfg).unwrap();
+        d.tick(now + 45 * MIN, &cfg);
+
+        // Single lunch: main button ends and starts next block; "⋯" offers ending without starting.
+        let lunch = cfg.segment_type("Обед").map(|t| t.name.clone()).unwrap_or_else(|| "Lunch".into());
+        let walk = cfg.segment_type("Прогулка").map(|t| t.name.clone()).unwrap_or_else(|| "Walk".into());
+        d.start_segments(now + 46 * MIN, vec![QueuedSegment::of(&cfg, &lunch, None)]).unwrap();
+        let v1 = view::build(&d, &cfg, now + 47 * MIN);
+        let ctls1 = controls(&v1);
+        assert!(ctls1.iter().any(|(a, p)| *a == Act::BackStart && p.slot == Slot::Main && p.label == tr("today_back_start")));
+        assert!(ctls1.iter().any(|(a, p)| *a == Act::EndSegment && p.slot == Slot::More && p.label == tr("today_done_dont_start")));
+
+        // Queued walk behind lunch: main button advances to the walk with "Done with <segment>".
+        d.start_segments(now + 48 * MIN, vec![QueuedSegment::of(&cfg, &walk, None)]).unwrap();
+        let v2 = view::build(&d, &cfg, now + 49 * MIN);
+        let ctls2 = controls(&v2);
+        let expected = tr!("mini_done_with", p = v2.phase.title.to_lowercase());
+        assert!(ctls2.iter().any(|(a, p)| *a == Act::EndSegment && p.slot == Slot::Main && p.label == expected));
+        assert!(!ctls2.iter().any(|(a, _)| *a == Act::BackStart));
     }
 }

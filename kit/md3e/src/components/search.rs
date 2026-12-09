@@ -53,10 +53,12 @@ fn header(
     let lead_c = pos2(rect.left() + 28.0, rect.center().y);
     let mut back_clicked = false;
     if back {
-        let r = ui.interact(
+        let r = super::button::press(
+            ui,
             egui::Rect::from_center_size(lead_c, vec2(48.0, 48.0)),
             id.with("back"),
-            Sense::click(),
+            true,
+            true,
         );
         back_clicked = r.clicked();
         let l = common::layer_opacity(ui.ctx(), id.with("back"), &r, true);
@@ -110,10 +112,12 @@ fn header(
     let mut clear_clicked = false;
     if has_text {
         let c = pos2(rect.right() - 28.0, rect.center().y);
-        let r = ui.interact(
+        let r = super::button::press(
+            ui,
             Rect::from_center_size(c, vec2(48.0, 48.0)),
             id.with("clear"),
-            Sense::click(),
+            true,
+            true,
         );
         clear_clicked = r.clicked();
         let l = common::layer_opacity(ui.ctx(), id.with("clear"), &r, true);

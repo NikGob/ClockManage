@@ -248,8 +248,9 @@ pub struct SegmentRecord {
     /// It ended by itself at its planned end (a countdown without an alarm), not by a press.
     #[serde(default)]
     pub auto_ended: bool,
-    /// A type with access opens everything this long (its usual length), however long the
-    /// segment itself runs. `None` on days before 0.8: the whole segment.
+    /// A type with access opens everything for the length it started with (from the plan or picked
+    /// at launch); "+10" extensions run with the lock back. `None` on days before 0.8: the whole
+    /// segment.
     #[serde(default)]
     pub access_min: Option<u32>,
 }
@@ -282,8 +283,8 @@ impl SegmentRecord {
         !self.open_ended && !self.alarm && !self.in_prep()
     }
     /// Everything is open during this segment at `now`: `Some(until)`, where `until` is `None`
-    /// while getting ready (the end isn't known yet). A type with access opens it for its usual
-    /// length (a longer segment runs on locked); "Открыть доступ" opened it up to `opened_until`.
+    /// while getting ready (the end isn't known yet). A type with access opens it for the length
+    /// it started with ("+10" extensions run locked); "Открыть доступ" opened it up to `opened_until`.
     pub fn access_end(&self, now: Ts) -> Option<Option<Ts>> {
         if self.open_access && self.in_prep() {
             return Some(None);
@@ -332,10 +333,6 @@ pub struct QueuedSegment {
     /// the queue gives that planned one back instead of skipping it.
     #[serde(default)]
     pub consumed: bool,
-    /// How long a type with access opens everything: its usual length (0 on queues saved before
-    /// 0.8: the whole segment).
-    #[serde(default)]
-    pub access_min: u32,
 }
 
 impl QueuedSegment {
@@ -353,7 +350,6 @@ impl QueuedSegment {
             prep_min: t.map(|t| t.prep()).unwrap_or(0),
             open_ended: false,
             consumed: false,
-            access_min: t.filter(|t| t.open_access).map_or(0, |t| t.minutes),
         }
     }
 
@@ -708,7 +704,7 @@ fn norm_phrase(s: &str) -> String {
 
 impl DayState {
     pub fn new(now: Ts, cfg: &Config) -> Self {
-        let date = clock::local_date(now, cfg.tz_offset_min);
+        let date = clock::local_date(now, cfg.tz_spec());
         let kind = cfg.kind_on(date);
         let plan = cfg.plan_on(date).clone();
         Self {
@@ -760,7 +756,7 @@ impl DayState {
             return;
         }
         self.focus.push(FocusLock { at: now, until: f.until, by: f.by.clone(), reason: f.reason.clone(), notified: false });
-        self.log(now, "focus", tr!("day_focus_lock_continues_until", clock = clock::hm(f.until, cfg.tz_offset_min)));
+        self.log(now, "focus", tr!("day_focus_lock_continues_until", clock = clock::hm(f.until, cfg.tz_spec())));
     }
 
     /// State loaded from disk after the app was closed: a running timer becomes paused
@@ -815,7 +811,7 @@ impl DayState {
 
     /// The day stays current until midnight, or longer while its day end runs into the night.
     pub fn is_live(&self, now: Ts, cfg: &Config) -> bool {
-        let today = clock::local_date(now, cfg.tz_offset_min);
+        let today = clock::local_date(now, cfg.tz_spec());
         today == self.date || (today > self.date && now < self.day_end_at(cfg))
     }
 
@@ -943,7 +939,7 @@ impl DayState {
     }
 
     pub fn day_end_at(&self, cfg: &Config) -> Ts {
-        clock::date_minute(self.date, cfg.tz_offset_min, self.day_end(cfg))
+        clock::date_minute(self.date, cfg.tz_spec(), self.day_end(cfg))
     }
 
     pub fn after_day_end(&self, now: Ts, cfg: &Config) -> bool {
@@ -1043,7 +1039,7 @@ impl DayState {
         if self.autolock.is_some() || self.started_at.is_some() || self.completed_at.is_some() || !self.study_day {
             return None;
         }
-        let at = clock::date_minute(self.date, cfg.tz_offset_min, cfg.autolock_min(self.kind)?);
+        let at = clock::date_minute(self.date, cfg.tz_spec(), cfg.autolock_min(self.kind)?);
         let end = self.day_end_at(cfg);
         (at < end && now < end && self.first_open_block().is_some()).then_some(at)
     }
@@ -1064,7 +1060,7 @@ impl DayState {
                 tr!("day_autolock_on", time = fmt_hm(planned_min))
             } else {
                 // Late: the app was not running at its time, or the day got its autolock after it.
-                tr!("day_autolock_on_late", time = fmt_hm(planned_min), clock = clock::hm(now, cfg.tz_offset_min))
+                tr!("day_autolock_on_late", time = fmt_hm(planned_min), clock = clock::hm(now, cfg.tz_spec()))
             };
             self.log(now, "autolock", text);
             return Some(Event::AutoLockOn { at: now });
@@ -1167,7 +1163,7 @@ impl DayState {
     /// (`start_day_at_night`) works.
     pub fn night_start(&self, now: Ts, cfg: &Config) -> bool {
         let n = &cfg.night_start;
-        n.enabled && (clock::minute_of_day(now, cfg.tz_offset_min) < n.until_min || (n.after_day_end && self.after_day_end(now, cfg)))
+        n.enabled && (clock::minute_of_day(now, cfg.tz_spec()) < n.until_min || (n.after_day_end && self.after_day_end(now, cfg)))
     }
 
     pub fn start_day(&mut self, now: Ts, cfg: &Config) -> Result<(), String> {
@@ -1447,7 +1443,7 @@ impl DayState {
             return Err(tr!("day_a_focus_lock_lasts_1_to", MAX_FOCUS_MIN = MAX_FOCUS_MIN));
         }
         let until = now + minutes as i64 * MIN;
-        let hm = |ts: Ts| clock::hm(ts, cfg.tz_offset_min);
+        let hm = |ts: Ts| clock::hm(ts, cfg.tz_spec());
         let reason = reason.map(|r| r.trim().chars().take(200).collect::<String>()).filter(|r| !r.is_empty());
         let note = reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
         let from = self.focus_until(now);
@@ -1703,7 +1699,7 @@ impl DayState {
     /// Move today's day end to `to` minutes after the day's midnight (up to 02:00 of the night
     /// after), later or earlier, as long as it is still ahead of `now`.
     pub fn move_day_end(&mut self, now: Ts, cfg: &Config, to: u32, reason: Option<&str>, by: &str) -> Result<DayEndChange, String> {
-        let to_ts = clock::date_minute(self.date, cfg.tz_offset_min, to);
+        let to_ts = clock::date_minute(self.date, cfg.tz_spec(), to);
         if to > MAX_DAY_END_MIN {
             return Err(tr!("day_the_day_end_cant_move_past"));
         }
@@ -1711,7 +1707,7 @@ impl DayState {
             return Err(tr!(
                 "day_has_already_passed_the_day_end",
                 to = fmt_day_min(to),
-                clock = clock::hm(now, cfg.tz_offset_min),
+                clock = clock::hm(now, cfg.tz_spec()),
             ));
         }
         let reason = reason.map(|r| r.trim().chars().take(200).collect::<String>()).filter(|r| !r.is_empty());
@@ -2061,7 +2057,7 @@ impl DayState {
         }
         ev.extend(self.segment_events(now, quiet));
         if !quiet {
-            ev.extend(self.ask_what_now(now));
+            ev.extend(self.ask_what_now(now, cfg));
         }
         for e in &mut self.emergencies {
             if now >= e.until && !e.notified {
@@ -2079,7 +2075,7 @@ impl DayState {
         if !self.day_end_notified && self.started_at.is_some() && self.completed_at.is_none() && self.study_day && self.after_day_end(now, cfg) {
             self.day_end_notified = true;
             let text = match self.focus_until(now) {
-                Some(u) => tr!("day_the_study_day_is_over_focus", cfg = fmt_day_min(self.day_end(cfg)), clock = clock::hm(u, cfg.tz_offset_min)),
+                Some(u) => tr!("day_the_study_day_is_over_focus", cfg = fmt_day_min(self.day_end(cfg)), clock = clock::hm(u, cfg.tz_spec())),
                 None => tr!("day_the_lock_is_off_for_the", cfg = fmt_day_min(self.day_end(cfg))),
             };
             self.log(now, "day_end", text);

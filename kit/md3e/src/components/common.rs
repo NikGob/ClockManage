@@ -115,6 +115,17 @@ pub(crate) fn layer_scale(ctx: &Context, layer: LayerId, pivot: Pos2, scale: f32
     ctx.set_transform_layer(layer, t);
 }
 
+/// Scales only the already-painted shapes of `layer` around `pivot` for this
+/// frame, leaving `Memory::to_global` untouched so hit-testing stays at layout
+/// coordinates while a surface opens or closes.
+pub(crate) fn visual_scale(ctx: &Context, layer: LayerId, pivot: Pos2, scale: f32) {
+    if (scale - 1.0).abs() < 1e-3 {
+        return;
+    }
+    let t = TSTransform::new(pivot.to_vec2() * (1.0 - scale), scale);
+    ctx.transform_layer_shapes(layer, t);
+}
+
 /// A single-line galley, truncated with an ellipsis at `max_width`.
 pub(crate) fn line(
     painter: &Painter,
@@ -331,8 +342,9 @@ pub(crate) fn clear(c: Color32) -> Color32 {
 }
 
 /// Paints a full-window scrim (32 % of `scrim`) at `alpha` in its own layer
-/// and returns its response, which swallows input for everything below.
-pub(crate) fn scrim(ctx: &Context, id: Id, alpha: f32) -> Response {
+/// and returns its response. When `interactable`, it swallows input for
+/// everything below.
+pub(crate) fn scrim(ctx: &Context, id: Id, alpha: f32, interactable: bool) -> Response {
     let screen = ctx.content_rect();
     let color = Theme::get(ctx)
         .scheme
@@ -343,7 +355,7 @@ pub(crate) fn scrim(ctx: &Context, id: Id, alpha: f32) -> Response {
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .constrain(false)
-        .interactable(true)
+        .interactable(interactable)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
             ui.painter().rect_filled(rect, 0.0, color);

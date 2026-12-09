@@ -22,16 +22,19 @@ Copy-Item target/release/cm-guard.exe src-tauri/binaries/cm-guard-x86_64-pc-wind
 cargo check -p clockmanage
 ```
 
-The egui app in `desktop/` (and the `kit/` crates it draws with) needs Rust 1.98: if you touched `desktop/`, `kit/`, `backend/` or a `core` API they use, also run `cargo +1.98.0 check -p clockmanage-desktop`. CI leaves these crates out of `cargo test --workspace` until the egui app replaces `src-tauri/`.
+The app in `desktop/` (and the `kit/` crates it draws with) needs Rust 1.98: if you touched `desktop/`, `kit/`, `backend/` or a `core` API they use, also run `cargo +1.98.0 check -p clockmanage-desktop`. On Linux that needs the window libraries: `pkg-config`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libgl1-mesa-dev`. The release packages are `scripts/package-windows.ps1`, `scripts/package-deb.sh` and `scripts/package-appimage.sh`. `scripts/linux-smoke.sh` checks the .deb (it changes `/etc/hosts`).
 
 Don't start the built app from a shell inside the Claude desktop app on Windows: it is an MSIX package, and every process it starts writes AppData into `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming`, so that app sees other settings than the real one started by autostart. Start it from a terminal opened outside Claude.
 
-On Linux (Ubuntu 22.04 or newer, or a container of it, like the Linux CI job) no sidecar is needed: `src-tauri/tauri.linux.conf.json` drops the launch guard.
+On Linux (Ubuntu 22.04 or newer, or a container of it, like the Linux CI job) there is no launch guard. Build the packages there so the binary runs on that glibc:
 
 ```sh
-sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
-cargo test --workspace
-npx @tauri-apps/cli@2 build
+sudo apt install pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev patchelf xvfb
+cargo +1.98.0 test -p clockmanage-core -p cm-guard -p clockmanage-backend
+cargo +1.98.0 test -p clockmanage-desktop --lib
+cargo +1.98.0 build --release -p clockmanage-desktop
+bash scripts/package-deb.sh target/release/clockmanage-egui
+bash scripts/package-appimage.sh target/release/clockmanage-egui
 bash scripts/linux-smoke.sh target/release/bundle/deb/*.deb   # changes /etc/hosts: throwaway machine only
 ```
 

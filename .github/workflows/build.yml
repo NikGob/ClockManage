@@ -19,6 +19,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p clockmanage-core -p cm-guard -p clockmanage-backend
 
+  desktop-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev libx11-dev
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ runner.os }}-1.98.0
+      - name: Check and test native desktop app
+        env:
+          CLOCKMANAGE_NO_MANIFEST: "1"
+        run: |
+          cargo check -p clockmanage-desktop --tests
+          cargo test -p clockmanage-desktop --lib
+
   android:
     runs-on: ubuntu-latest
     steps:
@@ -71,32 +95,35 @@ jobs:
         with:
           name: android-bundle
           path: src-tauri/resources/android
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: egui-windows-1.98.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # The launch guard ships next to the app as a Tauri sidecar (bundle.externalBin).
-      - name: Build launch guard
+      - name: NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+      - name: Tests
+        run: cargo test -p clockmanage-core -p cm-guard -p clockmanage-backend
+      - name: Build
         shell: pwsh
         run: |
           cargo build --release -p cm-guard
-          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
-          Copy-Item target/release/cm-guard.exe src-tauri/binaries/cm-guard-x86_64-pc-windows-msvc.exe
-      # The egui app (desktop/, kit/) needs Rust 1.98 and is not part of the release yet.
-      - name: Tests
-        run: cargo test --workspace --exclude clockmanage-desktop --exclude nikgob-md3e --exclude nikgob-motion --exclude nikgob-shapes
-      # Signs the installer for the in-app updater. Without the secrets (forks, PRs) the
-      # installer is built unsigned and a release gets no latest.json.
-      - name: Build installer
+          cargo build --release -p clockmanage-desktop
+      - name: Package
+        shell: pwsh
+        run: powershell -NoProfile -File scripts/package-windows.ps1
+      # The same signature the installed app checks. No key (forks, PRs): the installer is unsigned
+      # and a release gets no latest.json.
+      - name: Sign
+        if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         shell: pwsh
         run: |
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            '{"bundle":{"createUpdaterArtifacts":true}}' | Set-Content updater.json
-            npx --yes @tauri-apps/cli@2 build --config "$PWD/updater.json"
-          } else {
-            npx --yes @tauri-apps/cli@2 build
-          }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $setup = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
+          npx --yes @tauri-apps/cli@2 signer sign --app-version $v $setup
       - name: Version
         id: ver
         shell: pwsh
@@ -134,23 +161,32 @@ jobs:
       - name: System libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
-      - uses: dtolnay/rust-toolchain@stable
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev patchelf desktop-file-utils xvfb curl jq
+      - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: egui-linux-22.04-1.98.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # The app's own tests run here too: the Linux blocker and the autostart service.
       - name: Tests
-        run: cargo test --workspace --exclude clockmanage-desktop --exclude nikgob-md3e --exclude nikgob-motion --exclude nikgob-shapes
-      - name: Build packages
+        env:
+          CLOCKMANAGE_NO_MANIFEST: "1"
         run: |
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo '{"bundle":{"createUpdaterArtifacts":true}}' > updater.json
-            npx --yes @tauri-apps/cli@2 build --config "$PWD/updater.json"
-          else
-            npx --yes @tauri-apps/cli@2 build
-          fi
+          cargo test -p clockmanage-core -p cm-guard -p clockmanage-backend
+          cargo test -p clockmanage-desktop --lib
+      - name: Build
+        run: cargo build --release -p clockmanage-desktop
+      - name: Package
+        run: |
+          bash scripts/package-deb.sh target/release/clockmanage-egui
+          bash scripts/package-appimage.sh target/release/clockmanage-egui
+      - name: Sign
+        if: env.TAURI_SIGNING_PRIVATE_KEY != ''
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          bash scripts/sign-updater.sh target/release/bundle/deb/*.deb "$v"
+          bash scripts/sign-updater.sh target/release/bundle/appimage/*.AppImage "$v"
       # Installs the .deb, blocks through pkexec, drives the running app over MCP, uninstalls.
       - name: Smoke test
         run: bash scripts/linux-smoke.sh target/release/bundle/deb/*.deb

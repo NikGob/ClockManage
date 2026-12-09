@@ -30,6 +30,11 @@ pub fn get_config(s: S) -> Config {
     app::get_config(&s)
 }
 
+#[tauri::command]
+pub fn get_default_sites() -> Vec<String> {
+    app::default_sites()
+}
+
 #[tauri::command(async)]
 pub fn save_config(s: S, cfg: Config) -> Result<Config, String> {
     app::save_config(&s, cfg)

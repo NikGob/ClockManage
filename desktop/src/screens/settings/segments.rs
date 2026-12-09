@@ -51,7 +51,6 @@ impl Settings {
                                 state.store(ui.ctx(), id);
                             }
                             let r = name_field(ui, id, buf);
-                            tip(&r, tr("settings_segment_name"));
                             if buf.chars().count() > NAME_MAX {
                                 *buf = buf.chars().take(NAME_MAX).collect();
                             }
@@ -71,7 +70,7 @@ impl Settings {
                         },
                         |ui| {
                             let del = ui.add(IconButton::new(Icon::Delete).size(Size::S).enabled(count > 1).id_salt(("cm-seg-del", i)).tooltip(format!("{} {}", tr("plan_remove"), sg.name)));
-                            if del.clicked() {
+                            if del.clicked() && count > 1 {
                                 remove = Some(i);
                             }
                         },
@@ -131,13 +130,17 @@ impl Settings {
                 cfg.segments[i] = t;
                 self.save(c, cfg, None);
             }
-            if let Some(i) = remove {
+            if let Some(i) = remove
+                && cfg.segments.len() > 1
+                && i < cfg.segments.len()
+            {
                 cfg.segments.remove(i);
                 self.edits.retain(|k, _| !k.starts_with("seg-name-"));
                 self.save(c, cfg, None);
             }
             // A new type.
             let mut add = false;
+            let can_add = cfg.segments.len() < 10;
             item(ui, false, |ui| {
                 sides(
                     ui,
@@ -151,10 +154,10 @@ impl Settings {
                             ui.add(Label::new(TypeRole::BodyMedium.style().rich(tr("settings_your_own_type_shower_10_min"), s.on_surface_variant)).wrap());
                         });
                     },
-                    |ui| add = btn(ui, tr("settings_add_type"), Some(Icon::Add), Style::Tonal, cfg.segments.len() < 10).clicked(),
+                    |ui| add = btn(ui, tr("settings_add_type"), Some(Icon::Add), Style::Tonal, can_add).clicked() && can_add,
                 );
             });
-            if add {
+            if add && cfg.segments.len() < 10 {
                 let base = tr("settings_custom");
                 let mut name = base.to_owned();
                 let mut n = 2;
@@ -176,6 +179,7 @@ fn name_field(ui: &mut Ui, id: Id, buf: &mut String) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let w = ui.available_width().min(360.0);
     let (rect, frame) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let frame = frame.on_hover_cursor(egui::CursorIcon::Text);
     if frame.clicked() {
         ui.memory_mut(|m| m.request_focus(id));
     }

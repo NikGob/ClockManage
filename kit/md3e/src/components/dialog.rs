@@ -3,12 +3,12 @@
 //! click on the scrim closes) and a text-input variant for "new playlist" /
 //! "magnet link".
 //!
-//! The dialog layer sits above `Order::Foreground`, so menus opened from
-//! inside a dialog would appear below it; keep dialog content simple.
+//! Dialogs sit on `Order::Foreground` (kept as a sublayer directly above
+//! their scrim), so menus and tooltips on `Order::Tooltip` opened from
+//! inside a dialog appear above it.
 
 use egui::{
-    Align, Align2, Area, Context, Frame, Id, Key, LayerId, Layout, Margin, Modifiers, Order,
-    Stroke, Ui,
+    Align, Align2, Area, Context, Frame, Id, Key, Layout, Margin, Modifiers, Order, Stroke, Ui,
 };
 
 use super::{
@@ -17,6 +17,8 @@ use super::{
     textfield::TextField,
 };
 use crate::{Icon, Theme, TypeRole, tokens::Elevation};
+
+const ORDER: Order = Order::Foreground;
 
 pub const MIN_WIDTH: f32 = 280.0;
 pub const MAX_WIDTH: f32 = 560.0;
@@ -124,7 +126,6 @@ impl Dialog {
         let theme = Theme::get(ctx);
         let (s, motion) = (theme.scheme, theme.motion);
         let was_open = *open;
-        let layer = LayerId::new(Order::Tooltip, self.id.with("dialog"));
         let pres = common::presence(
             ctx,
             self.id,
@@ -134,17 +135,13 @@ impl Dialog {
         );
         let mut out = DialogOutput::default();
         if !pres.visible() {
-            common::layer_scale(ctx, layer, egui::Pos2::ZERO, 1.0);
             return out;
         }
         let screen = ctx.content_rect();
 
-        let scrim = common::scrim(ctx, self.id.with("scrim"), pres.alpha());
-        if was_open && self.dismissible {
-            let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-            if scrim.clicked() || esc {
-                out.dismissed = true;
-            }
+        let scrim = common::scrim(ctx, self.id.with("scrim"), pres.alpha(), was_open);
+        if was_open {
+            ctx.move_to_top(scrim.layer_id);
         }
 
         let width = (screen.width() - 48.0).clamp(MIN_WIDTH, self.max_width);
@@ -162,11 +159,11 @@ impl Dialog {
         let actions = self.actions;
         let area = Area::new(self.id.with("dialog"))
             .fade_in(false)
-            .order(Order::Tooltip)
+            .order(ORDER)
             .fixed_pos(screen.center())
             .pivot(Align2::CENTER_CENTER)
             .constrain(false)
-            .interactable(true)
+            .interactable(was_open)
             .show(ctx, |ui| {
                 ui.set_opacity(alpha);
                 frame.show(ui, |ui| {
@@ -223,12 +220,20 @@ impl Dialog {
                     }
                 });
             });
-        common::layer_scale(
+        ctx.set_sublayer(scrim.layer_id, area.response.layer_id);
+        common::visual_scale(
             ctx,
             area.response.layer_id,
             screen.center(),
             0.85 + 0.15 * pres.spatial,
         );
+
+        if was_open && self.dismissible {
+            let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            if scrim.clicked() || esc {
+                out.dismissed = true;
+            }
+        }
 
         if was_open {
             if let Some(i) = clicked {
@@ -372,5 +377,101 @@ impl TextInputDialog {
             None if out.dismissed => Some(TextInputResult::Cancelled),
             None => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Context, Event, Key, Modifiers, PointerButton, Rect, pos2, vec2};
+
+    use super::*;
+    use crate::components::{Menu, MenuItem};
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        crate::typography::install_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        crate::icons::install(&ctx);
+        Theme::default().install(&ctx);
+        ctx
+    }
+
+    #[test]
+    fn menu_inside_dialog_works_and_open_scale_does_not_offset_hit_testing() {
+        let ctx = ctx();
+        let mut dialog_open = true;
+        let mut t = 0.0;
+
+        let mut step = |dialog_open: &mut bool, events: Vec<Event>, dt: f64| {
+            t += dt;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let c = ctx.clone();
+            let mut trigger_rect = Rect::NOTHING;
+            let mut picked = None;
+            let mut menu_rows = Vec::new();
+            let mut out = ctx.run_ui(input, |_| {
+                Dialog::new("dlg", "Zone").show_with(&c, dialog_open, |ui| {
+                    let b = ui.add(Button::new("Pick").id_salt("trigger"));
+                    trigger_rect = b.rect;
+                    if let Some(p) = Menu::new("in-dlg")
+                        .item(MenuItem::new("UTC+0"))
+                        .item(MenuItem::new("UTC+3"))
+                        .attach(&b)
+                    {
+                        picked = Some(p);
+                    }
+                    menu_rows = Menu::row_rects(&c, "in-dlg").unwrap_or_default();
+                });
+            });
+            out.textures_delta.clear();
+            (trigger_rect, menu_rows, picked)
+        };
+
+        // Frame 1 starts presence; Frame 2 is egui's Area sizing pass; Frame 3 has real layout while still scaling open (< 1.0).
+        step(&mut dialog_open, Vec::new(), 0.01);
+        step(&mut dialog_open, Vec::new(), 0.01);
+        let (trigger_rect, _, _) = step(&mut dialog_open, Vec::new(), 0.01);
+        assert!(ctx.layer_transform_to_global(egui::LayerId::new(ORDER, Id::new("dlg").with("dialog"))).is_none());
+        // Click trigger immediately while dialog is opening.
+        let at = trigger_rect.center();
+        step(&mut dialog_open, vec![Event::PointerMoved(at)], 0.01);
+        step(&mut dialog_open, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 0.01);
+        step(&mut dialog_open, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 0.01);
+        let mut menu_rows = Vec::new();
+        for _ in 0..20 {
+            (_, menu_rows, _) = step(&mut dialog_open, Vec::new(), 0.05);
+        }
+        assert_eq!(menu_rows.len(), 2, "menu inside dialog should open");
+
+        // Escape closes only the menu, leaving the dialog open.
+        step(&mut dialog_open, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], 0.05);
+        for _ in 0..20 {
+            step(&mut dialog_open, Vec::new(), 0.05);
+        }
+        assert!(dialog_open, "Esc while menu open must not dismiss dialog");
+
+        // Re-open menu and pick its second item.
+        step(&mut dialog_open, vec![Event::PointerMoved(at)], 0.05);
+        step(&mut dialog_open, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 0.05);
+        step(&mut dialog_open, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 0.05);
+        for _ in 0..20 {
+            (_, menu_rows, _) = step(&mut dialog_open, Vec::new(), 0.05);
+        }
+        let item = menu_rows[1].center();
+        step(&mut dialog_open, vec![Event::PointerMoved(item)], 0.05);
+        step(&mut dialog_open, vec![Event::PointerButton { pos: item, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 0.05);
+        let (_, _, picked) = step(&mut dialog_open, vec![Event::PointerButton { pos: item, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 0.05);
+        assert_eq!(picked, Some(1));
+        assert!(dialog_open);
+
+        // Next Escape (with menu closed) dismisses the dialog itself.
+        step(&mut dialog_open, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], 0.05);
+        assert!(!dialog_open, "Esc with menu closed should dismiss dialog");
     }
 }

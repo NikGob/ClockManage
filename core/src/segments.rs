@@ -145,7 +145,7 @@ impl DayState {
             opened_until: None,
             max_min,
             auto_ended: false,
-            access_min: access.then_some(if q.access_min > 0 { q.access_min } else { q.minutes }),
+            access_min: access.then_some(q.minutes),
         });
         self.phase = Phase::Segment { rec: self.segments.len() - 1, next };
         true
@@ -424,9 +424,9 @@ impl DayState {
     }
 
     /// 10 minutes after a block closed, nothing started since (no next part, no segment):
-    /// ask once what is going on.
-    pub(crate) fn ask_what_now(&mut self, now: Ts) -> Option<Event> {
-        if self.mode != Mode::Plan || self.completed_at.is_some() {
+    /// ask once what is going on, if enabled and not paused.
+    pub(crate) fn ask_what_now(&mut self, now: Ts, cfg: &Config) -> Option<Event> {
+        if !cfg.ask_what_now || self.pause.is_some() || self.mode != Mode::Plan || self.completed_at.is_some() {
             return None;
         }
         if !matches!(self.phase, Phase::Break { brk: BreakKind::Between, .. } | Phase::Await { .. }) {
@@ -578,6 +578,7 @@ mod tests {
     #[test]
     fn what_now_is_asked_once_ten_minutes_after_a_block() {
         let mut c = cfg();
+        c.ask_what_now = true;
         c.timing.between_blocks_min = 30;
         let mut d = after_first(&c);
         assert!(d.tick(start() + 54 * MIN, &c).is_empty());
@@ -588,6 +589,28 @@ mod tests {
         d.start_segments(start() + 50 * MIN, vec![QueuedSegment::of(&c, "Прогулка", None)]).unwrap();
         d.end_segment(start() + 52 * MIN).unwrap();
         assert!(!d.tick(start() + 60 * MIN, &c).contains(&Event::AskWhatNow));
+    }
+
+    #[test]
+    fn what_now_is_off_by_default() {
+        let mut c = cfg();
+        assert!(!c.ask_what_now);
+        c.timing.between_blocks_min = 30;
+        let mut d = after_first(&c);
+        assert!(!d.tick(start() + 55 * MIN, &c).contains(&Event::AskWhatNow));
+        assert!(!d.tick(start() + 75 * MIN, &c).contains(&Event::AskWhatNow));
+        assert!(!d.tick(start() + 80 * MIN, &c).contains(&Event::AskWhatNow));
+    }
+
+    #[test]
+    fn what_now_is_not_asked_while_paused() {
+        let mut c = cfg();
+        c.ask_what_now = true;
+        c.timing.between_blocks_min = 30;
+        let mut d = after_first(&c);
+        d.pause(start() + 46 * MIN, &c).unwrap();
+        assert!(!d.tick(start() + 55 * MIN, &c).contains(&Event::AskWhatNow));
+        assert!(!d.tick(start() + 65 * MIN, &c).contains(&Event::AskWhatNow));
     }
 
     #[test]
@@ -612,26 +635,48 @@ mod tests {
         assert!(d.start_segments(start(), vec![QueuedSegment::of(&c, "Обед", None)]).is_err());
     }
 
-    /// A type with access may be picked or stretched past its usual length: everything stays
-    /// open for the usual length, then the lock is back while it runs on.
+    /// A type with access opens everything for the length it started with (from the plan or picked
+    /// at launch, up to its limit); "+10" extensions run with the lock back.
     #[test]
     fn a_segment_with_access_runs_longer_locked() {
         let c = cfg();
         let lunch = c.segment_type("Обед").unwrap().clone();
         assert!(lunch.open_access && lunch.max() > lunch.minutes);
-        let usual = i64::from(lunch.minutes) * MIN;
+        let picked = lunch.minutes + 10;
+        assert!(picked < lunch.max());
         let mut d = after_first(&c);
         let s0 = start() + 46 * MIN;
-        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(lunch.max()))]).unwrap();
-        assert_eq!(d.segment().unwrap().planned_min, lunch.max());
+        // Picked longer than usual at start: access lasts for the whole starting length.
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(picked))]).unwrap();
+        assert_eq!(d.segment().unwrap().planned_min, picked);
+        let picked_ms = i64::from(picked) * MIN;
         let l = d.lock_state(s0 + MIN, &c);
-        assert_eq!((l.reason.as_str(), l.until), ("segment_access", Some(s0 + usual)));
-        assert!(d.lock_state(s0 + usual + SEC, &c).blocked);
+        assert_eq!((l.reason.as_str(), l.until), ("segment_access", Some(s0 + picked_ms)));
+        assert!(!d.lock_state(s0 + picked_ms - SEC, &c).blocked);
+        // Stretched with "+10": access stays at the starting length, the extension runs locked.
+        d.set_segment_minutes(s0 + 5 * MIN, lunch.max()).unwrap();
+        assert_eq!(d.lock_state(s0 + 5 * MIN, &c).until, Some(s0 + picked_ms));
+        assert!(d.lock_state(s0 + picked_ms + SEC, &c).blocked);
+        assert!(!crate::view::build(&d, &c, s0 + picked_ms + SEC).phase.access);
         assert!(matches!(d.phase, Phase::Segment { .. }));
-        // Shorter than usual: access ends with it.
+        // Planned longer than usual: access covers the planned length, "+10" after end stays locked.
+        let mut cp = cfg();
+        cp.profiles.full.plan = vec![PlanBlock::new("Математика", 45), PlanBlock::brk("Обед", picked), PlanBlock::new("Экстернат", 45)];
+        let mut dp = DayState::new(start(), &cp);
+        dp.start_day(start(), &cp).unwrap();
+        dp.tick(start() + 45 * MIN, &cp);
+        let p0 = start() + 45 * MIN;
+        assert_eq!(dp.lock_state(p0 + MIN, &cp).until, Some(p0 + picked_ms));
+        dp.tick(p0 + picked_ms, &cp);
+        assert!(matches!(dp.phase, Phase::Await { .. }));
+        dp.extend_ended_segment(p0 + picked_ms + SEC, 10).unwrap();
+        assert!(matches!(dp.phase, Phase::Segment { .. }));
+        assert!(dp.lock_state(p0 + picked_ms + 2 * SEC, &cp).blocked);
+        // Shortened with "−5": access ends with the segment.
         let mut d = after_first(&c);
-        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(10))]).unwrap();
-        assert_eq!(d.lock_state(s0 + MIN, &c).until, Some(s0 + 10 * MIN));
+        d.start_segments(s0, vec![QueuedSegment::of(&c, "Обед", Some(20))]).unwrap();
+        d.set_segment_minutes(s0 + MIN, 15).unwrap();
+        assert_eq!(d.lock_state(s0 + MIN, &c).until, Some(s0 + 15 * MIN));
     }
 
     /// The walk: its length picked at the start (up to the type's limit), it ends by itself,
@@ -717,10 +762,11 @@ mod tests {
         assert!(v.phase.access && !v.phase.queued[0].access);
         let l = d.lock_state(s0 + MIN, &c);
         assert_eq!((l.blocked, l.until), (false, Some(s0 + 20 * MIN)));
-        // "+10" stretches the access with it, up to the type's limit
+        // "+10" extends the segment up to the type's limit, while access stays at the starting length
         d.set_segment_minutes(s0 + 2 * MIN, 30).unwrap();
-        assert_eq!(d.lock_state(s0 + 2 * MIN, &c).until, Some(s0 + 30 * MIN));
-        assert_eq!(d.set_segment_minutes(s0 + 2 * MIN, 100), Ok(60));
+        assert_eq!(d.lock_state(s0 + 2 * MIN, &c).until, Some(s0 + 20 * MIN));
+        assert!(d.lock_state(s0 + 20 * MIN + SEC, &c).blocked);
+        assert_eq!(d.set_segment_minutes(s0 + 2 * MIN, 100), Ok(65));
         d.set_segment_minutes(s0 + 2 * MIN, 20).unwrap();
         d.tick(s0 + 20 * MIN, &c);
         assert_eq!(d.segment().unwrap().name, "Обед");

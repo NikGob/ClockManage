@@ -22,6 +22,7 @@ use crate::{
 };
 
 pub const ITEM_HEIGHT: f32 = 48.0;
+const SUB_ITEM_HEIGHT: f32 = 60.0;
 /// The pass a menu was last on screen in (see [`Menu::shown_lately`]).
 const SHOWN_KEY: &str = "md3e-menu-shown";
 pub const MIN_WIDTH: f32 = 112.0;
@@ -42,6 +43,7 @@ const HOVER_DELAY: f64 = 0.25;
 #[derive(Clone, Debug)]
 pub struct MenuItem {
     pub label: String,
+    pub sub: Option<String>,
     pub icon: Option<Icon>,
     pub shortcut: Option<String>,
     pub enabled: bool,
@@ -53,12 +55,19 @@ impl MenuItem {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            sub: None,
             icon: None,
             shortcut: None,
             enabled: true,
             selected: false,
             submenu: None,
         }
+    }
+
+    /// Muted second line below `label`.
+    pub fn sub(mut self, sub: impl Into<String>) -> Self {
+        self.sub = Some(sub.into());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -95,6 +104,14 @@ impl MenuItem {
     /// The indices the row takes: one, or one for each item of its submenu.
     fn leaves(&self) -> usize {
         self.submenu.as_ref().map_or(1, |c| items_of(c).count())
+    }
+
+    fn row_height(&self) -> f32 {
+        if self.sub.is_some() {
+            SUB_ITEM_HEIGHT
+        } else {
+            ITEM_HEIGHT
+        }
     }
 }
 
@@ -620,6 +637,7 @@ impl Menu {
 /// The size of a surface that holds `entries`: as wide as its longest row.
 fn measure(painter: &Painter, entries: &[Entry], ink: Color32) -> Vec2 {
     let label_style = TypeRole::BodyLarge.style();
+    let sub_style = TypeRole::BodySmall.style();
     let short_style = TypeRole::LabelLarge.style();
     let mut content_w: f32 = 0.0;
     let mut height = 2.0 * PAD;
@@ -630,7 +648,11 @@ fn measure(painter: &Painter, entries: &[Entry], ink: Color32) -> Vec2 {
                 if item.icon.is_some() {
                     w += 24.0 + 12.0;
                 }
-                w += common::plain(painter, &item.label, label_style, ink).size().x;
+                let mut text_w = common::plain(painter, &item.label, label_style, ink).size().x;
+                if let Some(sub) = &item.sub {
+                    text_w = text_w.max(common::plain(painter, sub, sub_style, ink).size().x);
+                }
+                w += text_w;
                 if let Some(sc) = &item.shortcut {
                     w += 24.0 + common::plain(painter, sc, short_style, ink).size().x;
                 }
@@ -638,7 +660,7 @@ fn measure(painter: &Painter, entries: &[Entry], ink: Color32) -> Vec2 {
                     w += 12.0 + 24.0;
                 }
                 content_w = content_w.max(w);
-                height += ITEM_HEIGHT;
+                height += item.row_height();
             }
             Entry::Divider => height += DIVIDER_HEIGHT,
             Entry::Label(text) => {
@@ -691,10 +713,10 @@ fn panel(ui: &mut Ui, size: Vec2, entries: &[Entry], id: Id, highlight: Option<u
                 y += LABEL_HEIGHT;
             }
             Entry::Item(item) => {
-                let row = Rect::from_min_size(pos2(rect.left() + PAD, y), vec2(rect.width() - 2.0 * PAD, ITEM_HEIGHT));
-                let sense = if item.enabled { Sense::click() } else { Sense::hover() };
+                let h = item.row_height();
+                let row = Rect::from_min_size(pos2(rect.left() + PAD, y), vec2(rect.width() - 2.0 * PAD, h));
                 out.rects.push(row);
-                let r = ui.interact(row, id.with(("item", index)), sense);
+                let r = super::button::press(ui, row, id.with(("item", index)), item.enabled, true);
                 if item.enabled && r.hovered() {
                     out.hovered = Some(index);
                 }
@@ -703,7 +725,7 @@ fn panel(ui: &mut Ui, size: Vec2, entries: &[Entry], id: Id, highlight: Option<u
                 }
                 let lit = highlight == Some(index) || expanded == Some(index);
                 paint_item(ui, row, item, &r, lit, id.with(("item", index)));
-                y += ITEM_HEIGHT;
+                y += h;
                 index += 1;
             }
         }
@@ -770,15 +792,36 @@ fn paint_item(ui: &Ui, row: Rect, item: &MenuItem, r: &Response, highlighted: bo
             .galley(pos2(right, row.center().y - g.size().y * 0.5), g, variant);
         right -= 24.0;
     }
+    let text_w = (right - x).max(1.0);
     let g = common::line(
         ui.painter(),
         &item.label,
         TypeRole::BodyLarge.style(),
         content,
-        right - x,
+        text_w,
     );
-    ui.painter()
-        .galley(pos2(x, row.center().y - g.size().y * 0.5), g, content);
+    if let Some(sub) = &item.sub {
+        let sub_color = if item.enabled && item.selected {
+            variant.gamma_multiply(0.8)
+        } else {
+            variant
+        };
+        let sg = common::line(
+            ui.painter(),
+            sub,
+            TypeRole::BodySmall.style(),
+            sub_color,
+            text_w,
+        );
+        let total_h = g.size().y + 2.0 + sg.size().y;
+        let top = row.center().y - total_h * 0.5;
+        let sub_y = top + g.size().y + 2.0;
+        ui.painter().galley(pos2(x, top), g, content);
+        ui.painter().galley(pos2(x, sub_y), sg, sub_color);
+    } else {
+        ui.painter()
+            .galley(pos2(x, row.center().y - g.size().y * 0.5), g, content);
+    }
     let (label, enabled, sel) = (item.label.clone(), item.enabled, item.selected);
     r.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, sel, &label));
 }
@@ -1049,5 +1092,50 @@ mod tests {
         // Near the bottom it stays on screen.
         let (at, _) = submenu_pos(menu, row(menu, 450.0), size, screen);
         assert_eq!(at.y, screen.bottom() - size.y);
+    }
+
+    #[test]
+    fn item_with_sub_grows_row_height_and_picks() {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        crate::typography::install_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        crate::icons::install(&ctx);
+        Theme::default().install(&ctx);
+        let mut open = true;
+        let mut time = 0.0;
+        let mut run = |events: Vec<egui::Event>| -> (Option<usize>, Vec<Rect>) {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut picked = None;
+            let mut rows = Vec::new();
+            let c = ctx.clone();
+            let anchor = Rect::from_min_size(pos2(40.0, 40.0), vec2(40.0, 40.0));
+            let mut out = ctx.run_ui(input, |_| {
+                picked = Menu::new("sub-row")
+                    .item(MenuItem::new("Study").sub("50 / 10 min · No lock"))
+                    .item(MenuItem::new("Rest"))
+                    .popup(&c, anchor, &mut open);
+                rows = Menu::row_rects(&c, "sub-row").unwrap_or_default();
+            });
+            out.textures_delta.clear();
+            (picked, rows)
+        };
+        let mut rows = Vec::new();
+        for _ in 0..20 {
+            (_, rows) = run(Vec::new());
+        }
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].height() > ITEM_HEIGHT);
+        assert_eq!(rows[1].height(), ITEM_HEIGHT);
+        let at = rows[0].center();
+        run(vec![egui::Event::PointerMoved(at)]);
+        run(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        assert_eq!(run(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]).0, Some(0));
     }
 }

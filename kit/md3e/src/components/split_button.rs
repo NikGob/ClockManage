@@ -9,7 +9,7 @@ use egui::{Id, Rect, Response, Sense, Ui, Vec2, vec2};
 
 use super::{
     anim,
-    button::{Button, Size, Style, Visual, hit_rect, paint_container},
+    button::{Button, Size, Style, Visual, interact, paint_container},
     menu::{Menu, MenuItem},
     paint::Radii,
 };
@@ -173,7 +173,7 @@ impl SplitButton {
                 let (v, _) = ui.allocate_exact_size(vec2(tw, height), Sense::hover());
                 visual = v;
                 let tid = id.with("trigger");
-                let resp = ui.interact(hit_rect(v), tid, Sense::click());
+                let resp = interact(ui, v, tid, self.enabled);
                 if ui.is_rect_visible(v) {
                     let rest = if open {
                         Radii::all(shape::FULL)
@@ -209,7 +209,7 @@ impl SplitButton {
                         .rotate(turn * PI, Vec2::splat(0.5))
                         .paint_at(ui, Rect::from_center_size(centre, Vec2::splat(s)));
                 }
-                trigger = Some(resp.on_hover_text(&self.trigger_tooltip));
+                trigger = Some(super::tooltip::tooltip(resp, &self.trigger_tooltip, None));
             },
         );
         let (main, trigger) = (main.expect("added"), trigger.expect("added"));

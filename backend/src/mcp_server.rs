@@ -4,6 +4,7 @@
 //! which blocks DNS-rebinding attempts from web pages in a browser.
 
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -11,10 +12,22 @@ use std::time::Duration;
 use clockmanage_core::config::MCP_PORT;
 use clockmanage_core::mcp;
 use serde::Serialize;
-use tiny_http::{Header, Method, Response, Server};
+use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::app::Shared;
 use clockmanage_core::tr;
+
+/// Cap concurrent MCP handler threads so slow tool calls (e.g. delivery search) never stall the
+/// accept loop, while runaway clients cannot spawn unbounded threads.
+const MAX_CONCURRENT: usize = 8;
+const MAX_BODY_BYTES: usize = 1 << 20;
+
+struct SlotGuard(Arc<AtomicUsize>);
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct McpStatus {
@@ -81,62 +94,18 @@ impl McpServer {
             .name("mcp".into())
             .spawn(move || {
                 let Some(server) = shared.mcp.bind(port, run) else { return };
-                let host = crate::app::McpBridge(shared);
-                for mut req in server.incoming_requests() {
-                    let origin_ok = req
-                        .headers()
-                        .iter()
-                        .find(|h| h.field.equiv("Origin"))
-                        .map(|h| allowed_origin(h.value.as_str(), port))
-                        .unwrap_or(true);
-                    let host_ok = req
-                        .headers()
-                        .iter()
-                        .find(|h| h.field.equiv("Host"))
-                        .map(|h| {
-                            let v = h.value.as_str();
-                            v == format!("127.0.0.1:{port}") || v == format!("localhost:{port}")
-                        })
-                        .unwrap_or(false);
-                    if !origin_ok || !host_ok {
-                        let _ = req.respond(Response::from_string("Forbidden").with_status_code(403));
+                let inflight = Arc::new(AtomicUsize::new(0));
+                for req in server.incoming_requests() {
+                    if inflight.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_CONCURRENT).then_some(n + 1)).is_err() {
+                        let _ = req.respond(Response::from_string("Service unavailable").with_status_code(503));
                         continue;
                     }
-                    let path = req.url().split('?').next().unwrap_or("").to_string();
-                    if path != "/mcp" && path != "/" {
-                        let _ = req.respond(Response::from_string("Not found").with_status_code(404));
-                        continue;
-                    }
-                    if *req.method() != Method::Post {
-                        let _ = req.respond(
-                            Response::from_string("Method not allowed").with_status_code(405).with_header(header("Allow", "POST")),
-                        );
-                        continue;
-                    }
-                    // MCP clients always send JSON. A page can only POST text/plain or a form
-                    // without a preflight, and the preflight (OPTIONS) gets 405 above.
-                    let json_body = req
-                        .headers()
-                        .iter()
-                        .find(|h| h.field.equiv("Content-Type"))
-                        .is_some_and(|h| h.value.as_str().to_ascii_lowercase().starts_with("application/json"));
-                    if !json_body {
-                        let _ = req.respond(Response::from_string("Unsupported media type").with_status_code(415));
-                        continue;
-                    }
-                    let mut body = String::new();
-                    if req.as_reader().take(1 << 20).read_to_string(&mut body).is_err() {
-                        let _ = req.respond(Response::from_string("Bad request").with_status_code(400));
-                        continue;
-                    }
-                    match mcp::handle(&body, &host) {
-                        Some(json) => {
-                            let _ = req.respond(Response::from_string(json).with_header(header("Content-Type", "application/json")));
-                        }
-                        None => {
-                            let _ = req.respond(Response::empty(202));
-                        }
-                    }
+                    let guard = SlotGuard(inflight.clone());
+                    let s = shared.clone();
+                    thread::spawn(move || {
+                        let _guard = guard;
+                        handle_request(req, &s, port);
+                    });
                 }
             })
             .expect("spawn mcp thread");
@@ -164,6 +133,72 @@ impl McpServer {
                 }
             }
             thread::sleep(RETRY);
+        }
+    }
+}
+
+fn handle_request(mut req: Request, shared: &Arc<Shared>, port: u16) {
+    let origin_ok = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Origin"))
+        .map(|h| allowed_origin(h.value.as_str(), port))
+        .unwrap_or(true);
+    let host_ok = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Host"))
+        .map(|h| {
+            let v = h.value.as_str();
+            v == format!("127.0.0.1:{port}") || v == format!("localhost:{port}")
+        })
+        .unwrap_or(false);
+    if !origin_ok || !host_ok {
+        let _ = req.respond(Response::from_string("Forbidden").with_status_code(403));
+        return;
+    }
+    let path = req.url().split('?').next().unwrap_or("").to_string();
+    if path != "/mcp" && path != "/" {
+        let _ = req.respond(Response::from_string("Not found").with_status_code(404));
+        return;
+    }
+    if *req.method() != Method::Post {
+        let _ = req.respond(
+            Response::from_string("Method not allowed").with_status_code(405).with_header(header("Allow", "POST")),
+        );
+        return;
+    }
+    // MCP clients always send JSON. A page can only POST text/plain or a form
+    // without a preflight, and the preflight (OPTIONS) gets 405 above.
+    let json_body = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Content-Type"))
+        .is_some_and(|h| h.value.as_str().to_ascii_lowercase().starts_with("application/json"));
+    if !json_body {
+        let _ = req.respond(Response::from_string("Unsupported media type").with_status_code(415));
+        return;
+    }
+    if req.body_length().is_some_and(|n| n > MAX_BODY_BYTES) {
+        let _ = req.respond(Response::from_string("Payload too large").with_status_code(413));
+        return;
+    }
+    let mut body = String::new();
+    if req.as_reader().take(MAX_BODY_BYTES as u64 + 1).read_to_string(&mut body).is_err() {
+        let _ = req.respond(Response::from_string("Bad request").with_status_code(400));
+        return;
+    }
+    if body.len() > MAX_BODY_BYTES {
+        let _ = req.respond(Response::from_string("Payload too large").with_status_code(413));
+        return;
+    }
+    let host = crate::app::McpBridge(shared.clone());
+    match mcp::handle(&body, &host) {
+        Some(json) => {
+            let _ = req.respond(Response::from_string(json).with_header(header("Content-Type", "application/json")));
+        }
+        None => {
+            let _ = req.respond(Response::empty(202));
         }
     }
 }

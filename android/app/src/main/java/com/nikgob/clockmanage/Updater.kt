@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.security.MessageDigest
 
 /**
  * Self-update over Wi-Fi: the PC build carries the matching APK. On opening the app (at most
@@ -44,7 +45,8 @@ object Updater {
             val o = JSONObject(Api.of(s).get("/api/apk/info"))
             val code = o.optLong("code", 0)
             p.edit().putLong("checked", System.currentTimeMillis()).putLong("code", code)
-                .putString("name", o.optString("name")).putLong("size", o.optLong("size")).apply()
+                .putString("name", o.optString("name")).putLong("size", o.optLong("size"))
+                .putString("sha256", o.optString("sha256")).apply()
             if (o.optBoolean("available") && code > current(ctx)) Available(code, o.optString("name"), o.optLong("size")) else null
         } catch (e: Exception) {
             null
@@ -58,17 +60,23 @@ object Updater {
         ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** Download the APK from the PC and start the system install (background thread). */
+    /** Download the APK from the PC, verify its SHA-256 against authenticated `/api/apk/info`, and start the system install. */
     fun downloadAndInstall(ctx: Context, progress: (Int) -> Unit): String? {
         val s = Store(ctx)
         val file = File(ctx.cacheDir, "update.apk")
+        val expectedSha = try {
+            JSONObject(Api.of(s).get("/api/apk/info")).optString("sha256", "").lowercase()
+        } catch (e: Exception) {
+            ctx.getSharedPreferences("upd", Context.MODE_PRIVATE).getString("sha256", "")?.lowercase() ?: ""
+        }
         try {
             val c = URI("http://${s.host}:${s.port}/api/apk").toURL().openConnection() as HttpURLConnection
             c.connectTimeout = 4000
             c.readTimeout = 15000
-            c.setRequestProperty("Authorization", "Bearer ${s.token}")
+            c.setRequestProperty("X-CM-Auth", Api.of(s).authHeader("GET", "/api/apk", ByteArray(0)))
             if (c.responseCode != 200) return tr("android_update_the_pc_didnt_serve_the_apk", "response_code" to c.responseCode)
             val total = c.contentLengthLong.coerceAtLeast(1)
+            val digest = MessageDigest.getInstance("SHA-256")
             c.inputStream.use { inp ->
                 file.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -78,6 +86,7 @@ object Updater {
                         val n = inp.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
+                        digest.update(buf, 0, n)
                         done += n
                         val pct = (done * 100 / total).toInt()
                         if (pct != last) { last = pct; progress(pct) }
@@ -85,7 +94,12 @@ object Updater {
                 }
             }
             c.disconnect()
+            if (expectedSha.isNotEmpty() && LanCrypto.hex(digest.digest()) != expectedSha) {
+                file.delete()
+                return tr("updater_the_package_signature_doesnt_match")
+            }
         } catch (e: Exception) {
+            file.delete()
             return tr("android_update_download_failed", "error" to (e.message ?: tr("android_update_no_connection")))
         }
         return try {

@@ -168,6 +168,7 @@ impl<'a> TextField<'a> {
         let total_h = HEIGHT + if support.is_some() { 20.0 } else { 0.0 };
         let (outer, _) = ui.allocate_exact_size(vec2(width, total_h), Sense::hover());
         let rect = Rect::from_min_size(outer.min, vec2(width, HEIGHT));
+        super::button::obstacle(ui, id, rect);
 
         let container = ui.interact(
             rect,
@@ -391,14 +392,12 @@ impl<'a> TextField<'a> {
         }
         if let Some(icon) = trailing_icon {
             let c = pos2(rect.right() - 28.0, rect.center().y);
-            let resp = ui.interact(
+            let resp = super::button::press(
+                ui,
                 Rect::from_center_size(c, vec2(48.0, 48.0)),
                 id.with("trail"),
-                if enabled && self.trailing.is_some() {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
+                enabled && self.trailing.is_some(),
+                true,
             );
             trailing_clicked = resp.clicked();
             let color = if invalid && self.trailing.is_none() {

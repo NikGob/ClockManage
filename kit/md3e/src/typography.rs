@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn weights_snap_to_registered_faces() {
-        assert_eq!(snap_weight(300), 400);
+        assert_eq!(snap_weight(300), 300);
         assert_eq!(snap_weight(450), 400);
         assert_eq!(snap_weight(550), 500);
         assert_eq!(snap_weight(700), 700);
@@ -499,16 +499,13 @@ mod tests {
         install_fonts(&mut defs); // idempotent
         for weight in WEIGHTS {
             let stack = &defs.families[&family(weight)];
-            assert_eq!(stack[0], font_key(weight));
+            assert_eq!(stack[0], font_key(weight, false));
             assert_eq!(stack.len(), 1 + before.len());
-            let data = &defs.font_data[&font_key(weight)];
-            assert_eq!(
-                data.tweak.coords,
-                VariationCoords::new([(b"wght", f32::from(weight))])
-            );
+            assert!(defs.font_data.contains_key(&font_key(weight, false)));
+            assert!(defs.font_data.contains_key(&font_key(weight, true)));
         }
         let prop = &defs.families[&FontFamily::Proportional];
-        assert_eq!(prop[0], "roboto-flex-400");
+        assert_eq!(prop[0], font_key(400, false));
         assert_eq!(prop.len(), 1 + before.len());
     }
 

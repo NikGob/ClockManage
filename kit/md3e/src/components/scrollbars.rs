@@ -79,9 +79,9 @@ pub fn apply(ctx: &Context) -> ScrollStyle {
         ctx.all_styles_mut(|s| s.spacing.scroll = want);
     }
     if visible > 0.0 {
-        // Wake up for the fade.
-        let wait = if since < IDLE { IDLE - since } else { 0.016 };
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.016)));
+        // Wake up for the fade (stay above predicted_dt so egui does not turn it into 0 ms).
+        let wait = if since < IDLE { IDLE - since } else { 0.032 };
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.032)));
     }
     want
 }

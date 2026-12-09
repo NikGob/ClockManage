@@ -149,6 +149,7 @@ impl Slider {
         let height = 44.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let id = ui.id().with(self.id);
+        super::button::obstacle(ui, id, rect);
         let response = ui.interact(rect, id, Sense::click_and_drag());
 
         let to_value = |p: Pos2| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);

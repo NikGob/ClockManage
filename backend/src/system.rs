@@ -248,6 +248,8 @@ const FIREWALL_RULE: &str = "ClockManage phone sync";
 
 /// Inbound rule for the phone API and discovery (TCP + UDP of this exe). Every network profile:
 /// home Wi-Fi is often marked "public" by Windows, and the API answers paired phones only.
+/// If an existing rule points at a different executable path (e.g. after switching shells or
+/// moving the app), replace it so the current binary is allowed.
 #[cfg(windows)]
 pub fn allow_phone_firewall() {
     let run = |args: &[&str]| {
@@ -260,12 +262,27 @@ pub fn allow_phone_firewall() {
             .map(|s| s.success())
             .unwrap_or(false)
     };
-    let name = format!("name={FIREWALL_RULE}");
-    if run(&["advfirewall", "firewall", "show", "rule", &name]) {
-        return;
-    }
     let Ok(exe) = std::env::current_exe() else { return };
-    let program = format!("program={}", exe.display());
+    let exe_str = exe.display().to_string();
+    let name = format!("name={FIREWALL_RULE}");
+    if let Ok(out) = std::process::Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule", &name, "verbose"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let matches_exe = text
+                .lines()
+                .any(|l| l.to_ascii_lowercase().contains(&exe_str.to_ascii_lowercase()));
+            if matches_exe {
+                return;
+            }
+            // Stale path from an older install or shell: remove before re-adding.
+            run(&["advfirewall", "firewall", "delete", "rule", &name]);
+        }
+    }
+    let program = format!("program={exe_str}");
     run(&["advfirewall", "firewall", "add", "rule", &name, "dir=in", "action=allow", &program, "enable=yes", "profile=any"]);
 }
 
@@ -313,9 +330,17 @@ pub fn apply_lang(cfg: &clockmanage_core::Config) {
     clockmanage_core::i18n::set(cfg.lang.resolve(ui_lang()));
 }
 
-/// The local UTC offset right now, in minutes (the default "study clock" of a new install).
+/// The local UTC offset right now, in minutes (fallback when system IANA zone is unknown).
 pub fn utc_offset_min() -> i32 {
     clockmanage_core::chrono::Local::now().offset().local_minus_utc() / 60
+}
+
+/// The system's IANA time zone (e.g. "Europe/Bratislava"), validated against chrono-tz.
+pub fn iana_tz() -> Option<String> {
+    iana_time_zone::get_timezone()
+        .ok()
+        .and_then(|z| clockmanage_core::clock::parse_iana(&z))
+        .map(|z| z.name().to_string())
 }
 
 pub fn pc_name() -> String {

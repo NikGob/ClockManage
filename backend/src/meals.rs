@@ -57,21 +57,27 @@ fn rt(shared: &Shared) -> std::sync::MutexGuard<'_, MealsRt> {
     shared.meals.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn http() -> &'static reqwest::blocking::Client {
+/// Shared blocking HTTP client for the backend and shells (Meals, iPhone, self-updater).
+/// Callers set per-request timeouts on their builders (e.g. 25 s for API calls, 30 min for updates).
+pub fn http_client() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::blocking::Client::builder()
             .user_agent(concat!("ClockManage/", env!("CARGO_PKG_VERSION"), " (+https://github.com/NikGob/ClockManage)"))
-            .timeout(Duration::from_secs(25))
+            .connect_timeout(Duration::from_secs(20))
             .build()
             .expect("http client")
     })
 }
 
+pub(crate) fn http() -> &'static reqwest::blocking::Client {
+    http_client()
+}
+
 /// JSON from a delivery service, or the geocoder (`from` names it in the error).
 fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
-    let res = req.send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e))?;
+    let res = req.timeout(Duration::from_secs(25)).send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e))?;
     if !res.status().is_success() {
         return Err(tr!("meals_service_didnt_answer", service = from, error = res.status()));
     }
@@ -143,7 +149,7 @@ fn due_meal(shared: &Shared, now: Ts) -> Option<u32> {
     let (times, lead, tz, ready) = {
         let g = shared.lock();
         let m = &g.cfg.meals;
-        (m.times.clone(), m.lead_min, g.cfg.tz_offset_min, !m.diet.trim().is_empty() && m.location().is_some())
+        (m.times.clone(), m.lead_min, g.cfg.tz_spec(), !m.diet.trim().is_empty() && m.location().is_some())
     };
     let r = rt(shared);
     if !ready || r.running.is_some() {
@@ -156,7 +162,11 @@ fn due_meal(shared: &Shared, now: Ts) -> Option<u32> {
         .filter(|p| clock::local_date(p.at, tz) == today)
         .filter_map(|p| clock::parse_hm(&p.meal))
         .collect();
-    let tried: Vec<u32> = TRIED.lock().unwrap().iter().filter(|(d, _)| *d == today).map(|(_, m)| *m).collect();
+    let tried: Vec<u32> = {
+        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        t.retain(|(d, _)| *d == today);
+        t.iter().map(|(_, m)| *m).collect()
+    };
     meals::due(&times, lead, clock::minute_of_day(now, tz), &[picked, tried].concat())
 }
 
@@ -308,6 +318,9 @@ pub fn food_search(shared: &Shared, query: Option<&str>) -> Result<Value, String
     let currency = found.first().map(|d| d.currency.clone()).unwrap_or_default();
     let venues_out = json!(seen);
     let mut r = rt(shared);
+    if r.dishes.len() > 400 {
+        r.dishes.clear();
+    }
     for d in found {
         r.dishes.insert(d.id.clone(), d);
     }
@@ -325,6 +338,9 @@ pub fn food_menu(shared: &Shared, slug: &str) -> Result<Value, String> {
     // Descriptions for the agent: enough to judge a dish, short enough for dozens of results.
     let out: Vec<Value> = dishes.iter().map(|d| json!({ "id": d.id, "name": d.name, "description": meals::short(&d.description, 90), "price": d.price })).collect();
     let mut r = rt(shared);
+    if r.dishes.len() > 400 {
+        r.dishes.clear();
+    }
     for d in dishes {
         r.dishes.insert(d.id.clone(), d);
     }
@@ -386,7 +402,7 @@ pub fn set_meal_options(shared: &Shared, picks: Vec<MealPick>) -> Result<Value, 
 // ---- the agent ----
 
 fn now_kind(shared: &Shared) -> &'static str {
-    let tz = shared.lock().cfg.tz_offset_min;
+    let tz = shared.lock().cfg.tz_spec();
     meals::kind_at(clock::minute_of_day(clock::now_ts(), tz))
 }
 
@@ -406,12 +422,15 @@ pub fn run_agent(shared: Arc<Shared>, meal: Option<u32>, kind: &str, from_phone:
         } else {
             None
         };
-        (m.clone(), err, g.cfg.tz_offset_min)
+        (m.clone(), err, g.cfg.tz_spec())
     };
     check_on(&shared)?;
     let label = meal.map(clockmanage_core::config::fmt_hm).unwrap_or_default();
     if let Some(m) = meal {
-        TRIED.lock().unwrap().push((clock::local_date(clock::now_ts(), tz), m));
+        let today = clock::local_date(clock::now_ts(), tz);
+        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        t.retain(|(d, _)| *d == today);
+        t.push((today, m));
     }
     let fail = |shared: &Shared, e: String| {
         rt(shared).error = Some(e.clone());
@@ -441,6 +460,7 @@ pub fn run_agent(shared: Arc<Shared>, meal: Option<u32>, kind: &str, from_phone:
         }
         r.running = Some((label.clone(), kind.to_string(), from_phone));
         r.error = None;
+        r.dishes.clear();
     }
     emit(&shared);
     let config = shared.store.dir.join("meals-mcp.json");
@@ -461,7 +481,7 @@ pub fn run_agent(shared: Arc<Shared>, meal: Option<u32>, kind: &str, from_phone:
         let got = r.picks.as_ref().map(|p| p.at) != before;
         let error = (!got).then(|| match res {
             Err(e) => e,
-            Ok(out) => tr!("meals_the_agent_ended_without_picks", output = out),
+            Ok(out) => meals::agent_gave_up(&out),
         });
         if let Some(e) = &error {
             r.error = Some(e.clone());
@@ -488,7 +508,8 @@ fn find_claude() -> Option<std::path::PathBuf> {
 }
 
 /// The shell line of the chosen agent. Claude Code runs on its own login (`claude`, then
-/// `/login`) without the user's settings, hooks and plugins, and may call only the meal tools.
+/// `/login`) without the user's settings, hooks and plugins, on [`meals::CLAUDE_MODEL`]
+/// (its own default still asks for a retired model), and may call only the meal tools.
 fn agent_line(m: &clockmanage_core::meals::Meals, config: &str, url: &str) -> Result<String, String> {
     if m.agent == "custom" {
         if m.agent_cmd.trim().is_empty() {
@@ -497,11 +518,17 @@ fn agent_line(m: &clockmanage_core::meals::Meals, config: &str, url: &str) -> Re
         return Ok(m.agent_cmd.replace("{mcp_config}", config).replace("{mcp_url}", url));
     }
     let claude = find_claude().ok_or(tr("meals_claude_code_isnt_found_install_it"))?;
-    Ok(format!(
-        "\"{}\" -p --setting-sources project,local --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}\"",
-        claude.display(),
+    Ok(format!("\"{}\" {}", claude.display(), claude_flags(config)))
+}
+
+/// Flags for the built-in Claude Code run. The model id is explicit: `sonnet` still resolves
+/// to the retired Sonnet 4.5 inside current Claude Code.
+fn claude_flags(config: &str) -> String {
+    format!(
+        "-p --model {} --setting-sources project,local --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}\"",
+        meals::CLAUDE_MODEL,
         meals::AGENT_TOOLS
-    ))
+    )
 }
 
 fn shell(line: &str) -> Command {
@@ -657,4 +684,18 @@ pub fn open_link(url: &str) -> Result<(), String> {
     #[cfg(not(windows))]
     Command::new("xdg-open").arg(url).spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claude_flags;
+
+    #[test]
+    fn claude_is_asked_for_sonnet_5_5_not_the_retired_one() {
+        let flags = claude_flags(r"C:\cfg.json");
+        assert!(flags.contains("--model claude-sonnet-5-5"), "{flags}");
+        assert!(!flags.contains("claude-sonnet-4-5"), "{flags}");
+        assert!(flags.contains("--setting-sources project,local"), "{flags}");
+        assert!(flags.contains(r#"--mcp-config "C:\cfg.json""#), "{flags}");
+    }
 }

@@ -58,7 +58,7 @@ pub fn show(ui: &mut Ui, url: &str, size: Vec2, radius: u8) -> bool {
 }
 
 fn fetch(url: &str) -> Option<ColorImage> {
-    let res = crate::updater::http().get(url).send().ok()?;
+    let res = crate::updater::http().get(url).timeout(std::time::Duration::from_secs(20)).send().ok()?;
     if !res.status().is_success() {
         return None;
     }

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use clockmanage_backend::{Host, Snapshot, TrayView, UiEvent};
+use clockmanage_backend::{Host, Shared, Snapshot, TrayView, UiEvent};
 use serde_json::Value;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -32,10 +32,15 @@ pub struct Bridge {
     /// Set by the windows each frame.
     pub main_visible: AtomicBool,
     pub overlay_visible: AtomicBool,
+    pub passive_visible: AtomicBool,
+    pub waiting_visible: AtomicBool,
+    pub mini_open: AtomicBool,
+    pub overlay_needs_snap: AtomicBool,
     show_main: AtomicBool,
     toggle_main: AtomicBool,
     toggle_mini: AtomicBool,
     ctx: Mutex<Option<egui::Context>>,
+    shared: Mutex<Option<Arc<Shared>>>,
 }
 
 impl Bridge {
@@ -44,15 +49,35 @@ impl Bridge {
         *lock(&self.ctx) = Some(ctx.clone());
     }
 
+    pub fn set_shared(&self, shared: Arc<Shared>) {
+        *lock(&self.shared) = Some(shared);
+    }
+
+    pub fn shared(&self) -> Option<Arc<Shared>> {
+        lock(&self.shared).clone()
+    }
+
     pub fn wake(&self) {
         if let Some(c) = lock(&self.ctx).as_ref() {
             c.request_repaint();
         }
     }
 
+    pub fn wake_of(&self, id: egui::ViewportId) {
+        if let Some(c) = lock(&self.ctx).as_ref() {
+            c.request_repaint_of(id);
+        }
+    }
+
     /// The latest state (`None` until the backend sent one).
     pub fn snapshot(&self) -> Option<Snapshot> {
         lock(&self.snap).clone()
+    }
+
+    /// The active UI theme from the attached egui context, if ready.
+    pub fn theme(&self) -> Option<nikgob_md3e::Theme> {
+        let ctx = lock(&self.ctx).clone()?;
+        Some(nikgob_md3e::Theme::get(&ctx))
     }
 
     /// Goes up with every state the backend sends.
@@ -117,7 +142,25 @@ impl Host for EguiHost {
     fn state(&self, snap: &Snapshot) {
         *lock(&self.bridge.snap) = Some(snap.clone());
         self.bridge.version.fetch_add(1, Ordering::Relaxed);
-        self.bridge.wake();
+        if cfg!(windows) && !crate::shot::offscreen() {
+            if let Some(theme) = self.bridge.theme() {
+                crate::passive::sync_theme(theme);
+                crate::waiting::sync_theme(theme);
+                crate::mini::sync_theme(theme);
+            }
+            crate::waiting::sync_state();
+            crate::mini::sync_state();
+        }
+        if self.bridge.main_visible.load(Ordering::Relaxed) {
+            self.bridge.wake();
+        } else {
+            if (!cfg!(windows) || crate::shot::offscreen()) && self.bridge.mini_open.load(Ordering::Relaxed) {
+                self.bridge.wake_of(crate::mini::id());
+            }
+            if self.bridge.overlay_needs_snap.load(Ordering::Relaxed) {
+                self.bridge.wake_of(crate::overlay::id());
+            }
+        }
     }
 
     fn event(&self, ev: UiEvent) {
@@ -137,16 +180,38 @@ impl Host for EguiHost {
             *s += 1;
             *s
         };
+        if cfg!(windows) && !crate::shot::offscreen() {
+            if let Some(theme) = self.bridge.theme() {
+                if passive {
+                    crate::passive::sync_theme(theme);
+                } else {
+                    crate::waiting::sync_theme(theme);
+                }
+            }
+            if passive {
+                crate::passive::show(card.clone(), serial, self.bridge.clone());
+            } else {
+                crate::passive::hide();
+                crate::waiting::show(card.clone(), serial, self.bridge.clone());
+            }
+            return;
+        }
         *lock(&self.bridge.card) = Some(Card { card: card.clone(), passive, serial });
         self.bridge.wake();
     }
 
     fn hide_overlay(&self) {
         self.bridge.close_card();
+        if cfg!(windows) && !crate::shot::offscreen() {
+            crate::passive::hide();
+            crate::waiting::hide();
+        }
     }
 
     fn overlay_visible(&self) -> bool {
         self.bridge.overlay_visible.load(Ordering::Relaxed)
+            || self.bridge.passive_visible.load(Ordering::Relaxed)
+            || self.bridge.waiting_visible.load(Ordering::Relaxed)
     }
 
     fn main_visible(&self) -> bool {

@@ -66,6 +66,8 @@ const READABLE: f32 = 760.0;
 /// A row's padding inside a surface (`.setting { padding: 16px 20px }`) and its gaps.
 const ROW_PAD: Vec2 = Vec2::new(20.0, 16.0);
 const ROW_GAP: f32 = 16.0;
+/// Narrower than this, a row's controls go under its text.
+const MIN_TEXT: f32 = 140.0;
 /// `.setting .t` and `.d`: 16/24 and 14/20 without letter spacing.
 const T_STYLE: TypeStyle = TypeStyle::new(16.0, 24.0, 400, 0.0);
 const D_STYLE: TypeStyle = TypeStyle::new(14.0, 20.0, 400, 0.0);
@@ -237,25 +239,31 @@ fn paint_badge(ui: &Ui, rect: Rect, icon: Icon) {
 }
 
 /// `.setting`: a lead, the title and a line under it, the controls on the right, all in the
-/// middle of the row. The controls' width is known from the frame before (a new row is laid
-/// out again before it shows).
+/// middle of the row; on a narrow window the controls go under the text. The controls' size is
+/// known from the frame before (a new row is laid out again before it shows).
 fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead<'_>, title: Option<&str>, desc: Option<&str>, right: Option<&mut dyn FnMut(&mut Ui)>) {
     let s = Theme::get(ui.ctx()).scheme;
     let id = ui.id().with(("cm-meals-row", salt));
     let full = ui.available_width();
-    let inner_w = full - ROW_PAD.x * 2.0;
+    let inner_w = (full - ROW_PAD.x * 2.0).max(1.0);
     let lead_w = if matches!(lead, Lead::None) { 0.0 } else { 40.0 + ROW_GAP };
-    let right_size: Vec2 = if right.is_some() { ui.data(|d| d.get_temp(id)).unwrap_or(Vec2::new(0.0, 1.0)) } else { Vec2::ZERO };
-    let right_w = if right.is_some() { right_size.x + ROW_GAP } else { 0.0 };
-    let text_w = (inner_w - lead_w - right_w).max(80.0);
+    let right_size: Vec2 = if right.is_some() { ui.data(|d| d.get_temp(id)).unwrap_or(Vec2::new(0.0, 40.0)) } else { Vec2::ZERO };
+    let stack = right.is_some() && right_size.x > 0.0 && (inner_w - lead_w - right_size.x - ROW_GAP < MIN_TEXT);
+    let text_w = if stack || right.is_none() {
+        (inner_w - lead_w).max(1.0)
+    } else {
+        (inner_w - lead_w - right_size.x - ROW_GAP).max(1.0)
+    };
     let t = title.map(|t| text(ui, T_STYLE, t, s.on_surface, text_w));
     let d = desc.map(|d| rich(ui, d, D_STYLE, s.on_surface_variant, text_w));
     let text_h = t.as_ref().map_or(0.0, |g| g.size().y) + d.as_ref().map_or(0.0, |g| g.size().y) + if t.is_some() && d.is_some() { 2.0 } else { 0.0 };
     let lead_h = if matches!(lead, Lead::None) { 0.0 } else { 40.0 };
-    let h = text_h.max(right_size.y).max(lead_h);
+    let head_h = text_h.max(lead_h);
+    let h = if stack { head_h + 12.0 + right_size.y } else { head_h.max(right_size.y) };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(full, h + ROW_PAD.y * 2.0), Sense::hover());
     let inner = rect.shrink2(ROW_PAD);
-    let lead_rect = Rect::from_min_size(Pos2::new(inner.left(), inner.center().y - 20.0), Vec2::splat(40.0));
+    let head_cy = if stack { inner.top() + head_h / 2.0 } else { inner.center().y };
+    let lead_rect = Rect::from_min_size(Pos2::new(inner.left(), head_cy - 20.0), Vec2::splat(40.0));
     match lead {
         Lead::None => {}
         Lead::Badge(icon) => paint_badge(ui, lead_rect, icon),
@@ -270,7 +278,7 @@ fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead<'_>
             }
         }
     }
-    let mut y = inner.center().y - text_h / 2.0;
+    let mut y = head_cy - text_h / 2.0;
     let x = inner.left() + lead_w;
     if let Some(t) = &t {
         t.paint(ui.painter(), Pos2::new(x, y), s.on_surface);
@@ -280,12 +288,15 @@ fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead<'_>
         d.paint(ui.painter(), Pos2::new(x, y), s.on_surface_variant);
     }
     if let Some(right) = right {
-        // A child that takes no room of its own (the row has it), as tall as the controls were
-        // and centred on the row. egui fills a centred row's height, so the first, measuring
-        // pass gives them one point to grow down from.
-        let cy = inner.center().y;
-        let area = Rect::from_min_max(Pos2::new(inner.right() - right_size.x.max(1.0), cy - right_size.y / 2.0), Pos2::new(inner.right(), cy + right_size.y / 2.0));
-        let mut child = ui.new_child(UiBuilder::new().id_salt(("right", id)).max_rect(area).layout(Layout::left_to_right(Align::Center)));
+        // Full `inner` width so widgets like `segmented` know the real room on the first pass.
+        let (y0, y1) = if stack {
+            let top = inner.top() + head_h + 12.0;
+            (top, top + right_size.y)
+        } else {
+            (inner.center().y - right_size.y / 2.0, inner.center().y + right_size.y / 2.0)
+        };
+        let area = Rect::from_min_max(Pos2::new(inner.left(), y0), Pos2::new(inner.right(), y1));
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("right", id)).max_rect(area).layout(Layout::right_to_left(Align::Center)));
         right(&mut child);
         let used = child.min_rect().size().max(Vec2::new(0.0, 1.0));
         if (used - right_size).length() > 0.5 {
@@ -322,25 +333,29 @@ fn round_icon(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: I
 /// `.num-step`: − value unit + in a pill; `Some(±1)` after a click.
 fn stepper(ui: &mut Ui, salt: &str, value: f64, lim: &Step, unit: &str) -> Option<f64> {
     let s = Theme::get(ui.ctx()).scheme;
-    let num = text(ui, T_STYLE, widgets::dec(value, 1), s.on_surface, f32::INFINITY);
-    let small = text(ui, TypeStyle::new(12.0, 16.0, 400, 0.0), format!(" {unit}"), s.on_surface_variant, f32::INFINITY);
-    let value_w = (num.size().x + small.size().x).max(68.0);
+    // The number and its smaller unit on one baseline.
+    let format = |style: TypeStyle, color| egui::TextFormat { line_height: None, valign: Align::BOTTOM, ..style.text_format(color) };
+    let mut job = LayoutJob::default();
+    job.append(&widgets::dec(value, 1), 0.0, format(T_STYLE, s.on_surface));
+    if !unit.is_empty() {
+        job.append(&format!(" {unit}"), 0.0, format(TypeStyle::new(12.0, 16.0, 400, 0.0), s.on_surface_variant));
+    }
+    let g = ui.painter().layout_job(job);
+    let value_w = g.size().x.max(68.0);
     let size = Vec2::new(2.0 + 36.0 + 2.0 + value_w + 2.0 + 36.0 + 2.0, 40.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(20), s.surface_container_highest);
     let mut out = None;
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink(2.0)).layout(Layout::left_to_right(Align::Center)));
     child.spacing_mut().item_spacing.x = 2.0;
-    if round_icon(&mut child, (salt, "less"), Icon::Remove, (36.0, 20.0), value - lim.step >= lim.min - 1e-9, s.on_surface_variant, tr("settings_less")).clicked() {
+    let can_less = value - lim.step >= lim.min - 1e-9;
+    if round_icon(&mut child, (salt, "less"), Icon::Remove, (36.0, 20.0), can_less, s.on_surface_variant, tr("settings_less")).clicked() && can_less {
         out = Some(-1.0);
     }
     let (vr, _) = child.allocate_exact_size(Vec2::new(value_w, 36.0), Sense::hover());
-    let x = vr.center().x - (num.size().x + small.size().x) / 2.0;
-    // The unit sits on the number's baseline: both lines end at the same bottom.
-    let base = vr.center().y + num.size().y / 2.0;
-    num.paint(ui.painter(), Pos2::new(x, base - num.size().y), s.on_surface);
-    small.paint(ui.painter(), Pos2::new(x + num.size().x, base - small.size().y - 3.0), s.on_surface_variant);
-    if round_icon(&mut child, (salt, "more"), Icon::Add, (36.0, 20.0), value + lim.step <= lim.max + 1e-9, s.on_surface_variant, tr("settings_more")).clicked() {
+    child.painter().galley(vr.center() - g.size() / 2.0, g, s.on_surface);
+    let can_more = value + lim.step <= lim.max + 1e-9;
+    if round_icon(&mut child, (salt, "more"), Icon::Add, (36.0, 20.0), can_more, s.on_surface_variant, tr("settings_more")).clicked() && can_more {
         out = Some(1.0);
     }
     out
@@ -487,31 +502,42 @@ impl Meals {
     }
 
     fn body(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &St) {
+        // "Pick now" in the top bar (the web puts it in `ctx.setActions`).
+        c.top_actions(ui, |ui| {
+            let busy = self.picking.load(Ordering::Relaxed) || st.running;
+            if tonal(ui, tr("meals_pick_now"), Icon::Restaurant, !busy).clicked() && !busy {
+                self.picking.store(true, Ordering::Relaxed);
+                let flag = self.picking.clone();
+                c.run(move |s| {
+                    let r = meals::meals_pick_now(s);
+                    flag.store(false, Ordering::Relaxed);
+                    r
+                });
+            }
+        });
         // Until the address and the diet are set there is nothing to pick: open on Settings.
         let shown = self.tab.unwrap_or(if ready(c.cfg) { Tab::Picks } else { Tab::Settings });
-        ui.horizontal(|ui| {
-            let opts = [(tr("meals_picks"), None), (tr("main_settings"), None)];
-            if let Some(i) = segmented(ui, "meals-tab", &opts, usize::from(shown == Tab::Settings)) {
-                self.tab = Some(if i == 0 { Tab::Picks } else { Tab::Settings });
+        let opts = [(tr("meals_picks"), None), (tr("main_settings"), None)];
+        if let Some(i) = segmented(ui, "meals-tab", &opts, usize::from(shown == Tab::Settings)) {
+            let next = if i == 0 { Tab::Picks } else { Tab::Settings };
+            if shown == Tab::Settings && next != Tab::Settings {
+                self.commit_agent_cmd(c);
             }
-            // "Pick now" (the web has it in the top bar).
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let busy = self.picking.load(Ordering::Relaxed) || st.running;
-                if tonal(ui, tr("meals_pick_now"), Icon::Restaurant, !busy).clicked() {
-                    self.picking.store(true, Ordering::Relaxed);
-                    let flag = self.picking.clone();
-                    c.run(move |s| {
-                        let r = meals::meals_pick_now(s);
-                        flag.store(false, Ordering::Relaxed);
-                        r
-                    });
-                }
-            });
-        });
+            self.tab = Some(next);
+        }
         ui.add_space(16.0);
         match shown {
             Tab::Picks => self.picks_tab(ui, c, st),
             Tab::Settings => self.settings_tab(ui, c, st),
+        }
+    }
+
+    fn commit_agent_cmd(&mut self, c: &Ctx<'_>) {
+        if let Some(cmd) = self.agent_cmd.take() {
+            let cmd = cmd.trim().to_owned();
+            if cmd != c.cfg.meals.agent_cmd {
+                save(c, None, None, move |m| m.agent_cmd = cmd);
+            }
         }
     }
 
@@ -641,9 +667,9 @@ impl Meals {
                 // The button first from the right; the field takes the rest.
                 ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    let clicked = tonal(ui, tr("meals_find"), Icon::Search, !finding).clicked();
+                    let clicked = tonal(ui, tr("meals_find"), Icon::Search, !finding).clicked() && !finding;
                     let mut addr = self.addr.clone().unwrap_or_else(|| m.address.clone());
-                    let w = ui.available_width().max(120.0);
+                    let w = ui.available_width().max(1.0);
                     let r = field(ui, "addr", &mut addr, tr("meals_street_house_city"), w, false);
                     if r.changed() {
                         self.addr = Some(addr.clone());
@@ -735,6 +761,9 @@ impl Meals {
             let mut who = |ui: &mut Ui| picked = segmented(ui, "meals-agent", &opts, usize::from(custom));
             row(ui, "agent", Lead::None, Some(tr("meals_who_picks")), None, Some(&mut who));
             if let Some(i) = picked {
+                if i == 0 {
+                    self.commit_agent_cmd(c);
+                }
                 let agent = if i == 1 { "custom" } else { "claude" }.to_owned();
                 save(c, None, None, move |m| m.agent = agent);
             }
@@ -748,13 +777,8 @@ impl Meals {
                         self.agent_cmd = Some(cmd.clone());
                     }
                     // Saved when the field is left or Enter is pressed, as the web's `change`.
-                    if r.lost_focus()
-                        && let Some(cmd) = self.agent_cmd.take()
-                    {
-                        let cmd = cmd.trim().to_owned();
-                        if cmd != m.agent_cmd {
-                            save(c, None, None, move |m| m.agent_cmd = cmd);
-                        }
+                    if r.lost_focus() {
+                        self.commit_agent_cmd(c);
                     }
                     para(ui, &tr!("meals_the_task_comes_on_stdin", url = code("{mcp_url}"), config = code("{mcp_config}")), D_STYLE, s.on_surface_variant);
                 });
@@ -835,7 +859,7 @@ fn dish_row(ui: &mut Ui, i: usize, d: &PickDish, last: bool, tip: &str) -> Respo
     let inner_w = full - ROW_PAD.x * 2.0;
     let price = text(ui, TypeStyle::new(14.0, 20.0, 500, 0.0), money(d.price, &d.currency), s.primary, f32::INFINITY);
     let pic_w = if d.image.is_empty() { 0.0 } else { 48.0 + ROW_GAP };
-    let text_w = (inner_w - pic_w - price.size().x - ROW_GAP).max(80.0);
+    let text_w = (inner_w - pic_w - price.size().x - ROW_GAP).max(40.0);
     let name = text(ui, T_STYLE, &d.name, s.on_surface, text_w);
     let why = (!d.why.is_empty()).then(|| text(ui, D_STYLE, &d.why, s.on_surface_variant, text_w));
     let text_h = name.size().y + why.as_ref().map_or(0.0, |w| 2.0 + w.size().y);

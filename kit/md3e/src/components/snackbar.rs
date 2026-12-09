@@ -68,8 +68,12 @@ pub struct SnackbarItem<'a> {
     pub text: &'a str,
     pub action: Option<&'a str>,
     pub kind: SnackbarKind,
-    /// Seconds it stays beyond the host's duration.
+    /// Overrides the host's duration for this item when set.
+    pub duration: Option<f64>,
+    /// Seconds it stays beyond the base duration.
     pub longer: f64,
+    /// Appends the whole seconds remaining (`"Undo · 9"`) to the action label.
+    pub countdown: bool,
     /// How many times it came again: a change starts its timer over.
     pub again: u32,
 }
@@ -81,7 +85,9 @@ impl<'a> SnackbarItem<'a> {
             text,
             action: None,
             kind: SnackbarKind::Info,
+            duration: None,
             longer: 0.0,
+            countdown: false,
             again: 0,
         }
     }
@@ -92,9 +98,21 @@ impl<'a> SnackbarItem<'a> {
         self
     }
 
-    /// Stays `seconds` longer than the host's duration.
+    /// Overrides the host's auto-dismiss duration for this item.
+    pub fn duration(mut self, seconds: f64) -> Self {
+        self.duration = Some(seconds.max(0.0));
+        self
+    }
+
+    /// Stays `seconds` longer than the base duration.
     pub fn longer(mut self, seconds: f64) -> Self {
         self.longer = seconds.max(0.0);
+        self
+    }
+
+    /// Shows remaining whole seconds on the action button (`"Label · 9"`).
+    pub fn countdown(mut self, on: bool) -> Self {
+        self.countdown = on;
         self
     }
 
@@ -116,7 +134,9 @@ impl<'a> From<(u64, &'a str, Option<&'a str>)> for SnackbarItem<'a> {
             text,
             action,
             kind: SnackbarKind::Info,
+            duration: None,
             longer: 0.0,
+            countdown: false,
             again: 0,
         }
     }
@@ -140,31 +160,58 @@ struct Current {
     action: Option<String>,
     kind: SnackbarKind,
     again: u32,
+    duration: Option<f64>,
+    longer: f64,
+    countdown: bool,
     shown_at: f64,
     leaving_at: Option<f64>,
 }
 
 impl Current {
     fn of(item: &SnackbarItem<'_>, now: f64) -> Self {
-        let longer = if item.longer.is_finite() { item.longer } else { 0.0 };
+        let longer = if item.longer.is_finite() {
+            item.longer.max(0.0)
+        } else {
+            0.0
+        };
         Self {
             id: item.id,
             text: item.text.to_owned(),
             action: item.action.map(str::to_owned),
             kind: item.kind,
             again: item.again,
-            // The countdown of a longer one starts later.
-            shown_at: now + longer,
+            duration: item.duration,
+            longer,
+            countdown: item.countdown,
+            shown_at: now,
             leaving_at: None,
         }
     }
 
+    fn total(&self, host_duration: f64) -> f64 {
+        let base = self.duration.unwrap_or(host_duration);
+        if base.is_finite() {
+            (base + self.longer).max(0.0)
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    fn remaining(&self, now: f64, host_duration: f64) -> f64 {
+        let total = self.total(host_duration);
+        if !total.is_finite() {
+            return f64::INFINITY;
+        }
+        (total - (now - self.shown_at)).clamp(0.0, total)
+    }
+
     /// The share of its time still left, 1 -> 0 (0 with no time limit).
-    fn left(&self, now: f64, duration: f64) -> f32 {
-        if self.leaving_at.is_some() || duration <= 0.0 || !duration.is_finite() {
+    fn left(&self, now: f64, host_duration: f64) -> f32 {
+        let total = self.total(host_duration);
+        if self.leaving_at.is_some() || total <= 0.0 || !total.is_finite() {
             return 0.0;
         }
-        (1.0 - (now - self.shown_at) / duration).clamp(0.0, 1.0) as f32
+        (1.0 - (now - self.shown_at) / total).clamp(0.0, 1.0) as f32
     }
 }
 
@@ -214,7 +261,9 @@ impl Queue {
                 && item.again != cur.again
             {
                 cur.again = item.again;
-                cur.shown_at = cur.shown_at.max(now);
+                cur.text = item.text.to_owned();
+                cur.action = item.action.map(str::to_owned);
+                cur.shown_at = now;
             }
         }
 
@@ -236,13 +285,11 @@ impl Queue {
             if cur.leaving_at.is_some() {
                 continue;
             }
-            if cur.shown_at < now {
-                cur.shown_at += held;
-            }
+            cur.shown_at += held;
             if !items.iter().any(|i| i.id == cur.id) {
                 // The caller withdrew it.
                 cur.leaving_at = Some(now);
-            } else if now - cur.shown_at >= duration {
+            } else if now - cur.shown_at >= cur.total(duration) {
                 cur.leaving_at = Some(now);
                 self.done.push(cur.id);
                 dismissed.push(cur.id);
@@ -265,7 +312,7 @@ impl Queue {
             return;
         }
         if let Some(cur) = self.shown.iter_mut().find(|c| c.leaving_at.is_none()) {
-            let seen = !duration.is_finite() && now - cur.shown_at >= AUTO_DISMISS;
+            let seen = !cur.total(duration).is_finite() && now - cur.shown_at >= AUTO_DISMISS;
             if cur.action.is_none() || seen {
                 cur.leaving_at = Some(now);
                 self.done.push(cur.id);
@@ -301,7 +348,7 @@ impl Queue {
         self.shown
             .iter()
             .filter(|c| c.leaving_at.is_none())
-            .map(|c| (c.shown_at + duration - now).max(0.0))
+            .map(|c| (c.shown_at + c.total(duration) - now).max(0.0))
             .reduce(f64::min)
     }
 }
@@ -393,8 +440,23 @@ impl SnackbarHost {
                 motion.fast_effects,
             );
             let k = pres.spatial.clamp(0.0, 1.2);
+            let action_label = cur.action.as_ref().map(|a| {
+                let total = cur.total(self.duration);
+                if cur.countdown && total.is_finite() {
+                    let secs = cur.remaining(now, self.duration).ceil() as u64;
+                    format!("{a} · {secs}")
+                } else {
+                    a.clone()
+                }
+            });
             let painter = ctx.layer_painter(egui::LayerId::new(LAYER, self.id.with("measure")));
-            let lay = layout(&painter, &cur.text, cur.action.as_deref(), self.show_close, max_w);
+            let lay = layout(
+                &painter,
+                &cur.text,
+                action_label.as_deref(),
+                self.show_close,
+                max_w,
+            );
             // The slot collapses as a snackbar leaves, so the rest glide down.
             let slot = (lay.size.y + GAP) * if leaving { k.min(1.0) } else { 1.0 };
             let target = bottom;
@@ -461,7 +523,7 @@ impl SnackbarHost {
                     if self.show_close {
                         let c = pos2(right - 28.0, rect.center().y);
                         let hit = Rect::from_center_size(c, Vec2::splat(48.0));
-                        let r = ui.interact(hit, id.with("close"), Sense::click());
+                        let r = super::button::press(ui, hit, id.with("close"), !leaving, true);
                         if r.clicked() {
                             user_dismissed = Some((cur.id, false));
                         }
@@ -486,7 +548,7 @@ impl SnackbarHost {
                             vec2(w, 40.0),
                         );
                         let hit = Rect::from_center_size(btn.center(), vec2(w, 48.0));
-                        let r = ui.interact(hit, id.with("action"), Sense::click());
+                        let r = super::button::press(ui, hit, id.with("action"), !leaving, true);
                         if r.clicked() {
                             user_dismissed = Some((cur.id, true));
                         }
@@ -506,7 +568,7 @@ impl SnackbarHost {
                         if common::focused(&r) {
                             paint::focus_ring(ui.painter(), btn, Radii::all(shape::FULL), s.secondary);
                         }
-                        let label = cur.action.clone().unwrap_or_default();
+                        let label = action_label.clone().unwrap_or_default();
                         r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
                     }
 
@@ -537,7 +599,7 @@ impl SnackbarHost {
                     }
                     bar.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &cur.text));
                 });
-            common::layer_scale(ctx, resp.response.layer_id, bottom_center, scale);
+            common::visual_scale(ctx, resp.response.layer_id, bottom_center, scale);
         }
 
         if let Some((id, action)) = user_dismissed
@@ -550,7 +612,7 @@ impl SnackbarHost {
         }
         if !queue.shown.is_empty() {
             // The time-left line moves continuously.
-            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
         ctx.data_mut(|d| {
             d.insert_temp(state_id, queue);
@@ -784,5 +846,25 @@ mod tests {
         assert_eq!(replacing(&mut q, &list, 0.5), vec![4]);
         replacing(&mut q, &list[1..], 0.51 + EXIT);
         assert_eq!(ids(&q), vec![5]);
+    }
+
+    #[test]
+    fn longer_and_item_duration_drain_from_the_start() {
+        let mut q = Queue::default();
+        let list = [SnackbarItem::new(1, "Long message").longer(6.0)];
+        assert!(q.step(&list, 0.0, 0.0, AUTO_DISMISS, 1).is_empty());
+        assert!((q.shown[0].left(0.0, AUTO_DISMISS) - 1.0).abs() < 1e-4);
+        assert!((q.shown[0].left(2.5, AUTO_DISMISS) - 0.75).abs() < 1e-4);
+        assert!((q.shown[0].left(5.0, AUTO_DISMISS) - 0.5).abs() < 1e-4);
+        assert!(q.step(&list, 9.9, 0.0, AUTO_DISMISS, 1).is_empty());
+        assert_eq!(q.step(&list, 10.0, 0.0, AUTO_DISMISS, 1), vec![1]);
+
+        let mut q = Queue::default();
+        let undo = [SnackbarItem::new(2, "Skipped").duration(10.0).action("Undo").countdown(true)];
+        assert!(q.step_as(&undo, 0.0, 0.0, AUTO_DISMISS, 1, true).is_empty());
+        assert!((q.shown[0].left(5.0, AUTO_DISMISS) - 0.5).abs() < 1e-4);
+        assert_eq!(q.remaining(3.0, AUTO_DISMISS), Some(7.0));
+        assert!(q.step_as(&undo, 9.9, 0.0, AUTO_DISMISS, 1, true).is_empty());
+        assert_eq!(q.step_as(&undo, 10.0, 0.0, AUTO_DISMISS, 1, true), vec![2]);
     }
 }

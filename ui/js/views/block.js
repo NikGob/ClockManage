@@ -4,6 +4,8 @@ import { run, snack, tsHm } from '../ui.js';
 import { emergencyDialog } from './dialogs.js';
 import { tr } from '../i18n.js';
 
+let defaultSites = null;
+
 export function mountBlock(root, ctx) {
   let cfg = null;
   let last = null;
@@ -14,7 +16,10 @@ export function mountBlock(root, ctx) {
       <section class="lock-hero" id="hero"><div class="lockart" id="lockart"></div><div id="hero-text" aria-live="polite"></div></section>
 
       <section class="section">
-        <h2>${tr('blocking_sites')}</h2>
+        <div class="section-head">
+          <h2>${tr('blocking_sites')}</h2>
+          <button class="btn text interactive" id="sites-reset" disabled>${icon('refresh')}${tr('blocking_reset_to_defaults')}</button>
+        </div>
         <div class="surface pad stack">
           <div class="chips" id="sites"></div>
           <div class="add-row">
@@ -97,10 +102,24 @@ export function mountBlock(root, ctx) {
       || `<span class="body-m muted">${tr('blocking_empty')}</span>`;
   }
 
+  function resetState(sites, locked) {
+    if (!defaultSites?.length) return { can: false, lockBlocked: false };
+    const def = new Set(defaultSites.map((s) => s.toLowerCase()));
+    const cur = new Set(sites.map((s) => s.toLowerCase()));
+    const same = cur.size === def.size && [...def].every((s) => cur.has(s));
+    const hasCustom = [...cur].some((s) => !def.has(s));
+    return { can: !same && !(locked && hasCustom), lockBlocked: locked && hasCustom };
+  }
+
   function renderCfg() {
     if (!cfg || !last) return;
     const locked = last.view.lock.base && last.view.lock.reason !== 'completed';
     $('sites').innerHTML = chips(cfg.blocklist.sites, 'sites', !locked);
+    const rs = resetState(cfg.blocklist.sites, locked);
+    const resetBtn = $('sites-reset');
+    resetBtn.disabled = !rs.can;
+    if (rs.lockBlocked) resetBtn.dataset.tip = tr('config_while_the_lock_is_on_sites');
+    else delete resetBtn.dataset.tip;
     $('apps').innerHTML = chips(cfg.blocklist.apps, 'apps', !locked);
     $('phone-apps').innerHTML = chips(cfg.phone.apps, 'phone', !locked);
     // Off makes the lock stricter, so it works any time; on only outside the lock.
@@ -205,6 +224,31 @@ export function mountBlock(root, ctx) {
   }
 
   $('site-add').addEventListener('click', () => addFrom('site-in', 'sites'));
+  $('sites-reset').addEventListener('click', async () => {
+    if (!cfg || !last || !defaultSites?.length) return;
+    const locked = last.view.lock.base && last.view.lock.reason !== 'completed';
+    if (!resetState(cfg.blocklist.sites, locked).can) return;
+    const prev = [...cfg.blocklist.sites];
+    const saved = await save((c) => { c.blocklist.sites = [...defaultSites]; });
+    if (!saved) return;
+    if (!locked) {
+      snack(tr('blocking_default_sites_restored'), 10000, {
+        label: tr('blocking_undo'),
+        run: () => run(async () => {
+          const cur = await call('get_config');
+          cur.blocklist.sites = prev;
+          const restored = await call('save_config', { cfg: cur });
+          if (restored) {
+            cfg = restored;
+            if (root.isConnected) renderCfg();
+            snack(tr('blocking_previous_sites_restored'));
+          }
+        }),
+      });
+    } else {
+      snack(tr('blocking_default_sites_restored'));
+    }
+  });
   $('app-add').addEventListener('click', () => addFrom('app-in', 'apps'));
   $('site-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') addFrom('site-in', 'sites'); });
   $('app-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') addFrom('app-in', 'apps'); });
@@ -235,7 +279,12 @@ export function mountBlock(root, ctx) {
   });
 
   async function reload() {
-    cfg = await call('get_config');
+    const [c, defs] = await Promise.all([
+      call('get_config'),
+      defaultSites ? Promise.resolve(defaultSites) : call('get_default_sites'),
+    ]);
+    cfg = c;
+    if (Array.isArray(defs)) defaultSites = defs;
     renderCfg();
   }
 

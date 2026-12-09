@@ -30,6 +30,14 @@ impl Settings {
                 cfg.overlay = on;
                 self.save(c, cfg, None);
             }
+            let mut ask_what_now = None;
+            row(ui, tr("settings_ask_what_now"), None, Some(tr("settings_offer_a_timer_10_minutes_after")), |ui| {
+                ask_what_now = switch(ui, "ask_what_now", cfg.ask_what_now, tr("settings_ask_what_now"), Some(tr("settings_offer_a_timer_10_minutes_after")), true);
+            });
+            if let Some(on) = ask_what_now {
+                cfg.ask_what_now = on;
+                self.save(c, cfg, None);
+            }
             let mut every = None;
             row(ui, tr("settings_repeat_the_ring_every"), Some(tr("settings_while_the_timer_waits_for_start")), None, |ui| {
                 every = stepper(ui, "reminder", cfg.reminder_sec, &Step { min: 15, max: 600, step: 15, unit: tr("settings_s"), ceil: u32::MAX });

@@ -255,7 +255,7 @@ export function mountToday(root, ctx) {
         } else if (c.back_start && !p.alarm) {
           // Back early: the segment ends and the next part starts, one press.
           B('back_start', tr('today_back_start'), 'filled xl', 'play');
-          B('end_segment', tr('mini_done_with', { p: p.title.toLowerCase() }), 'text lg', 'check');
+          B('end_segment', tr('today_done_dont_start'), 'text lg', 'check');
         } else {
           B('end_segment', p.alarm ? tr('app_im_up') : tr('mini_done_with', { p: p.title.toLowerCase() }), 'filled xl', p.alarm ? 'alarm' : 'check');
         }

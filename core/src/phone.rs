@@ -291,7 +291,7 @@ pub fn snapshot(d: &DayState, cfg: &Config, now: Ts) -> PhoneSnapshot {
                 alarm: t.alarm,
             })
             .collect(),
-        segment: d.segment().map(|r| PhoneSegment { minutes: r.planned_min, max_min: r.max(), access: r.open_access }),
+        segment: d.segment().map(|r| PhoneSegment { minutes: r.planned_min, max_min: r.max(), access: r.access_end(now).is_some() }),
         queue: v.phase.queued.clone(),
         emergency_min: cfg.emergency_min,
     };

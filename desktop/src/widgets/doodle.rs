@@ -12,7 +12,7 @@
 //! while nothing inside it moves; the float and the poke only move the finished picture.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use clockmanage_core::i18n::tr;
 use egui::epaint::{Mesh, Vertex};
@@ -26,6 +26,8 @@ const GRID: f32 = 240.0;
 const VARIANTS: usize = 6;
 /// The boil's frame time (about 12 fps: alive, still hand-made).
 const BOIL_MS: f64 = 83.0;
+/// Settled float / idle sprite step when no VSync motion is running.
+const IDLE_STEP_SECS: f64 = 1.0 / 30.0;
 /// How far a boiling frame moves a point.
 const JITTER: f32 = 1.5;
 /// Room the raster keeps around the grid (grid units): the web's filter region is −8 %..116 %.
@@ -115,21 +117,108 @@ pub struct Doodle {
     boil_until: f64,
     jitter: bool,
     poke: Option<f64>,
+    /// Turn the whole drawing around a point for one paint (the "Nope" card's tilt).
+    card_turn: Option<(f32, Pos2)>,
     cache: Cache,
 }
 
 /// The rastered picture and the floating parts, with what they were rastered from.
 #[derive(Clone, Default)]
 struct Cache {
-    base: Option<(u64, TextureHandle)>,
+    /// Cached base textures per boil frame (0: settled clean frame, 1..=VARIANTS: boil frames).
+    variants: [Option<(u64, TextureHandle)>; VARIANTS + 1],
+    /// In-progress base texture while strokes draw on or base parts move.
+    anim: Option<(u64, TextureHandle)>,
+    /// Software-rendered base pixmaps per boil frame (0: settled clean, 1..=VARIANTS: boil).
+    sw_variants: [Option<(u64, Arc<Pixmap>)>; VARIANTS + 1],
+    /// Software-rendered in-progress base pixmap while strokes draw on or base parts move.
+    sw_anim: Option<(u64, Arc<Pixmap>)>,
+    /// Reusable pixmaps of `raster_pixmap_into`: the ink pass and the settled strokes.
+    sw_scratch: Scratch,
     /// Per floating element: its index, its key, its texture and the grid box it covers.
     sprites: Vec<(usize, u64, TextureHandle, Rect)>,
 }
 
 impl std::fmt::Debug for Cache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Cache").field("base", &self.base.as_ref().map(|b| b.0)).field("sprites", &self.sprites.len()).finish()
+        let variants = self.variants.iter().filter(|v| v.is_some()).count();
+        f.debug_struct("Cache").field("variants", &variants).field("anim", &self.anim.as_ref().map(|a| a.0)).field("sprites", &self.sprites.len()).finish()
     }
+}
+
+/// What `raster_pixmap_into` keeps between frames.
+#[derive(Clone, Default)]
+struct Scratch {
+    /// The ink pass, reused so a frame allocates nothing.
+    ink: Option<Arc<Pixmap>>,
+    /// Per boil frame (0: clean): how many leading base items were settled, their hash and
+    /// their pixels. While a drawing draws on, the strokes already done are copied from here and
+    /// only the ones still moving are stroked again: stroking everything each frame took most of
+    /// a 75 Hz frame.
+    layers: [Option<(usize, u64, Arc<Pixmap>)>; VARIANTS + 1],
+}
+
+impl Scratch {
+    /// Done drawing on: the settled layers won't be needed again.
+    fn settle(&mut self) {
+        self.layers = Default::default();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    None,
+    NextFrame,
+    In(f64),
+}
+
+impl Need {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::NextFrame, _) | (_, Self::NextFrame) => Self::NextFrame,
+            (Self::In(a), Self::In(b)) => Self::In(a.min(b)),
+            (Self::In(a), Self::None) | (Self::None, Self::In(a)) => Self::In(a),
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Still,
+    Finite,
+    Idle,
+}
+
+impl Motion {
+    fn need(self, awake: bool) -> Need {
+        match self {
+            Self::Finite => Need::NextFrame,
+            Self::Idle if awake => Need::In(IDLE_STEP_SECS),
+            Self::Idle | Self::Still => Need::None,
+        }
+    }
+}
+
+/// Precomputes parsed SVG art paths and turbulence noise fields so the first doodle renders
+/// without a cold-start hitch.
+pub fn prewarm() {
+    let _ = arts();
+    for seed in 1..=VARIANTS {
+        let _ = field(seed);
+    }
+}
+
+struct FrameItems<'a> {
+    base: Vec<Item<'a>>,
+    /// How many leading `base` items stay as they are from frame to frame (drawn on, at rest).
+    settled: usize,
+    top: Vec<Item<'a>>,
+    sprites: Vec<(usize, Affine, f32)>,
+    frame: usize,
+    key: u64,
+    still_base: bool,
+    need: Need,
 }
 
 impl Doodle {
@@ -149,6 +238,7 @@ impl Doodle {
             boil_until: now + (draw + f64::from(extra_ms)) / 1000.0,
             jitter,
             poke: None,
+            card_turn: None,
             cache: Cache::default(),
         }
     }
@@ -178,6 +268,13 @@ impl Doodle {
         resp
     }
 
+    /// Turn the whole drawing around `around` for the next paint (the "Nope" card's tilt).
+    pub fn turn(&mut self, angle: f32, around: Pos2) {
+        if angle.abs() > 0.0005 {
+            self.card_turn = Some((angle, around));
+        }
+    }
+
     /// Draws it into `rect` at `opacity`; `resp` (its click) pokes it.
     pub fn paint(&mut self, ui: &Ui, rect: Rect, opacity: f32, resp: &Response) {
         let now = ui.input(|i| i.time);
@@ -194,68 +291,80 @@ impl Doodle {
         if resp.sense.senses_click() && resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let busy = self.paint_at(ui.painter(), rect, opacity, now, reduced);
-        if busy {
-            ui.ctx().request_repaint();
-        } else if !reduced && ui.input(|i| i.focused) {
-            // At rest it only floats: a calm frame rate is plenty.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        let awake = crate::widgets::awake(ui.ctx());
+        let minimized = ui.input(|i| i.viewport().minimized == Some(true));
+        let need = self.paint_frame(ui.painter(), rect, opacity, now, reduced, awake);
+        if !minimized {
+            match need {
+                Need::NextFrame => ui.ctx().request_repaint(),
+                Need::In(secs) => crate::widgets::repaint_in(ui.ctx(), secs),
+                Need::None => {}
+            }
         }
     }
 
-    /// Paints the frame at `now`; true while something moves faster than the float.
-    pub fn paint_at(&mut self, painter: &egui::Painter, rect: Rect, opacity: f32, now: f64, reduced: bool) -> bool {
+    fn whole_motion(&self, foot: Pos2, dy_scale: f32, now: f64, reduced: bool, awake: bool) -> (Affine, Need) {
         let art = &arts()[self.art];
-        let s = Theme::get(painter.ctx()).scheme;
+        let t = ((now - self.start) * 1000.0) as f32;
+        let boiling = self.jitter && !reduced && now < self.boil_until;
+        let mut whole = Affine::IDENTITY;
+        let mut need = Need::None;
+        if !reduced && t < art.draw_ms {
+            need = Need::NextFrame;
+        }
+        if !reduced {
+            if let Some(p) = self.poke.map(|p| ((now - p) * 1000.0) as f32).filter(|p| *p < 640.0) {
+                let q = p / 640.0;
+                let [sx, sy] = keyframes(q, &[(0.0, [1.0, 1.0]), (0.25, [1.06, 0.92]), (0.55, [0.97, 1.04]), (1.0, [1.0, 1.0])], ease);
+                whole = Affine::about(foot, Affine::scale(sx, sy));
+                need = Need::NextFrame;
+            } else if !boiling && t >= art.draw_ms {
+                let since = (now - self.boil_until.max(self.start + f64::from(art.draw_ms) / 1000.0)).max(0.0) as f32;
+                let q = (since % 5.2) / 5.2;
+                let [dy, rot, sc] = keyframes(q, &[(0.0, [0.0, 0.0, 1.0]), (0.5, [-5.0, -0.6, 1.012]), (1.0, [0.0, 0.0, 1.0])], sine);
+                whole = Affine::translate(vec2(0.0, dy * dy_scale)).then(Affine::about(foot, Affine::rotate(rot.to_radians()).then(Affine::scale(sc, sc))));
+                if awake {
+                    let wait = if now < self.boil_until { (self.boil_until - now).max(0.005) } else { IDLE_STEP_SECS };
+                    need = need.merge(Need::In(wait));
+                }
+            }
+        }
+        if boiling {
+            let step = ((now - self.start) * 1000.0 / BOIL_MS).floor();
+            let next_at = (self.start + (step + 1.0) * BOIL_MS / 1000.0).min(self.boil_until);
+            need = need.merge(Need::In((next_at - now).max(0.005)));
+        }
+        (whole, need)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frame_items(&self, side: usize, to_px: Affine, kp: f32, s: &ColorScheme, now: f64, reduced: bool, awake: bool) -> FrameItems<'static> {
+        let art = &arts()[self.art];
         let t = ((now - self.start) * 1000.0) as f32;
         let tp = ((now - self.parts) * 1000.0) as f32;
         let boiling = self.jitter && !reduced && now < self.boil_until;
         // 0: the exact drawing at rest; 1..=VARIANTS: a boil frame, with its own noise seed.
         let frame = if boiling { 1 + ((now - self.start) * 1000.0 / BOIL_MS) as usize % VARIANTS } else { 0 };
 
-        // The whole drawing: the float at rest, the squash of a poke (around its foot).
-        let k = rect.width() / GRID;
-        let foot = pos2(rect.center().x, rect.top() + rect.height() * 0.9);
-        let mut whole = Affine::IDENTITY;
-        let mut busy = boiling || t < art.draw_ms + 50.0;
-        if !reduced {
-            if let Some(p) = self.poke.map(|p| ((now - p) * 1000.0) as f32).filter(|p| *p < 640.0) {
-                let q = p / 640.0;
-                let [sx, sy] = keyframes(q, &[(0.0, [1.0, 1.0]), (0.25, [1.06, 0.92]), (0.55, [0.97, 1.04]), (1.0, [1.0, 1.0])], ease);
-                whole = Affine::about(foot, Affine::scale(sx, sy));
-                busy = true;
-            } else if !boiling && t >= art.draw_ms {
-                let since = (now - self.boil_until.max(self.start + f64::from(art.draw_ms) / 1000.0)).max(0.0) as f32;
-                let q = (since % 5.2) / 5.2;
-                let [dy, rot, sc] = keyframes(q, &[(0.0, [0.0, 0.0, 1.0]), (0.5, [-5.0, -0.6, 1.012]), (1.0, [0.0, 0.0, 1.0])], sine);
-                whole = Affine::translate(vec2(0.0, dy)).then(Affine::about(foot, Affine::rotate(rot.to_radians()).then(Affine::scale(sc, sc))));
-            }
-        }
-        let to_screen = Affine::scale(k, k).then(Affine::translate(rect.min.to_vec2())).then(whole);
-
-        // The picture at rest, rastered on a canvas lined up with the physical pixels.
-        let ppp = painter.pixels_per_point();
-        let kp = k * ppp;
-        let (ox, oy) = (((rect.min.x - MARGIN * k) * ppp).floor(), ((rect.min.y - MARGIN * k) * ppp).floor());
-        let side = ((GRID + 2.0 * MARGIN) * kp).ceil() as usize + 1;
-        if !(8..=4096).contains(&side) {
-            return false;
-        }
-        let to_px = Affine::scale(kp, kp).then(Affine::translate(vec2(rect.min.x * ppp - ox, rect.min.y * ppp - oy)));
-
-        // The textured layer, what floats over it while it is still being drawn, and the
-        // floating parts that are done (each moved as a picture of its own).
-        let mut base: Vec<Item<'_>> = vec![];
-        let mut top: Vec<Item<'_>> = vec![];
+        let mut base: Vec<Item<'static>> = vec![];
+        let mut top: Vec<Item<'static>> = vec![];
         let mut sprites: Vec<(usize, Affine, f32)> = vec![];
+        let mut base_moving = false;
+        let mut need = Need::None;
+        let mut settled = 0usize;
+        let mut leading = true;
         for over in [false, true] {
             for (i, e) in art.elems.iter().enumerate().filter(|(_, e)| e.over == over) {
-                let (g, alpha, g_busy) = group_motion(e, self.moves, tp, reduced);
-                busy |= g_busy;
+                let (g, alpha, gm) = group_motion(e, self.moves, tp, reduced);
+                if gm == Motion::Finite && !over {
+                    base_moving = true;
+                }
+                need = need.merge(gm.need(awake));
                 if alpha <= 0.002 {
                     continue;
                 }
                 let subs = if e.over || frame == 0 { &e.clean } else { &e.frames[frame - 1] };
+                let mut done = gm == Motion::Still;
                 let item = match e.look {
                     Look::Ink { width, draw } => {
                         let f = match draw {
@@ -265,6 +374,7 @@ impl Doodle {
                         if f <= 0.0 {
                             continue;
                         }
+                        done &= f >= 1.0;
                         if e.over && f >= 1.0 {
                             sprites.push((i, g, alpha));
                             continue;
@@ -277,36 +387,172 @@ impl Doodle {
                         if p <= 0.0 {
                             continue;
                         }
+                        done &= p >= 1.0;
                         let (a, sc) = if fade { (ease(p), 1.0) } else { let q = emph_decel(p); (q, 0.94 + 0.06 * q) };
                         let m = Affine::about(e.center, Affine::scale(sc, sc)).then(g).then(to_px);
-                        let color = self.ink.map_or_else(|| tint_color(&s, tint), |k| k.tint(tint));
+                        let color = self.ink.map_or_else(|| tint_color(s, tint), |k| k.tint(tint));
                         Item::Fill { subs, m, color, alpha: alpha * a }
                     }
                 };
-                if e.over { top.push(item) } else { base.push(item) }
+                if e.over {
+                    top.push(item);
+                } else {
+                    if leading && done {
+                        settled += 1;
+                    } else {
+                        leading = false;
+                    }
+                    base.push(item);
+                }
             }
         }
 
-        // Raster again only when something in it changed.
         let mut h = DefaultHasher::new();
         (self.art, side, frame, base.len()).hash(&mut h);
         for it in base.iter().chain(&top) {
             it.hash(&mut h);
         }
         let key = h.finish();
-        if self.cache.base.as_ref().is_none_or(|(k, _)| *k != key) {
-            let img = raster(&base, &top, side, &to_px, kp, frame.max(1));
-            match &mut self.cache.base {
+        let still_base = (reduced || t >= art.draw_ms) && !base_moving;
+        FrameItems { base, settled, top, sprites, frame, key, still_base, need }
+    }
+
+    /// When this doodle next needs a software-rendered frame (`None` when completely still,
+    /// `Some(0.0)` when animating every VSync, or `Some(secs)` until the next discrete step).
+    pub fn next_frame_secs(&self, now: f64, reduced: bool) -> Option<f64> {
+        let (_, mut need) = self.whole_motion(Pos2::ZERO, 1.0, now, reduced, true);
+        if need == Need::NextFrame {
+            return Some(0.0);
+        }
+        let art = &arts()[self.art];
+        let tp = ((now - self.parts) * 1000.0) as f32;
+        for e in &art.elems {
+            let (_, _, gm) = group_motion(e, self.moves, tp, reduced);
+            need = need.merge(gm.need(true));
+            if need == Need::NextFrame {
+                return Some(0.0);
+            }
+        }
+        match need {
+            Need::None => None,
+            Need::NextFrame => Some(0.0),
+            Need::In(secs) => Some(secs),
+        }
+    }
+
+    /// Software-renders the doodle at `now` into a premultiplied `side_px`×`side_px`
+    /// [`tiny_skia::Pixmap`], reusing cached boil variants and displacement maps.
+    pub fn pixmap_at(&mut self, side_px: u32, now: f64, s: &ColorScheme, reduced: bool) -> Option<Pixmap> {
+        if !(4..=4096).contains(&side_px) {
+            return None;
+        }
+        let art = &arts()[self.art];
+        let kp = side_px as f32 / GRID;
+        let pad = (MARGIN * kp).ceil();
+        let canvas_side = (GRID * kp + 2.0 * pad).ceil() as usize + 1;
+        if !(8..=4096).contains(&canvas_side) {
+            return None;
+        }
+        let to_px = Affine::scale(kp, kp).then(Affine::translate(vec2(pad, pad)));
+        let foot = pos2(side_px as f32 * 0.5, side_px as f32 * 0.9);
+        let (whole, _) = self.whole_motion(foot, kp, now, reduced, true);
+        let fi = self.frame_items(canvas_side, to_px, kp, s, now, reduced, true);
+        if fi.still_base {
+            self.cache.sw_scratch.settle();
+        }
+
+        let slot = if fi.still_base { &mut self.cache.sw_variants[fi.frame] } else { &mut self.cache.sw_anim };
+        if slot.as_ref().is_none_or(|(k, _)| *k != fi.key) {
+            let mut target = slot.take().map(|(_, pm)| pm);
+            {
+                let dst = clear_or_new_arc_pixmap(&mut target, canvas_side as u32)?;
+                raster_pixmap_into(&fi.base, fi.settled, &fi.top, canvas_side, &to_px, kp, fi.frame, &mut self.cache.sw_scratch, dst)?;
+            }
+            if let Some(pm) = target {
+                *slot = Some((fi.key, pm));
+            }
+        }
+
+        let mut out = Pixmap::new(side_px, side_px)?;
+        if let Some((_, base_pm)) = slot {
+            let ts = Affine::translate(vec2(-pad, -pad)).then(whole).to_skia();
+            let int_translate = (ts.sx - 1.0).abs() < 1e-5
+                && (ts.sy - 1.0).abs() < 1e-5
+                && ts.kx.abs() < 1e-5
+                && ts.ky.abs() < 1e-5
+                && (ts.tx - ts.tx.round()).abs() < 1e-4
+                && (ts.ty - ts.ty.round()).abs() < 1e-4;
+            let paint = tiny_skia::PixmapPaint {
+                opacity: 1.0,
+                blend_mode: tiny_skia::BlendMode::SourceOver,
+                quality: if int_translate { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear },
+            };
+            let ts = if int_translate { Transform::from_translate(ts.tx.round(), ts.ty.round()) } else { ts };
+            out.draw_pixmap(0, 0, base_pm.as_ref().as_ref(), &paint, ts, None);
+        }
+
+        let fg = self.ink.map_or(s.on_surface, |k| k.fg);
+        for (i, g, alpha) in fi.sprites {
+            let e = &art.elems[i];
+            let Look::Ink { width, .. } = e.look else { continue };
+            let m = g.then(Affine::scale(kp, kp)).then(whole);
+            Item::Ink { subs: &e.clean, m, f: 1.0, width: width * kp * g.stretch(), color: fg, alpha }.draw(&mut out);
+        }
+        Some(out)
+    }
+
+    /// Paints the frame at `now`; returns whether another repaint is needed.
+    fn paint_frame(&mut self, painter: &egui::Painter, rect: Rect, opacity: f32, now: f64, reduced: bool, awake: bool) -> Need {
+        let _span = crate::perf::Span::new("doodle");
+        let art = &arts()[self.art];
+        let s = Theme::get(painter.ctx()).scheme;
+        let k = rect.width() / GRID;
+        let foot = pos2(rect.center().x, rect.top() + rect.height() * 0.9);
+        let (mut whole, mut need) = self.whole_motion(foot, 1.0, now, reduced, awake);
+        if let Some((ang, c)) = self.card_turn.take() {
+            whole = whole.then(Affine::about(c, Affine::rotate(ang)));
+        }
+        let to_screen = Affine::scale(k, k).then(Affine::translate(rect.min.to_vec2())).then(whole);
+
+        // The picture at rest, rastered in canonical grid pixels so sliding/scrolling the rect
+        // does not invalidate cached textures; the quad aligns to physical pixels on draw.
+        let ppp = painter.pixels_per_point().max(1.0);
+        let kp = k * ppp;
+        let pad = (MARGIN * kp).ceil();
+        let side = (GRID * kp + 2.0 * pad).ceil() as usize + 1;
+        if !(8..=4096).contains(&side) {
+            return Need::None;
+        }
+        let to_px = Affine::scale(kp, kp).then(Affine::translate(vec2(pad, pad)));
+
+        let _s = crate::perf::Span::new("d_items");
+        let fi = self.frame_items(side, to_px, kp, &s, now, reduced, awake);
+        drop(_s);
+        crate::perf::note_side(side);
+        need = need.merge(fi.need);
+        if fi.still_base {
+            self.cache.sw_scratch.settle();
+        }
+
+        // Raster again only when something in it changed; once settled, all boil frames stay cached.
+        let slot = if fi.still_base { &mut self.cache.variants[fi.frame] } else { &mut self.cache.anim };
+        if slot.as_ref().is_none_or(|(k, _)| *k != fi.key) {
+            let _raster = crate::perf::Span::new("doodle_raster");
+            let img = raster_with_scratch(&fi.base, fi.settled, &fi.top, side, &to_px, kp, fi.frame, &mut self.cache.sw_scratch);
+            match slot {
                 Some((k, tex)) => {
-                    *k = key;
+                    *k = fi.key;
+                    let _s = crate::perf::Span::new("d_texset");
                     tex.set(img, TextureOptions::LINEAR);
                 }
-                None => self.cache.base = Some((key, painter.ctx().load_texture("cm-doodle", img, TextureOptions::LINEAR))),
+                None => *slot = Some((fi.key, painter.ctx().load_texture("cm-doodle", img, TextureOptions::LINEAR))),
             }
         }
         let tint = Color32::WHITE.gamma_multiply(opacity);
-        if let Some((_, tex)) = &self.cache.base {
-            let (a, b) = (pos2(ox, oy) / ppp, pos2(ox + side as f32, oy + side as f32) / ppp);
+        if let Some((_, tex)) = slot {
+            let snap = |v: f32| (v * ppp).round() / ppp;
+            let a = pos2(snap(rect.min.x) - pad / ppp, snap(rect.min.y) - pad / ppp);
+            let b = a + Vec2::splat(side as f32 / ppp);
             let corners = [a, pos2(b.x, a.y), b, pos2(a.x, b.y)].map(|p| whole.apply(p));
             quad(painter, tex.id(), corners, tint);
         }
@@ -314,7 +560,7 @@ impl Doodle {
         // The floating parts: rastered once each, then only moved and faded.
         let kq = kp * SPRITE_SCALE;
         let fg = self.ink.map_or(s.on_surface, |k| k.fg);
-        for (i, g, alpha) in sprites {
+        for (i, g, alpha) in fi.sprites {
             let e = &art.elems[i];
             let Look::Ink { width, .. } = e.look else { continue };
             let mut h = DefaultHasher::new();
@@ -339,7 +585,7 @@ impl Doodle {
                 quad(painter, tex.id(), corners, Color32::WHITE.gamma_multiply(opacity * alpha));
             }
         }
-        busy
+        need
     }
 }
 
@@ -354,8 +600,8 @@ fn draw_ms(elems: &[Elem]) -> f32 {
 
 // ---- motion of the moving parts ----
 
-/// The group's transform (grid units), opacity, and whether it is moving now.
-fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, bool) {
+/// The group's transform (grid units), opacity, and what kind of repaint it needs.
+fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, Motion) {
     let id = Affine::IDENTITY;
     // `delay` ms, then `dur` ms `n` times (0: forever); the phase 0..1 while it runs.
     let run = |delay: f32, dur: f32, n: u32| -> Option<f32> {
@@ -366,7 +612,7 @@ fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, 
     };
     let rot = |o: (f32, f32), deg: f32| Affine::about(pos2(o.0, o.1), Affine::rotate(deg.to_radians()));
     match e.group {
-        G::No => (id, 1.0, false),
+        G::No => (id, 1.0, Motion::Still),
         G::Shake if moves.has(Moves::RINGING) => match run(1300.0, 1050.0, 3) {
             Some(q) => {
                 let [deg, dy] = keyframes(q, &[
@@ -374,9 +620,9 @@ fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, 
                     (0.25, [-6.0, 0.0]), (0.30, [6.0, 0.0]), (0.35, [-5.0, 0.0]), (0.40, [5.0, 0.0]), (0.45, [-3.0, 0.0]),
                     (0.55, [2.0, 0.0]), (0.70, [0.0, 0.0]), (1.0, [0.0, 0.0]),
                 ], linear);
-                (rot((120.0, 140.0), deg).then(Affine::translate(vec2(0.0, dy))), 1.0, true)
+                (rot((120.0, 140.0), deg).then(Affine::translate(vec2(0.0, dy))), 1.0, Motion::Finite)
             }
-            None => (id, 1.0, false),
+            None => (id, 1.0, Motion::Still),
         },
         G::Waves if moves.has(Moves::RINGING) => waves(run(1300.0, 1050.0, 3), (120.0, 132.0)),
         G::Steam if moves.has(Moves::STEAMING) || moves.has(Moves::WRITING) => {
@@ -384,48 +630,49 @@ fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, 
             match run(delay, 2800.0, 1) {
                 Some(q) => {
                     let [dy, a] = keyframes(q, &[(0.0, [0.0, 1.0]), (0.6, [-10.0, 0.25]), (1.0, [0.0, 1.0])], ease);
-                    (Affine::translate(vec2(0.0, dy)), a, true)
+                    (Affine::translate(vec2(0.0, dy)), a, Motion::Finite)
                 }
-                None => (id, 1.0, false),
+                None => (id, 1.0, Motion::Still),
             }
         }
         G::Shackle if moves.has(Moves::LOCKING) => {
             if reduced {
-                return (id, 1.0, false);
+                return (id, 1.0, Motion::Still);
             }
             let p = ((t - 900.0) / 1000.0).max(0.0);
             let (x, v) = Spring::new(0.6, 800.0).solve(1.0, 0.0, p);
-            (Affine::translate(vec2(0.0, -22.0 * x)), 1.0, x.abs() > 0.002 || v.abs() > 0.05)
+            let m = if x.abs() > 0.002 || v.abs() > 0.05 { Motion::Finite } else { Motion::Still };
+            (Affine::translate(vec2(0.0, -22.0 * x)), 1.0, m)
         }
         G::Pencil if moves.has(Moves::WRITING) => match run(1600.0, 1600.0, 1) {
             Some(q) => {
                 let [dx, dy, deg] = keyframes(q, &[
                     (0.0, [0.0, 0.0, 0.0]), (0.2, [-6.0, 3.0, -4.0]), (0.4, [4.0, -2.0, 3.0]), (0.6, [-3.0, 2.0, -2.0]), (0.8, [2.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 0.0]),
                 ], ease);
-                (rot((128.0, 148.0), deg).then(Affine::translate(vec2(dx, dy))), 1.0, true)
+                (rot((128.0, 148.0), deg).then(Affine::translate(vec2(dx, dy))), 1.0, Motion::Finite)
             }
-            None => (id, 1.0, false),
+            None => (id, 1.0, Motion::Still),
         },
         G::Sway if moves.has(Moves::RESTING) => match run(1300.0, 2600.0, 2) {
             Some(q) => {
                 let [deg] = keyframes(q, &[(0.0, [0.0]), (0.3, [2.5]), (0.7, [-2.0]), (1.0, [0.0])], sine);
-                (rot((120.0, 98.0), deg), 1.0, true)
+                (rot((120.0, 98.0), deg), 1.0, Motion::Finite)
             }
-            None => (id, 1.0, false),
+            None => (id, 1.0, Motion::Still),
         },
         G::Wag if moves.has(Moves::WAGGING) => match run(720.0, 1500.0, 1) {
             Some(q) => {
                 let [deg] = keyframes(q, &[(0.0, [0.0]), (0.14, [-13.0]), (0.36, [12.0]), (0.58, [-9.0]), (0.78, [5.0]), (0.92, [0.0]), (1.0, [0.0])], sine);
-                (rot((114.0, 222.0), deg), 1.0, true)
+                (rot((114.0, 222.0), deg), 1.0, Motion::Finite)
             }
-            None => (id, 1.0, false),
+            None => (id, 1.0, Motion::Still),
         },
         G::ArcsL | G::ArcsR => {
             if reduced {
-                return (id, 0.5, false);
+                return (id, 0.5, Motion::Still);
             }
             if !moves.has(Moves::WAGGING) {
-                return (id, 0.0, false);
+                return (id, 0.0, Motion::Still);
             }
             match run(720.0, 1500.0, 1) {
                 Some(q) => {
@@ -434,26 +681,26 @@ fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, 
                     } else {
                         &[(0.0, [0.0]), (0.28, [0.0]), (0.36, [1.0]), (0.48, [0.0]), (0.7, [0.0]), (0.78, [0.5]), (0.9, [0.0]), (1.0, [0.0])]
                     };
-                    (id, keyframes(q, stops, ease)[0], true)
+                    (id, keyframes(q, stops, ease)[0], Motion::Finite)
                 }
-                None => (id, 0.0, false),
+                None => (id, 0.0, Motion::Still),
             }
         }
         // Always on while it plays (the web's `.doodle.play`).
         G::Arms => match run(1100.0, 1200.0, 2) {
             Some(q) => {
                 let [dy, sx, sy] = keyframes(q, &[(0.0, [0.0, 1.0, 1.0]), (0.5, [-7.0, 1.04, 1.1]), (1.0, [0.0, 1.0, 1.0])], ease);
-                (Affine::about(pos2(120.0, 112.0), Affine::scale(sx, sy)).then(Affine::translate(vec2(0.0, dy))), 1.0, true)
+                (Affine::about(pos2(120.0, 112.0), Affine::scale(sx, sy)).then(Affine::translate(vec2(0.0, dy))), 1.0, Motion::Finite)
             }
-            None => (id, 1.0, false),
+            None => (id, 1.0, Motion::Still),
         },
         G::Reach => waves(run(1100.0, 1200.0, 2), (120.0, 60.0)),
         G::Bubbles => match run(1400.0, 1600.0, 1) {
             Some(q) => {
                 let [dy, a] = keyframes(q, &[(0.0, [0.0, 1.0]), (0.7, [-40.0, 0.0]), (0.71, [0.0, 0.0]), (1.0, [0.0, 1.0])], ease);
-                (Affine::translate(vec2(0.0, dy)), a, true)
+                (Affine::translate(vec2(0.0, dy)), a, Motion::Finite)
             }
-            None => (id, 1.0, false),
+            None => (id, 1.0, Motion::Still),
         },
         G::Z(i) if moves.has(Moves::RESTING) => {
             let delay = [2000.0, 3400.0, 4800.0][usize::from(i.min(2))];
@@ -464,23 +711,23 @@ fn group_motion(e: &Elem, moves: Moves, t: f32, reduced: bool) -> (Affine, f32, 
                         (0.75, [8.0, -18.0, -6.0, 1.24, 0.0]), (0.76, [-4.0, 6.0, -10.0, 0.6, 0.0]), (1.0, [0.0, 0.0, 0.0, 1.0, 1.0]),
                     ], linear);
                     let m = Affine::about(e.center, Affine::rotate(deg.to_radians()).then(Affine::scale(sc, sc)));
-                    (m.then(Affine::translate(vec2(dx, dy))), a, true)
+                    (m.then(Affine::translate(vec2(dx, dy))), a, Motion::Idle)
                 }
-                None => (id, 1.0, false),
+                None => (id, 1.0, Motion::Still),
             }
         }
-        _ => (id, 1.0, false),
+        _ => (id, 1.0, Motion::Still),
     }
 }
 
 /// Motion lines that pulse out and back (the clock's, the stretch's).
-fn waves(q: Option<f32>, origin: (f32, f32)) -> (Affine, f32, bool) {
+fn waves(q: Option<f32>, origin: (f32, f32)) -> (Affine, f32, Motion) {
     match q {
         Some(q) => {
             let [a, sc] = keyframes(q, &[(0.0, [1.0, 1.0]), (0.2, [0.5, 1.08]), (0.4, [1.0, 1.14]), (0.7, [1.0, 1.0]), (1.0, [1.0, 1.0])], linear);
-            (Affine::about(pos2(origin.0, origin.1), Affine::scale(sc, sc)), a, true)
+            (Affine::about(pos2(origin.0, origin.1), Affine::scale(sc, sc)), a, Motion::Finite)
         }
-        None => (Affine::IDENTITY, 1.0, false),
+        None => (Affine::IDENTITY, 1.0, Motion::Still),
     }
 }
 
@@ -586,30 +833,48 @@ impl Item<'_> {
             Item::Ink { subs, m, f, width, color, alpha } => {
                 // Each subpath one stroke, so its joins are round and nothing is painted twice.
                 let mut pb = PathBuilder::new();
-                let mut left = subs.iter().map(Sub::len).sum::<f32>() * f;
-                for sub in subs {
-                    if left <= 0.0 {
-                        break;
+                if f >= 1.0 - 1e-6 {
+                    for sub in subs {
+                        let pts = sub.outline();
+                        if pts.len() < 2 {
+                            continue;
+                        }
+                        let p0 = m.apply(pts[0]);
+                        pb.move_to(p0.x, p0.y);
+                        for &p in &pts[1..] {
+                            let q = m.apply(p);
+                            pb.line_to(q.x, q.y);
+                        }
+                        if sub.closed {
+                            pb.close();
+                        }
                     }
-                    let pts = sub.outline();
-                    if pts.len() < 2 {
-                        continue;
-                    }
-                    let whole = left >= sub.len() - 1e-3;
-                    let p0 = m.apply(pts[0]);
-                    pb.move_to(p0.x, p0.y);
-                    for w in pts.windows(2) {
-                        let d = w[0].distance(w[1]);
-                        let p = if d <= left { w[1] } else { w[0] + (w[1] - w[0]) * (left / d.max(1e-6)) };
-                        let q = m.apply(p);
-                        pb.line_to(q.x, q.y);
-                        left -= d;
+                } else {
+                    let mut left = subs.iter().map(Sub::len).sum::<f32>() * f;
+                    for sub in subs {
                         if left <= 0.0 {
                             break;
                         }
-                    }
-                    if whole && sub.closed {
-                        pb.close();
+                        let pts = sub.outline();
+                        if pts.len() < 2 {
+                            continue;
+                        }
+                        let whole = left >= sub.len() - 1e-3;
+                        let p0 = m.apply(pts[0]);
+                        pb.move_to(p0.x, p0.y);
+                        for w in pts.windows(2) {
+                            let d = w[0].distance(w[1]);
+                            let p = if d <= left { w[1] } else { w[0] + (w[1] - w[0]) * (left / d.max(1e-6)) };
+                            let q = m.apply(p);
+                            pb.line_to(q.x, q.y);
+                            left -= d;
+                            if left <= 0.0 {
+                                break;
+                            }
+                        }
+                        if whole && sub.closed {
+                            pb.close();
+                        }
                     }
                 }
                 let Some(path) = pb.finish() else { return };
@@ -646,22 +911,22 @@ fn paint(color: Color32, alpha: f32) -> Paint<'static> {
     p
 }
 
-/// The textured layer (`base`, moved pixel by pixel by the noise of `seed`) with `top` over it
-/// as it is, on a `side`×`side` canvas; `to_px` maps grid units to its pixels.
-fn raster(base: &[Item<'_>], top: &[Item<'_>], side: usize, to_px: &Affine, kp: f32, seed: usize) -> ColorImage {
-    let (Some(mut ink), Some(mut out)) = (Pixmap::new(side as u32, side as u32), Pixmap::new(side as u32, side as u32)) else {
-        return ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
-    };
-    for it in base {
-        it.draw(&mut ink);
+type DispKey = (usize, usize, u32, u32, u32);
+static DISP_CACHE: OnceLock<Mutex<Vec<(DispKey, Arc<Vec<u32>>)>>> = OnceLock::new();
+
+/// Precomputes the pixel displacement lookup for `(side, seed, kp, tx, ty)` once and shares it
+/// across draw-on steps, boil cycles and pokes.
+fn displace_map(side: usize, tx: f32, ty: f32, kp: f32, seed: usize) -> Arc<Vec<u32>> {
+    let key: DispKey = (side, seed, kp.to_bits(), tx.to_bits(), ty.to_bits());
+    let cache = DISP_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some((_, m)) = g.iter().find(|(k, _)| *k == key) {
+            return m.clone();
+        }
     }
-    // The web's `feDisplacementMap`: each pixel comes from up to CRUNCH/2 units away, read
-    // whole (no blending), which is what makes the edges crunchy.
     let field = field(seed);
-    let (tx, ty) = (to_px.0[4], to_px.0[5]);
     let reach = CRUNCH * kp;
-    let src = ink.pixels();
-    let dst = out.pixels_mut();
+    let mut map = Vec::with_capacity(side * side);
     for y in 0..side {
         let v = (y as f32 + 0.5 - ty) / kp;
         for x in 0..side {
@@ -670,14 +935,120 @@ fn raster(base: &[Item<'_>], top: &[Item<'_>], side: usize, to_px: &Affine, kp: 
             let sx = x as i32 + (reach * (r - 0.5) + 0.5).floor() as i32;
             let sy = y as i32 + (reach * (g - 0.5) + 0.5).floor() as i32;
             if (0..side as i32).contains(&sx) && (0..side as i32).contains(&sy) {
-                dst[y * side + x] = src[sy as usize * side + sx as usize];
+                map.push(sy as u32 * side as u32 + sx as u32);
+            } else {
+                map.push(u32::MAX);
+            }
+        }
+    }
+    let arc = Arc::new(map);
+    if let Ok(mut g) = cache.lock() {
+        if !g.iter().any(|(k, _)| *k == key) {
+            if g.len() >= 18 {
+                g.drain(0..6);
+            }
+            g.push((key, arc.clone()));
+        }
+    }
+    arc
+}
+
+fn clear_or_new_arc_pixmap(slot: &mut Option<Arc<Pixmap>>, side: u32) -> Option<&mut Pixmap> {
+    if slot.as_mut().and_then(Arc::get_mut).is_none_or(|pm| pm.width() != side || pm.height() != side) {
+        *slot = Some(Arc::new(Pixmap::new(side, side)?));
+    }
+    let pm = Arc::get_mut(slot.as_mut()?)?;
+    pm.data_mut().fill(0);
+    Some(pm)
+}
+
+/// The textured layer (`base`, moved pixel by pixel by the noise of `seed`) with `top` over it
+/// as it is, into a zeroed `side`×`side` `out` pixmap; `to_px` maps grid units to its pixels.
+#[allow(clippy::too_many_arguments)]
+/// The hash of these items on a `side` canvas: a settled layer is reused only for the same.
+fn items_hash(items: &[Item<'_>], side: usize) -> u64 {
+    let mut h = DefaultHasher::new();
+    side.hash(&mut h);
+    for it in items {
+        it.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Rasters a frame into `out`: the base items (the first `settled` of them unchanged since
+/// earlier frames) through the crunchy displacement, then the top items. `frame` is the boil
+/// frame (0: the clean drawing).
+#[allow(clippy::too_many_arguments)]
+fn raster_pixmap_into(
+    base: &[Item<'_>],
+    settled: usize,
+    top: &[Item<'_>],
+    side: usize,
+    to_px: &Affine,
+    kp: f32,
+    frame: usize,
+    scratch: &mut Scratch,
+    out: &mut Pixmap,
+) -> Option<()> {
+    if !base.is_empty() {
+        let settled = settled.min(base.len());
+        let ink = clear_or_new_arc_pixmap(&mut scratch.ink, side as u32)?;
+        let _s = crate::perf::Span::new("d_strokes");
+        // The settled strokes this boil frame already has, if they are still the leading ones.
+        let slot = &mut scratch.layers[frame.min(VARIANTS)];
+        let reuse = slot
+            .as_ref()
+            .filter(|(n, h, pm)| *n <= settled && pm.width() as usize == side && items_hash(&base[..*n], side) == *h)
+            .map(|(n, _, pm)| {
+                ink.data_mut().copy_from_slice(pm.data());
+                *n
+            })
+            .unwrap_or(0);
+        for it in &base[reuse..settled] {
+            it.draw(ink);
+        }
+        if settled > reuse {
+            *slot = Some((settled, items_hash(&base[..settled], side), Arc::new(ink.clone())));
+        }
+        for it in &base[settled..] {
+            it.draw(ink);
+        }
+        drop(_s);
+        let _s = crate::perf::Span::new("d_displace");
+        // The web's `feDisplacementMap`: each pixel comes from up to CRUNCH/2 units away, read
+        // whole (no blending), which is what makes the edges crunchy.
+        let map = displace_map(side, to_px.0[4], to_px.0[5], kp, frame.max(1));
+        let src = ink.pixels();
+        let dst = out.pixels_mut();
+        for (d, &s) in dst.iter_mut().zip(map.iter()) {
+            if let Some(&px) = src.get(s as usize) {
+                *d = px;
             }
         }
     }
     for it in top {
-        it.draw(&mut out);
+        it.draw(out);
     }
-    ColorImage::from_rgba_premultiplied([side, side], out.data())
+    Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_with_scratch(base: &[Item<'_>], settled: usize, top: &[Item<'_>], side: usize, to_px: &Affine, kp: f32, frame: usize, scratch: &mut Scratch) -> ColorImage {
+    let Some(mut out) = Pixmap::new(side as u32, side as u32) else {
+        return ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+    };
+    match raster_pixmap_into(base, settled, top, side, to_px, kp, frame, scratch, &mut out) {
+        Some(()) => {
+            let _s = crate::perf::Span::new("d_colorimage");
+            ColorImage::from_rgba_premultiplied([side, side], out.data())
+        }
+        None => ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
+    }
+}
+
+#[cfg(test)]
+fn raster(base: &[Item<'_>], top: &[Item<'_>], side: usize, to_px: &Affine, kp: f32, frame: usize) -> ColorImage {
+    raster_with_scratch(base, 0, top, side, to_px, kp, frame, &mut Scratch::default())
 }
 
 /// A floating part on its own, `kq` pixels per grid unit, and the grid box the picture covers.
@@ -878,6 +1249,11 @@ impl Affine {
         let [a, b, c, d, ..] = self.0;
         (a * d - b * c).abs().sqrt()
     }
+
+    fn to_skia(self) -> Transform {
+        let [a, b, c, d, e, f] = self.0;
+        Transform::from_row(a, b, c, d, e, f)
+    }
 }
 
 // ---- the pictures ----
@@ -918,29 +1294,36 @@ enum Look {
     Fill { tint: Tint, delay: f32, fade: bool },
 }
 
-/// One flattened subpath: its runs (a line, a curve) in grid units.
+/// One flattened subpath: its runs (a line, a curve), deduplicated outline and length in grid units.
 #[derive(Clone, Debug)]
 struct Sub {
     runs: Vec<Vec<Pos2>>,
+    outline: Vec<Pos2>,
+    len: f32,
     closed: bool,
 }
 
 impl Sub {
-    fn len(&self) -> f32 {
-        self.runs.iter().map(|r| r.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>()).sum()
-    }
-
-    /// The outline as one polygon (for a fill).
-    fn outline(&self) -> Vec<Pos2> {
-        let mut out: Vec<Pos2> = vec![];
-        for r in &self.runs {
+    fn new(runs: Vec<Vec<Pos2>>, closed: bool) -> Self {
+        let mut outline: Vec<Pos2> = vec![];
+        for r in &runs {
             for &p in r {
-                if out.last().is_none_or(|l| l.distance_sq(p) > 1e-6) {
-                    out.push(p);
+                if outline.last().is_none_or(|l| l.distance_sq(p) > 1e-6) {
+                    outline.push(p);
                 }
             }
         }
-        out
+        let len = outline.windows(2).map(|w| w[0].distance(w[1])).sum();
+        Self { runs, outline, len, closed }
+    }
+
+    fn len(&self) -> f32 {
+        self.len
+    }
+
+    /// The outline as one polygon (for a fill or stroke).
+    fn outline(&self) -> &[Pos2] {
+        &self.outline
     }
 }
 
@@ -1136,7 +1519,7 @@ fn flatten(subs: &[RawSub]) -> Vec<Sub> {
             if s.closed && cur.distance(s.start) > 0.01 {
                 runs.push(vec![cur, s.start]);
             }
-            Sub { runs, closed: s.closed }
+            Sub::new(runs, s.closed)
         })
         .collect()
 }
@@ -1652,6 +2035,38 @@ mod tests {
     }
 
     #[test]
+    fn drawing_on_from_settled_strokes_matches_a_full_raster() {
+        // Every frame of a draw-on, boil frames and all, rastered with the strokes kept from
+        // earlier frames must be the same pixels as rastered from nothing.
+        let s = ColorScheme::baseline(false);
+        let d = Doodle::new("idle", 0, 0.0, 900.0, true).moves(Moves::WRITING);
+        let kp = 1.0;
+        let pad = (MARGIN * kp).ceil();
+        let side = (GRID * kp + 2.0 * pad).ceil() as usize + 1;
+        let to_px = Affine::scale(kp, kp).then(Affine::translate(vec2(pad, pad)));
+        let mut kept = Scratch::default();
+        let mut reused = 0;
+        let draw = f64::from(arts()[d.art].draw_ms) / 1000.0;
+        let mut t = 0.0;
+        while t < draw + 0.3 {
+            let fi = d.frame_items(side, to_px, kp, &s, t, false, true);
+            let (mut a, mut b) = (Pixmap::new(side as u32, side as u32).unwrap(), Pixmap::new(side as u32, side as u32).unwrap());
+            raster_pixmap_into(&fi.base, fi.settled, &fi.top, side, &to_px, kp, fi.frame, &mut kept, &mut a).unwrap();
+            raster_pixmap_into(&fi.base, 0, &fi.top, side, &to_px, kp, fi.frame, &mut Scratch::default(), &mut b).unwrap();
+            assert!(a.data() == b.data(), "frame at {t:.3}s differs");
+            if fi.settled > 0 {
+                reused += 1;
+            }
+            if std::env::var_os("CM_DEBUG_DOODLE").is_some() {
+                let kinds: String = fi.base.iter().map(|i| match i { Item::Ink { f, .. } => if *f >= 1.0 { 'I' } else { 'i' }, Item::Fill { .. } => 'F' }).collect();
+                eprintln!("t={t:.2} frame={} settled={}/{} {kinds}", fi.frame, fi.settled, fi.base.len());
+            }
+            t += 1.0 / 75.0;
+        }
+        assert!(reused > 20, "settled strokes were hardly ever reused: {reused}");
+    }
+
+    #[test]
     fn keyframes_ease_between_stops() {
         let v = keyframes(0.5, &[(0.0, [0.0]), (1.0, [10.0])], linear);
         assert!((v[0] - 5.0).abs() < 1e-4);
@@ -1659,5 +2074,131 @@ mod tests {
         let m = Affine::about(pos2(10.0, 0.0), Affine::rotate(std::f32::consts::PI));
         let p = m.apply(pos2(20.0, 0.0));
         assert!((p.x - 0.0).abs() < 1e-3 && p.y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn boil_schedules_at_boil_ms_and_caches_variants_across_rect_shifts() {
+        let ctx = egui::Context::default();
+        let mut d = Doodle::new("day", 0, 0.0, 900.0, true);
+        let draw_sec = f64::from(arts()[d.art].draw_ms) / 1000.0;
+        let run_at = |d: &mut Doodle, t: f64, pos: Pos2, focused: bool| -> Need {
+            let mut input = egui::RawInput {
+                time: Some(t),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                ..Default::default()
+            };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+            let mut need = Need::None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let rect = Rect::from_min_size(pos, Vec2::splat(200.0));
+                let resp = ui.allocate_rect(rect, Sense::hover());
+                d.paint(ui, rect, 1.0, &resp);
+                need = d.paint_frame(ui.painter(), rect, 1.0, t, false, focused);
+            });
+            out.textures_delta.clear();
+            need
+        };
+        // During boil after draw_ms finishes, repaint is delayed by up to BOIL_MS (not NextFrame).
+        let need = run_at(&mut d, draw_sec + 0.05, pos2(10.0, 10.0), true);
+        assert!(matches!(need, Need::In(s) if s > 0.02 && s <= BOIL_MS / 1000.0 + 1e-4), "unexpected boil need");
+        // Populate all 6 boil frames, then shift rect.min (scroll/slide) and check textures stay cached.
+        for step in 0..VARIANTS {
+            let _ = run_at(&mut d, draw_sec + 0.05 + step as f64 * (BOIL_MS / 1000.0), pos2(10.0, 10.0), true);
+        }
+        let ids_before: Vec<_> = d.cache.variants.iter().map(|v| v.as_ref().map(|(k, t)| (*k, t.id()))).collect();
+        // Settled at rest after boil_until.
+        let need_rest = run_at(&mut d, draw_sec + 2.0, pos2(17.3, 42.7), true);
+        assert!(matches!(need_rest, Need::In(s) if (s - 1.0 / 30.0).abs() < 1e-4));
+        // Shifting rect.min must not replace any cached boil variant textures.
+        let _ = run_at(&mut d, draw_sec + 2.1, pos2(17.3, 42.7), true);
+        for (i, before) in ids_before.iter().enumerate().skip(1) {
+            assert_eq!(d.cache.variants[i].as_ref().map(|(k, t)| (*k, t.id())), *before);
+        }
+        // Unfocused idle doodle (including Rest with endless Zs) must not request repaints.
+        let mut rest = Doodle::new("rest", 0, 0.0, 900.0, true).moves(Moves::RESTING);
+        let _ = run_at(&mut rest, 10.0, pos2(10.0, 10.0), false);
+        assert!(!ctx.has_requested_repaint());
+        // Reduced motion is immediately still.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(rest.paint_frame(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(200.0)), 1.0, 10.0, true, true) == Need::None);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn software_pixmap_renders_doodles_and_caches_boil_frames() {
+        prewarm();
+        let s = ColorScheme::baseline(true);
+        let mut nope = Doodle::new("nope", 0, 0.0, 1200.0, false).moves(Moves::WAGGING);
+        let pm0 = nope.pixmap_at(200, 0.9, &s, false).expect("nope pixmap");
+        assert_eq!((pm0.width(), pm0.height()), (200, 200));
+        assert!(pm0.pixels().iter().filter(|p| p.alpha() > 180).count() > 500);
+        // Second call at the exact same timestamp hits cache and stays identical.
+        let pm1 = nope.pixmap_at(200, 0.9, &s, false).expect("nope cached");
+        assert_eq!(pm0.data(), pm1.data());
+
+        // Break doodle boils across frames and stops requesting steps in reduced motion.
+        let mut brk = Doodle::new("break", 0, 0.0, 1800.0, true).moves(Moves::STEAMING);
+        let draw_sec = f64::from(arts()[brk.art].draw_ms) / 1000.0;
+        let b0 = brk.pixmap_at(168, draw_sec + 0.02, &s, false).expect("boil 0");
+        assert!(b0.pixels().iter().filter(|p| p.alpha() > 180).count() > 200);
+        assert!(brk.next_frame_secs(draw_sec + 0.02, false).is_some());
+        assert!(brk.next_frame_secs(draw_sec + 0.02, true).is_none());
+
+        // Floating sprites (hammock Zs) also render in reduced=false.
+        let mut rest = Doodle::new("rest", 0, 0.0, 900.0, false).moves(Moves::RESTING);
+        let r = rest.pixmap_at(200, 3.0, &s, false).expect("rest pixmap");
+        assert!(r.pixels().iter().filter(|p| p.alpha() > 100).count() > 300);
+    }
+
+    #[test]
+    fn draw_on_and_finite_motion_advance_at_vsync_across_75hz_frames() {
+        prewarm();
+        let s = ColorScheme::baseline(true);
+        let ctx = egui::Context::default();
+
+        // Nope (WAGGING): 13 ms apart (75 Hz) during draw-on (0.400/0.413) and wag (0.900/0.913).
+        let mut nope = Doodle::new("nope", 0, 0.0, 1200.0, false).moves(Moves::WAGGING);
+        for (t0, t1) in [(0.400, 0.413), (0.900, 0.913)] {
+            assert_eq!(nope.next_frame_secs(t0, false), Some(0.0));
+            assert_eq!(nope.next_frame_secs(t1, false), Some(0.0));
+            assert_eq!(nope.next_frame_secs(t0, true), None);
+            let p0 = nope.pixmap_at(200, t0, &s, false).expect("nope t0");
+            let p1 = nope.pixmap_at(200, t1, &s, false).expect("nope t1");
+            assert_ne!(p0.data(), p1.data(), "expected smooth VSync progression between {t0} and {t1}");
+            let p1_dup = nope.pixmap_at(200, t1, &s, false).expect("nope t1 dup");
+            assert_eq!(p1.data(), p1_dup.data());
+        }
+        // Once wag finishes, settled float steps at IDLE_STEP_SECS (not VSync).
+        assert_eq!(nope.next_frame_secs(2.5, false), Some(IDLE_STEP_SECS));
+        assert_eq!(nope.next_frame_secs(2.5, true), None);
+
+        // Break (STEAMING): 13 ms apart during draw-on (0.600/0.613) and steam (+0.100/+0.113 in same boil step).
+        let mut brk = Doodle::new("break", 0, 0.0, 1800.0, true).moves(Moves::STEAMING);
+        let draw_sec = f64::from(arts()[brk.art].draw_ms) / 1000.0;
+        for (t0, t1) in [(0.600, 0.613), (draw_sec + 0.100, draw_sec + 0.113)] {
+            assert_eq!(brk.next_frame_secs(t0, false), Some(0.0));
+            assert_eq!(brk.next_frame_secs(t1, false), Some(0.0));
+            assert_eq!(brk.next_frame_secs(t0, true), None);
+            let p0 = brk.pixmap_at(112, t0, &s, false).expect("break t0");
+            let p1 = brk.pixmap_at(112, t1, &s, false).expect("break t1");
+            assert_ne!(p0.data(), p1.data(), "expected smooth VSync progression between {t0} and {t1}");
+        }
+
+        // GPU paint_frame also requests Need::NextFrame during draw-on, Motion::Finite, and poke.
+        let mut poke_doodle = Doodle::new("day", 0, 0.0, 900.0, false);
+        poke_doodle.poke = Some(5.0);
+        assert_eq!(poke_doodle.next_frame_secs(5.1, false), Some(0.0));
+        assert_eq!(poke_doodle.next_frame_secs(5.1, true), None);
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+            assert!(nope.paint_frame(ui.painter(), rect, 1.0, 0.400, false, true) == Need::NextFrame);
+            assert!(nope.paint_frame(ui.painter(), rect, 1.0, 0.900, false, true) == Need::NextFrame);
+            assert!(nope.paint_frame(ui.painter(), rect, 1.0, 0.900, true, true) == Need::None);
+            assert!(brk.paint_frame(ui.painter(), rect, 1.0, draw_sec + 0.100, false, true) == Need::NextFrame);
+            assert!(poke_doodle.paint_frame(ui.painter(), rect, 1.0, 5.1, false, true) == Need::NextFrame);
+        });
+        out.textures_delta.clear();
     }
 }

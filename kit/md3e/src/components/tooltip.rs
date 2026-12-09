@@ -24,7 +24,7 @@ fn enabled(ctx: &egui::Context) -> bool {
 /// Shows a plain tooltip when `response` is hovered. Returns the response so
 /// calls chain: `tooltip(ui.add(button), "Next", Some("Ctrl+→"))`.
 pub fn tooltip(response: Response, text: &str, shortcut: Option<&str>) -> Response {
-    if !enabled(&response.ctx) {
+    if !enabled(&response.ctx) || (text.is_empty() && shortcut.is_none()) {
         return response;
     }
     let s = Theme::get(&response.ctx).scheme;
@@ -38,8 +38,12 @@ pub fn tooltip(response: Response, text: &str, shortcut: Option<&str>) -> Respon
     };
     let style = TypeRole::BodySmall.style();
     let rich = |t: &str, c: Color32| -> egui::WidgetText { style.rich(t, c) };
-    let mut tip = Tooltip::for_enabled(&response);
-    tip.popup = tip.popup.frame(frame);
+    // `for_widget` + `should_show_tooltip` so disabled controls also show their tooltip.
+    let mut tip = Tooltip::for_widget(&response);
+    tip.popup = tip
+        .popup
+        .frame(frame)
+        .open(Tooltip::should_show_tooltip(&response, true));
     tip.show(|ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -63,5 +67,61 @@ pub trait TooltipExt: Sized {
 impl TooltipExt for Response {
     fn md3_tooltip(self, text: &str, shortcut: Option<&str>) -> Self {
         tooltip(self, text, shortcut)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Context, Event, Id, Rect, Tooltip, pos2, vec2};
+
+    use super::*;
+    use crate::{Icon, Theme, components::{Button, IconButton}};
+
+    #[test]
+    fn disabled_widgets_show_tooltips_unless_globally_disabled() {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        crate::typography::install_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        crate::icons::install(&ctx);
+        Theme::default().install(&ctx);
+
+        let mut t = 0.0;
+        let mut step = |events: Vec<Event>, dt: f64| {
+            t += dt;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 300.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut r1 = Rect::NOTHING;
+            let mut id1 = Id::NULL;
+            let mut r2 = Rect::NOTHING;
+            let mut id2 = Id::NULL;
+            let mut out = ctx.run_ui(input, |ui| {
+                let a = ui.add(IconButton::new(Icon::Add).enabled(false).tooltip("Disabled icon").id_salt("a"));
+                r1 = a.rect;
+                id1 = a.id;
+                let b = ui.add_enabled(false, Button::new("Wait").id_salt("b")).md3_tooltip("Disabled btn", None);
+                r2 = b.rect;
+                id2 = b.id;
+            });
+            out.textures_delta.clear();
+            (r1, id1, r2, id2)
+        };
+
+        let (r1, id1, r2, id2) = step(Vec::new(), 0.05);
+        step(vec![Event::PointerMoved(r1.center())], 0.05);
+        step(Vec::new(), 1.0);
+        assert!(Tooltip::was_tooltip_open_last_frame(&ctx, id1), "disabled IconButton should open tooltip");
+
+        step(vec![Event::PointerMoved(r2.center())], 0.05);
+        step(Vec::new(), 1.0);
+        assert!(Tooltip::was_tooltip_open_last_frame(&ctx, id2), "add_enabled(false) Button should open tooltip");
+
+        set_enabled(&ctx, false);
+        step(Vec::new(), 0.05);
+        assert!(!Tooltip::was_tooltip_open_last_frame(&ctx, id2), "set_enabled(false) should hide tooltips");
     }
 }

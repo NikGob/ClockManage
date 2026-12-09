@@ -96,7 +96,7 @@ impl SideSheet {
         let screen = ctx.content_rect();
         let mut out = SheetOutput::default();
 
-        let scrim = common::scrim(ctx, self.id.with("scrim"), pres.alpha());
+        let scrim = common::scrim(ctx, self.id.with("scrim"), pres.alpha(), was_open);
         if was_open
             && (scrim.clicked() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
         {
@@ -232,7 +232,7 @@ impl BottomSheet {
         let screen = ctx.content_rect();
         let mut out = SheetOutput::default();
 
-        let scrim = common::scrim(ctx, self.id.with("scrim"), pres.alpha());
+        let scrim = common::scrim(ctx, self.id.with("scrim"), pres.alpha(), was_open);
         if was_open
             && (scrim.clicked() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
         {

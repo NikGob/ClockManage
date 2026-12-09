@@ -7,7 +7,12 @@ use egui::{
     vec2,
 };
 
-use super::{anim, button::hit_rect, common, paint, paint::Radii};
+use super::{
+    anim,
+    button::{interact, press},
+    common, paint,
+    paint::Radii,
+};
 use crate::{
     Icon, Theme, TypeRole,
     tokens::{Elevation, shape, state},
@@ -85,12 +90,7 @@ fn chip(ui: &mut Ui, spec: Spec) -> Painted {
     };
     let width = left + slot + galley.size().x + right;
     let (visual, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
-    let sense = if spec.enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let response = ui.interact(hit_rect(visual), id, sense);
+    let response = interact(ui, visual, id, spec.enabled);
 
     let mut trailing_clicked = false;
     if ui.is_rect_visible(visual) {
@@ -185,16 +185,8 @@ fn chip(ui: &mut Ui, spec: Spec) -> Painted {
             let c = pos2(visual.right() - 8.0 - ICON * 0.5, visual.center().y);
             let r = Rect::from_center_size(c, Vec2::splat(ICON));
             let hit = Rect::from_center_size(c, Vec2::splat(32.0));
-            let resp = ui.interact(
-                hit,
-                id.with("trail"),
-                if spec.enabled {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
-            );
-            trailing_clicked = resp.clicked();
+            let resp = press(ui, hit, id.with("trail"), spec.enabled, true);
+            trailing_clicked = spec.enabled && resp.clicked();
             let layer = anim::fraction(
                 &ctx,
                 id.with("trail-layer"),

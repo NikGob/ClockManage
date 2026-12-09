@@ -17,10 +17,11 @@ use egui::emath::TSTransform;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{pos2, vec2, Align, Color32, CornerRadius, Id, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder};
 use nikgob_md3e::components::checkbox::{BOX as CHECK_BOX, SIZE as CHECKBOX};
-use nikgob_md3e::components::{anim, paint, Button, Checkbox, Dialog, IconButton, Menu, MenuItem, Radii, Size, Style, TooltipExt};
+use nikgob_md3e::components::{anim, Button, Checkbox, Dialog, IconButton, Menu, MenuItem, Size, Style, TooltipExt};
 use nikgob_md3e::{over, with_opacity, Icon, Theme, TypeRole, TypeStyle};
 
 use crate::app::Ctx;
+use crate::screens::segmented::{segmented, Part};
 use crate::widgets;
 
 /// A study block grows and shrinks by this many minutes, up to [`MAX_BLOCK`].
@@ -130,87 +131,6 @@ fn line(ui: &Ui, text: &str, style: TypeStyle, max_w: f32) -> Arc<egui::Galley> 
 fn button_w(ui: &Ui, label: &str, icon: bool) -> f32 {
     let w = line(ui, label, TypeRole::LabelLarge.style(), f32::INFINITY).size().x + 2.0 * Size::S.side_padding();
     (w + if icon { Size::S.button_icon() + Size::S.gap() } else { 0.0 }).max(Size::S.height())
-}
-
-/// The web UI's segmented buttons: one outlined pill split in parts, the chosen part filled,
-/// with a check that grows in. A window too narrow for one line gets them in a grid of two
-/// columns. Returns the part clicked, if it isn't the chosen one.
-fn segmented(ui: &mut Ui, id: Id, parts: &[(String, String)], selected: usize) -> Option<usize> {
-    const H: f32 = 40.0;
-    const R: f32 = H / 2.0;
-    const CHECK: f32 = 18.0;
-    const SLOT: f32 = CHECK + 8.0;
-    let ctx = ui.ctx().clone();
-    let theme = Theme::get(&ctx);
-    let (s, motion) = (theme.scheme, theme.motion);
-    let style = TypeRole::LabelLarge.emphasized();
-    let n = parts.len();
-    let slots: Vec<f32> = (0..n).map(|i| anim::f32(&ctx, id.with(("check", i)), if i == selected { SLOT } else { 0.0 }, motion.fast_spatial).max(0.0)).collect();
-    let texts: Vec<f32> = parts.iter().map(|(l, _)| line(ui, l, style, f32::INFINITY).size().x).collect();
-    let text_sum: f32 = texts.iter().sum();
-    // Narrow: less padding first, then two rows of equal parts.
-    let avail = ui.available_width();
-    let pad = ((avail - text_sum - SLOT) / (2.0 * n as f32)).clamp(10.0, 16.0);
-    let one_row = text_sum + SLOT + 2.0 * pad * n as f32 <= avail;
-    let (cols, rows) = if one_row { (n, 1) } else { (n.div_ceil(2), 2) };
-    let cell_w = avail / cols as f32;
-    let widths: Vec<f32> = (0..n).map(|i| if one_row { 2.0 * pad + slots[i] + texts[i] } else { cell_w }).collect();
-    let total_w = if one_row { widths.iter().sum() } else { avail };
-    let (rect, _) = ui.allocate_exact_size(vec2(total_w, H * rows as f32), Sense::hover());
-    let mut picked = None;
-    let mut x = rect.left();
-    for (i, (label, tip)) in parts.iter().enumerate() {
-        let (col, row) = (i % cols, i / cols);
-        if col == 0 {
-            x = rect.left();
-        }
-        let r = Rect::from_min_size(pos2(x, rect.top() + H * row as f32), vec2(widths[i], H));
-        x += widths[i];
-        let sel = i == selected;
-        let resp = ui.interact(r, id.with(("part", i)), Sense::click());
-        let fill = anim::color(&ctx, id.with(("fill", i)), if sel { s.secondary_container } else { Color32::TRANSPARENT }, motion.fast_effects);
-        let fg = anim::color(&ctx, id.with(("fg", i)), if sel { s.on_secondary_container } else { s.on_surface }, motion.fast_effects);
-        // The outer corners of the whole shape are round, the inner ones square.
-        let (first_col, last_col) = (col == 0, col + 1 == cols || i + 1 == n);
-        let (top, bottom) = (row == 0, row + 1 == rows);
-        let corner = |a: bool, b: bool| if a && b { R } else { 0.0 };
-        let radii = Radii([corner(first_col, top), corner(last_col, top), corner(last_col, bottom), corner(first_col, bottom)]);
-        let painter = ui.painter();
-        paint::container(painter, r, radii, fill, Stroke::NONE);
-        let layer = if resp.is_pointer_button_down_on() {
-            0.10
-        } else if resp.hovered() {
-            0.08
-        } else {
-            0.0
-        };
-        let layer = anim::fraction(&ctx, id.with(("layer", i)), layer, motion.fast_effects);
-        paint::state_layer(painter, r, radii, fg, layer);
-        let g = line(ui, label, style, r.width() - 2.0 * pad - slots[i]);
-        // In a grid the check and the label stand in the middle of the cell.
-        let left = if one_row { r.left() + pad } else { r.center().x - (slots[i] + g.size().x) / 2.0 };
-        let k = (slots[i] / SLOT).clamp(0.0, 1.2);
-        if k > 0.02 {
-            let c = pos2(left + CHECK / 2.0, r.center().y);
-            Icon::Check.widget(false, fg, CHECK).paint_at(ui, Rect::from_center_size(c, egui::Vec2::splat(CHECK * k)));
-        }
-        ui.painter().galley(pos2(left + slots[i], r.center().y - g.size().y / 2.0), g, fg);
-        if col > 0 {
-            ui.painter().vline(r.left(), r.y_range(), Stroke::new(1.0, s.outline));
-        }
-        if row > 0 {
-            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, s.outline));
-        }
-        if resp.has_focus() {
-            paint::focus_ring(ui.painter(), r, radii, s.secondary);
-        }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, label));
-        if resp.md3_tooltip(tip, None).clicked() && !sel {
-            picked = Some(i);
-        }
-    }
-    paint::container(ui.painter(), rect.shrink(0.5), Radii::all(R), Color32::TRANSPARENT, Stroke::new(1.0, s.outline));
-    picked
 }
 
 /// The row's name as the web UI has it: a line under the text, dashed while it can't change.
@@ -409,11 +329,15 @@ impl Plan {
         self.switch_dialog(&ctx, c);
     }
 
-    /// Opened from the rail: today's plan, as loaded now (unsaved edits go, as in a new visit).
+    /// Opened from the rail: keep any unsaved draft on the same plan, otherwise reload Today's plan.
     pub fn entered(&mut self) {
-        self.target = Target::Today;
-        self.switch_to = None;
-        self.want = Some(true);
+        if !self.dirty() {
+            self.target = Target::Today;
+            self.switch_to = None;
+            self.want = Some(true);
+        } else {
+            self.want = Some(false);
+        }
     }
 
     /// The config changed: reload unless there are edits to this same plan.
@@ -469,6 +393,7 @@ impl Plan {
     fn push(&mut self, ctx: &egui::Context, row: Row) {
         anim::fraction_starts_at(ctx, row_id(row.uid, "in"), 0.0);
         self.rows.push(row);
+        ctx.request_repaint();
     }
 
     fn dirty(&self) -> bool {
@@ -494,13 +419,14 @@ impl Plan {
     /// Today · Full · Light · Day off.
     fn tabs(&mut self, ui: &mut Ui, c: &Ctx<'_>) {
         let mut targets = vec![Target::Today];
-        let mut parts = vec![(tr("main_today").to_owned(), tr("plan_plan_for_today_only").to_owned())];
+        let mut labels = vec![tr("main_today").to_owned()];
         for k in DayKind::ALL {
             targets.push(Target::Kind(k));
-            parts.push((k.label().to_owned(), tr!("plan_template_every_day_starts_like_this", k = k.label().to_lowercase())));
+            labels.push(k.label().to_owned());
         }
         let selected = targets.iter().position(|t| *t == self.target).unwrap_or(0);
-        if let Some(t) = segmented(ui, Id::new("cm-plan-tabs"), &parts, selected).map(|i| targets[i]) {
+        let segs: Vec<Part<'_>> = labels.iter().map(|l| Part::new(l)).collect();
+        if let Some(t) = segmented(ui, Id::new("cm-plan-tabs"), &segs, selected).and_then(|i| targets.get(i).copied()) {
             if self.dirty() {
                 self.switch_to = Some(t);
             } else {
@@ -510,17 +436,21 @@ impl Plan {
     }
 
     fn switch_dialog(&mut self, ctx: &egui::Context, c: &Ctx<'_>) {
-        let Some(t) = self.switch_to else { return };
-        let mut open = true;
+        // Keep drawing through the close animation once `switch_to` clears.
+        let shown = self.switch_to.is_some();
+        let mut open = shown;
         let out = Dialog::new("cm-plan-switch", tr("plan_not_saved"))
             .supporting(tr("plan_changes_to_this_plan_will_be"))
             .action(tr("ui_cancel"))
             .action(tr("plan_switch"))
             .show(ctx, &mut open);
+        let Some(t) = self.switch_to else { return };
         if out.action == Some(1) {
             self.switch(t, c);
+            ctx.request_repaint();
         } else if !open || out.action.is_some() || out.dismissed {
             self.switch_to = None;
+            ctx.request_repaint();
         }
     }
 
@@ -640,7 +570,22 @@ impl Plan {
         self.tops = tops;
         self.flip = false;
         let Some((i, a)) = act else { return };
-        let min = self.min_for(&self.rows[i]);
+        let Some(row) = self.rows.get(i) else { return };
+        // The buttons are drawn disabled when they can't act; check again before acting.
+        let min = self.min_for(row);
+        let taken = row.seg && !tpl && row.started;
+        let allowed = match a {
+            RowAct::Minus if row.seg => row.minutes > SEG_STEP && !taken,
+            RowAct::Minus => row.minutes > min,
+            RowAct::Plus if row.seg => row.minutes + SEG_STEP <= MAX_SEG && !taken,
+            RowAct::Plus => row.minutes + STEP <= MAX_BLOCK,
+            RowAct::Up => i > 0,
+            RowAct::Down => i + 1 < self.rows.len(),
+            RowAct::Remove => row.seg || tpl || !row.touched() || row.noise(),
+        };
+        if !allowed {
+            return;
+        }
         let r = &mut self.rows[i];
         match a {
             RowAct::Plus | RowAct::Minus => {
@@ -671,11 +616,21 @@ impl Plan {
                 }
             }
         }
+        // The bump, the slide and the fade start on the next frame, not on the next tick.
+        ctx.request_repaint();
     }
 
-    /// "Add block" and "Add segment" (a menu of the segment types).
+    /// "Add block", "Add segment" (a menu of the segment types), and a live total study-time summary.
     fn add_buttons(&mut self, ui: &mut Ui, c: &Ctx<'_>) {
         let ctx = ui.ctx().clone();
+        let s = Theme::get(&ctx).scheme;
+        let study_min: u32 = self.rows.iter().filter(|r| !r.seg).map(|r| r.minutes).sum();
+        let seg_count = self.rows.iter().filter(|r| r.seg).count();
+        let dirty = self.dirty();
+        let mut summary_text = tr!("plan_total_study", dur = widgets::dur(i64::from(study_min) * clockmanage_core::clock::MIN));
+        if seg_count > 0 {
+            summary_text.push_str(&format!(" · {}", tr!("plan_total_segments", n = seg_count)));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
             if widgets::button(ui, tr("plan_add_block"), Some(Icon::Add), Style::Outlined, Size::S, true).clicked() {
@@ -695,6 +650,26 @@ impl Plan {
                 let uid = self.new_uid();
                 let row = Row { uid, name: t.name.clone(), minutes: t.minutes, seg: true, work_ms: 0, started: false, done: false };
                 self.push(&ctx, row);
+            }
+            if !self.rows.is_empty() || dirty {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    egui::Frame::new()
+                        .fill(if dirty { s.secondary_container } else { s.surface_container_high })
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if dirty {
+                                    let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                                    ui.painter().circle_filled(dot.center(), 3.0, s.primary);
+                                }
+                                let col = if dirty { s.on_secondary_container } else { s.on_surface_variant };
+                                ui.label(TypeRole::LabelMedium.emphasized().rich(&summary_text, col));
+                            });
+                        });
+                });
             }
         });
     }
@@ -717,13 +692,22 @@ impl Plan {
         let mut save = false;
         let mut reset = false;
         if today {
-            ui.allocate_ui_with_layout(vec2(w, LINE_H), Layout::left_to_right(Align::Center), |ui| {
+            // Wrapped, the label may be taller than one line: the band grows with it.
+            let band_h = if one_line {
+                LINE_H
+            } else {
+                let mut job = TypeRole::BodyMedium.style().job(label.as_str(), Color32::PLACEHOLDER);
+                job.wrap.max_width = (w - CHECKBOX + (CHECKBOX - CHECK_BOX) / 2.0).max(1.0);
+                (ui.painter().layout_job(job).size().y + 8.0).max(LINE_H)
+            };
+            ui.allocate_ui_with_layout(vec2(w, band_h), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_height(band_h);
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // The box lines up with the rows above (its hover circle reaches out past them).
                 ui.add_space(-(CHECKBOX - CHECK_BOX) / 2.0);
                 ui.add(Checkbox::new(&mut self.save_template).label(label.clone()).id_salt("plan-tpl")).md3_tooltip(tip, None);
                 let text = if one_line { TypeRole::BodyMedium.style().rich(&label, s.on_surface) } else { TypeRole::BodyMedium.style().rich_para(&label, s.on_surface).into() };
-                let l = ui.add(egui::Label::new(text).wrap().sense(Sense::click())).md3_tooltip(tip, None);
+                let l = ui.add(egui::Label::new(text).wrap().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).md3_tooltip(tip, None);
                 if l.clicked() {
                     self.save_template = !self.save_template;
                 }
@@ -746,11 +730,14 @@ impl Plan {
                 reset = widgets::button(ui, tr("plan_reset"), None, Style::Text, Size::S, dirty && !busy).clicked();
             });
         }
-        if reset {
+        // Disabled buttons don't act; checked again here all the same.
+        if reset && dirty && !busy {
             self.load(&c.snap.view, c.cfg, true);
+            ui.ctx().request_repaint();
         }
-        if save {
+        if save && can_save && !busy {
             self.save(c);
+            ui.ctx().request_repaint();
         }
     }
 

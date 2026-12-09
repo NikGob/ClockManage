@@ -29,6 +29,7 @@ const TIP = {
   segAccess: tr('settings_while_the_segment_runs_until_its'),
   sound: tr('settings_a_ring_at_the_end_of'),
   overlay: tr('settings_a_hand_drawn_card_on_top'),
+  askWhatNow: tr('settings_offer_a_timer_10_minutes_after'),
   reminder: tr('settings_while_the_timer_waits_for_start'),
   contrast: tr('settings_inverted_colours_a_dark_pill_in'),
   phone: tr('settings_the_clockmanage_android_app_sees_the'),
@@ -333,7 +334,7 @@ export function mountSettings(root, ctx) {
             <span class="badge">${icon(sg.alarm ? 'alarm' : 'coffee')}</span>
             <div class="grow"><input class="seg-name" data-segname="${i}" value="${esc(sg.name)}" maxlength="24" aria-label="${tr('settings_segment_name')}"></div>
             ${stepper(`segments.${i}.minutes`, { min: 1, max: 240, step: 5, unit: tr('overlay_min'), label: `${tr('settings_minutes')}: ${sg.name}`, ceil: locked && sg.open_access ? sg.minutes : Infinity })}
-            <div class="sw-wrap prep-wrap" ${tipAttr('segMax')}><span class="sw-label">${tr('settings_segment_up_to')}</span>${stepper(`segments.${i}.max_min`, { min: 5, max: 240, step: 5, unit: tr('overlay_min'), label: `${tr('settings_segment_up_to')}: ${sg.name}`, ceil: locked && sg.open_access ? (sg.max_min ?? sg.minutes) : Infinity })}</div>
+            <div class="sw-wrap prep-wrap" ${tipAttr('segMax')}><span class="sw-label">${tr('settings_segment_up_to')}</span>${stepper(`segments.${i}.max_min`, { min: 5, max: 240, step: 5, unit: tr('overlay_min'), label: `${tr('settings_segment_up_to')}: ${sg.name}`, ceil: locked && sg.open_access ? (sg.max_min ?? 240) : Infinity })}</div>
             <div class="sw-wrap prep-wrap" ${tipAttr('segPrep')}><span class="sw-label">${tr('settings_getting_ready')}</span>${stepper(`segments.${i}.prep_min`, { min: 0, max: 60, step: 5, unit: tr('overlay_min'), label: `${tr('settings_getting_ready')}: ${sg.name}`, ceil: locked && sg.open_access ? (sg.prep_min ?? 0) : Infinity })}</div>
             <label class="sw-wrap"><span class="sw-label">${tr('settings_alarm')}</span>${sw(`segments.${i}.alarm`, sg.alarm, `${tr('settings_alarm')}: ${sg.name}`, 'segAlarm')}</label>
             <label class="sw-wrap"><span class="sw-label">${tr('log_access')}</span>${sw(`segments.${i}.open_access`, sg.open_access, `${tr('settings_access_during')}: ${sg.name}`, 'segAccess', locked && !sg.open_access)}</label>
@@ -349,6 +350,7 @@ export function mountSettings(root, ctx) {
         <div class="surface">
           <div class="setting"><div class="grow"><div class="t">${tr('settings_sound')}</div><div class="d">${tr('settings_end_of_work_a_break_and')}</div></div>${sw('sound', cfg.sound, tr('settings_sound'), 'sound')}</div>
           <div class="setting"><div class="grow"><div class="t">${tr('settings_cards_on_top_of_the_screen')}</div><div class="d">${tr('settings_alarm_break_nope')}</div></div>${sw('overlay', cfg.overlay, tr('settings_cards_on_top_of_the_screen'), 'overlay')}</div>
+          <div class="setting"><div class="grow"><div class="t">${tr('settings_ask_what_now')}</div><div class="d">${tr('settings_offer_a_timer_10_minutes_after')}</div></div>${sw('ask_what_now', cfg.ask_what_now, tr('settings_ask_what_now'), 'askWhatNow')}</div>
           <div class="setting"><div class="grow"><div class="t">${tr('settings_repeat_the_ring_every')}${info('reminder')}</div></div>
             ${stepper('reminder_sec', { min: 15, max: 600, step: 15, unit: tr('settings_s'), label: tr('settings_seconds_between_reminders') })}</div>
           <div class="setting col">

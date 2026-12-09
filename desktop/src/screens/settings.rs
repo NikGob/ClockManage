@@ -9,11 +9,12 @@ use std::sync::{Arc, Mutex};
 use clockmanage_backend::{app, Shared};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::Config;
-use egui::{pos2, vec2, Align, Color32, CornerRadius, Frame, Id, Label, Layout, Margin, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2};
-use nikgob_md3e::components::{Button, IconButton, Size, Style, Switch};
+use egui::{pos2, vec2, Align, Color32, CornerRadius, Frame, Id, Key, Label, Layout, Margin, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2};
+use nikgob_md3e::components::{Button, IconButton, SearchBar, Size, Style, Switch};
 use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole};
 
 use crate::app::{Ctx, Loader};
+use crate::screens::segmented::Part;
 
 mod about;
 mod alerts;
@@ -46,11 +47,17 @@ pub struct Settings {
     pwa_open: bool,
     custom_open: bool,
     picking: Option<Color32>,
+    /// When a keyboard-nudged custom colour commits to config.
+    pick_at: Option<f64>,
     /// The custom colour on the sliders: hue, how much of the most chroma there, tone. Kept so
     /// a grey colour doesn't lose its hue.
     hct: Option<[f32; 3]>,
     /// The custom colour's code as typed.
     hex: String,
+    /// Searchable IANA / UTC time zone dialog.
+    tz_picker: tz::TzPicker,
+    /// Quick section filter at the top of Settings.
+    search: String,
 }
 
 /// Saves run one after another; each sends the whole draft, so an older one that comes late is
@@ -71,6 +78,7 @@ impl Settings {
             self.draft = None;
             self.stale = false;
             self.picking = None;
+            self.pick_at = None;
         }
         if self.iphone_dirty.swap(false, Ordering::Relaxed) {
             self.iphone.reload();
@@ -85,20 +93,88 @@ impl Settings {
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.data_mut(|d| d.insert_temp(sections_id(), 0u32));
+                let _p = crate::perf::Span::new("s_head");
                 self.lock_note(ui, c);
-                self.week(ui, c, &mut cfg);
-                self.study_day(ui, c, &mut cfg);
-                self.segments(ui, c, &mut cfg);
-                self.alerts(ui, c, &mut cfg);
-                self.look(ui, c, &mut cfg);
-                self.phone(ui, c, &mut cfg);
-                self.meals(ui, c, &mut cfg);
-                self.mcp(ui, c, &mut cfg);
-                self.system(ui, c, &mut cfg);
-                self.about(ui, c, &mut cfg);
-                about::signature(ui);
+
+                // Quick settings filter (Esc clears while focused).
+                let sb = SearchBar::new("cm-settings-search")
+                    .placeholder(tr("settings_search_placeholder"))
+                    .width(w)
+                    .shortcut(false)
+                    .show(ui, &mut self.search);
+                if sb.focused && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.search.clear();
+                    sb.response.surrender_focus();
+                }
+                ui.add_space(16.0);
+
+                let q = self.search.trim().to_lowercase();
+                let matches = |keys: &[&str]| q.is_empty() || keys.iter().any(|k| k.contains(&q));
+                let mut shown = 0usize;
+
+                if matches(&["неделя", "week", "пояс", "часов", "время", "time zone", "utc", "dst", "летн", "зимн", "профил", "profile", "отпуск", "time off", "выходн", "полный", "лёгкий", "легкий", "блок"]) {
+                    let _p = crate::perf::Span::new("s_week");
+                    self.week(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["учебн", "день", "study day", "таймер", "timer", "конец", "day end", "ноч", "night", "автоблок", "autolock", "перерыв", "break", "част", "part", "обед", "lunch", "экстрен", "emergency", "фраз", "phrase", "пауза", "pause"]) {
+                    let _p = crate::perf::Span::new("s_study_day");
+                    self.study_day(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["отрез", "segment", "обед", "lunch", "сон", "nap", "прогулк", "walk", "будильн", "alarm", "доступ", "access"]) {
+                    let _p = crate::perf::Span::new("s_segments");
+                    self.segments(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["оповещ", "alert", "увед", "notif", "звук", "sound", "напомин", "remind", "карточк", "overlay", "оверлей", "что дальше", "what now", "firefox", "фаерфокс"]) {
+                    let _p = crate::perf::Span::new("s_alerts");
+                    self.alerts(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["оформл", "внешн", "look", "appearance", "цвет", "color", "colour", "тема", "theme", "тёмн", "темн", "dark", "светл", "light", "мини", "mini", "контраст", "contrast"]) {
+                    let _p = crate::perf::Span::new("s_look");
+                    self.look(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["телефон", "phone", "android", "андроид", "iphone", "айфон", "wi-fi", "wifi", "qr", "pin", "пин", "pwa"]) {
+                    let _p = crate::perf::Span::new("s_phone");
+                    self.phone(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["еда", "meals", "food", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
+                    let _p = crate::perf::Span::new("s_meals");
+                    self.meals(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["mcp", "claude", "клод", "агент", "agent", "порт", "port", "сервер", "server", "ии", "ai"]) {
+                    let _p = crate::perf::Span::new("s_mcp");
+                    self.mcp(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["систем", "system", "язык", "language", "автозапуск", "autostart", "трей", "tray", "папк", "data", "данн", "folder"]) {
+                    let _p = crate::perf::Span::new("s_system");
+                    self.system(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["о программе", "about", "верси", "version", "обновл", "update"]) {
+                    let _p = crate::perf::Span::new("s_about");
+                    self.about(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if shown == 0 {
+                    crate::widgets::muted(ui, tr("settings_search_empty"));
+                }
+                if q.is_empty() {
+                    about::signature(ui);
+                }
             });
         });
+        if let Some((new_iana, new_off)) = self.tz_picker.show(&ctx, cfg.tz.as_deref(), c.snap.meta.tz_offset_min) {
+            cfg.tz = new_iana;
+            cfg.tz_offset_min = new_off;
+            self.save(c, &cfg, None);
+        }
         self.autolock.show(&ctx, c, &cfg);
         self.draft = Some(cfg);
     }
@@ -106,6 +182,7 @@ impl Settings {
     pub fn entered(&mut self) {
         self.draft = None;
         self.edits.clear();
+        self.search.clear();
         self.iphone.reload();
     }
 
@@ -183,8 +260,8 @@ fn sections_id() -> Id {
     Id::new("cm-set-sections")
 }
 
-fn first_row_id() -> Id {
-    Id::new("cm-set-first-row")
+fn row_index_id() -> Id {
+    Id::new("cm-set-row-index")
 }
 
 /// The primary colour mixed into a surface: the web UI's `--tint-soft` (9 %) and
@@ -196,6 +273,7 @@ fn tint(s: &ColorScheme, strong: bool) -> Color32 {
 /// A group of settings: its heading, a line about it and its rows on one surface, a thin line
 /// between the rows.
 fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnce(&mut Ui)) {
+    let _hp = crate::perf::Span::new("h_section_hdr");
     let s = Theme::get(ui.ctx()).scheme;
     let n = ui.data_mut(|d| {
         let n = d.get_temp_mut_or(sections_id(), 0u32);
@@ -217,8 +295,8 @@ fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnc
     Frame::new().fill(s.surface_container_low).corner_radius(28).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.data_mut(|d| d.insert_temp(first_row_id(), true));
-        add(ui);
+        ui.data_mut(|d| d.insert_temp(row_index_id(), 0u32));
+        ui.push_id(("cm-set-sec", n), add);
     });
 }
 
@@ -226,16 +304,20 @@ fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnc
 /// (`sub`), the indent with a guide line.
 fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let s = Theme::get(ui.ctx()).scheme;
-    let first = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(first_row_id(), true), false));
+    let idx = ui.data_mut(|d| {
+        let n = d.get_temp_mut_or(row_index_id(), 0u32);
+        *n += 1;
+        *n - 1
+    });
     let across = ui.max_rect().x_range();
     let top = ui.cursor().top();
-    if !first {
+    if idx > 0 {
         ui.painter().hline(across, top + 0.5, Stroke::new(1.0, s.outline_variant));
     }
     let left = if sub { 36 } else { PAD_X as i8 };
     let out = Frame::new().inner_margin(Margin { left, right: PAD_X as i8, top: PAD_Y as i8, bottom: PAD_Y as i8 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        add(ui)
+        ui.push_id(("cm-set-item", idx), add).inner
     });
     if sub {
         let r = out.response.rect;
@@ -326,6 +408,7 @@ fn sides_min<L, R>(ui: &mut Ui, badge: Option<Badge>, min_text: f32, left: impl 
 
 /// A row's title (with the "i" of a longer explanation) and the line under it.
 fn texts(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, sub: bool) {
+    let _hp = crate::perf::Span::new("h_texts");
     let s = Theme::get(ui.ctx()).scheme;
     let (role, color) = if sub { (TypeRole::BodyMedium, s.on_surface_variant) } else { (TypeRole::BodyLarge, s.on_surface) };
     if !title.is_empty() {
@@ -367,6 +450,7 @@ fn info_inline(ui: &mut Ui, text: &str) {
 }
 
 fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
+    let _hp = crate::perf::Span::new("h_info");
     let s = Theme::get(ui.ctx()).scheme;
     let r = ui.interact(rect, ui.id().with(("cm-info", text)), Sense::hover());
     let a = if r.hovered() { 1.0 } else { 0.6 };
@@ -376,6 +460,7 @@ fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
 
 /// A tooltip that wraps (the explanations are paragraphs), shown while hovered.
 fn tip(r: &Response, text: &str) {
+    let _hp = crate::perf::Span::new("h_tip");
     if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(Id::new("md3e-tooltips"))).unwrap_or(true) {
         return;
     }
@@ -394,17 +479,19 @@ fn tip(r: &Response, text: &str) {
 /// A line of text laid out in a type style, letter spacing and all (as a label draws it), to
 /// measure or paint.
 fn galley(ui: &Ui, text: &str, style: nikgob_md3e::TypeStyle, color: Color32) -> Arc<egui::Galley> {
+    let _hp = crate::perf::Span::new("h_galley");
     ui.painter().layout_job(style.job(text, color))
 }
 
 /// A switch; `Some(new)` when flipped.
 fn switch(ui: &mut Ui, salt: &str, on: bool, label: &str, tip_text: Option<&str>, enabled: bool) -> Option<bool> {
+    let _hp = crate::perf::Span::new("h_switch");
     let mut v = on;
     let r = ui.add(Switch::new(&mut v).enabled(enabled).label(label).id_salt(("cm-set-sw", salt)));
     if let Some(t) = tip_text {
         tip(&r, t);
     }
-    (r.changed() && v != on).then_some(v)
+    (enabled && r.changed() && v != on).then_some(v)
 }
 
 /// The size of a switch.
@@ -414,13 +501,14 @@ const SWITCH: Vec2 = vec2(52.0, 32.0);
 /// `inner` is the control's size; the control is centred under the label. Returns the
 /// control's result and the label (for a tooltip).
 fn labelled<R>(ui: &mut Ui, label: &str, inner: Vec2, add: impl FnOnce(&mut Ui) -> R) -> (R, Response) {
+    let _hp = crate::perf::Span::new("h_labelled");
     let s = Theme::get(ui.ctx()).scheme;
     let galley = galley(ui, label, TypeRole::LabelMedium.emphasized(), s.on_surface_variant);
     let size = vec2(galley.size().x.max(inner.x), 16.0 + 4.0 + inner.y);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let text = Rect::from_min_size(pos2(rect.center().x - galley.size().x / 2.0, rect.top()), galley.size());
     ui.painter().galley(text.min, galley, s.on_surface_variant);
-    let label_r = ui.interact(text, ui.id().with(("cm-labelled-t", label, rect.min.x as i32)), Sense::hover());
+    let label_r = ui.interact(text, ui.id().with(("cm-labelled-t", label)), Sense::hover());
     let control = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - inner.y / 2.0), inner);
     let mut child = ui.new_child(UiBuilder::new().id_salt(("cm-labelled", label)).max_rect(control).layout(Layout::left_to_right(Align::Center)));
     (add(&mut child), label_r)
@@ -462,6 +550,7 @@ fn pill_size(value_w: f32) -> Vec2 {
 
 /// − value + on a pill (the web's `.num-step`): `(down, up)` clicked.
 fn pill(ui: &mut Ui, salt: &str, value: &str, unit: &str, value_w: f32, down: (bool, String), up: (bool, String)) -> (bool, bool) {
+    let _hp = crate::perf::Span::new("h_pill");
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, _) = ui.allocate_exact_size(pill_size(value_w), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(20), s.surface_container_highest);
@@ -511,61 +600,16 @@ fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
 /// One of a few (the theme, the language, the agent's access) as connected segments (the web's
 /// `.segmented`): `Some(picked)` after a click. Each option: value, label, tooltip, enabled.
 pub(crate) fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, opts: &[(T, &str, Option<&str>, bool)]) -> Option<T> {
-    let s = Theme::get(ui.ctx()).scheme;
-    // The colour comes with the painting: it depends on the state.
-    let galleys: Vec<_> = opts.iter().map(|(_, l, _, _)| galley(ui, l, TypeRole::LabelLarge.emphasized(), Color32::PLACEHOLDER)).collect();
-    // In a narrow window the segments get less padding and no check mark.
-    let natural: f32 = opts.iter().zip(&galleys).map(|((v, ..), g)| 32.0 + g.size().x + if *v == cur { 26.0 } else { 0.0 }).sum();
-    let compact = natural > ui.available_width();
-    let (pad, check) = if compact { (10.0, 0.0) } else { (16.0, 18.0 + 8.0) };
-    let widths: Vec<f32> = opts.iter().zip(&galleys).map(|((v, ..), g)| 2.0 * pad + g.size().x + if *v == cur { check } else { 0.0 }).collect();
-    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), 40.0), Sense::hover());
-    let p = ui.painter().clone();
-    let n = opts.len();
-    let mut out = None;
-    let mut x = rect.left();
-    for (i, ((v, _, tip_text, enabled), g)) in opts.iter().zip(galleys).enumerate() {
-        let seg = Rect::from_min_size(pos2(x, rect.top()), vec2(widths[i], 40.0));
-        x += widths[i];
-        let (l, r) = (if i == 0 { 20 } else { 0 }, if i + 1 == n { 20 } else { 0 });
-        let radius = CornerRadius { nw: l, sw: l, ne: r, se: r };
-        let resp = ui.interact(seg, ui.id().with(("cm-seg", salt, i)), if *enabled { Sense::click() } else { Sense::hover() });
-        let on = *v == cur;
-        if on {
-            p.rect_filled(seg, radius, s.secondary_container);
-        }
-        let fg = if !*enabled {
-            s.on_surface.gamma_multiply(0.38)
-        } else if on {
-            s.on_secondary_container
-        } else {
-            s.on_surface
-        };
-        if *enabled && resp.hovered() {
-            p.rect_filled(seg, radius, fg.gamma_multiply(if resp.is_pointer_button_down_on() { 0.1 } else { 0.08 }));
-        }
-        if i > 0 {
-            p.vline(seg.left(), seg.y_range(), Stroke::new(1.0, s.outline));
-        }
-        let mut tx = seg.left() + pad;
-        if on && !compact {
-            Icon::Check.widget(false, fg, 18.0).paint_at(ui, Rect::from_min_size(pos2(tx, seg.center().y - 9.0), vec2(18.0, 18.0)));
-            tx += check;
-        }
-        p.galley(pos2(tx, seg.center().y - g.size().y / 2.0), g, fg);
-        if let Some(t) = tip_text {
-            tip(&resp, t);
-        }
-        if resp.clicked() && *enabled && !on {
-            out = Some(*v);
-        }
-    }
-    p.rect_stroke(rect, CornerRadius::same(20), Stroke::new(1.0, s.outline), egui::StrokeKind::Inside);
-    out
+    let parts: Vec<Part<'_>> = opts.iter().map(|(_, l, t, on)| Part::new(l).tip(*t).enabled(*on)).collect();
+    // No option picked (a value none of them has): none is filled.
+    let sel = opts.iter().position(|(v, ..)| *v == cur).unwrap_or(usize::MAX);
+    let id = ui.id().with(("cm-seg", salt));
+    crate::screens::segmented::segmented(ui, id, &parts, sel).and_then(|i| opts.get(i)).map(|(v, ..)| *v)
 }
 
 /// A labelled button (the right side of a row, the dialogs' extras).
 fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool) -> Response {
+    let _hp = crate::perf::Span::new("h_btn");
     let mut b = Button::new(label).style(style).size(Size::S).enabled(enabled);
     if let Some(i) = icon {
         b = b.icon(i);
@@ -578,6 +622,7 @@ fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool
 fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Icon>, enabled: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, frame) = ui.allocate_exact_size(vec2(width, 40.0), if enabled { Sense::click() } else { Sense::hover() });
+    let frame = if enabled { frame.on_hover_cursor(egui::CursorIcon::Text) } else { frame };
     if enabled && frame.clicked() {
         ui.memory_mut(|m| m.request_focus(id));
     }
