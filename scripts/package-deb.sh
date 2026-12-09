@@ -56,7 +56,8 @@ fi
 libs=$(ldd "$bin" | awk '/=> \// { print $3 }')
 pkgs=$(dpkg -S $libs 2>/dev/null | cut -d: -f1 | sed 's/^[[:space:]]*//' | sort -u |
   grep -Ev '^(libc6|libgcc-s1|libstdc\+\+6)$' | paste -sd, - || true)
-depends="pkexec | policykit-1"
+# winit and glow load these with dlopen, so ldd does not put them in Depends.
+depends="pkexec | policykit-1, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1"
 [ -n "$pkgs" ] && depends="$depends, $pkgs"
 
 cat > "$stage/DEBIAN/control" <<EOF

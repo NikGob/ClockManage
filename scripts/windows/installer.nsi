@@ -76,12 +76,14 @@ Section "Install"
   Pop $0
   Sleep 800
 
+  ; Paths are relative to the stage folder: package-windows.ps1 runs makensis /NOCD from there.
+  ; A ${STAGE}/... path is a File option, not a folder, so the compiler finds nothing.
   SetOutPath $INSTDIR
-  File "${STAGE}/clockmanage.exe"
-  File "${STAGE}/cm-guard.exe"
+  File "clockmanage.exe"
+  File "cm-guard.exe"
   SetOutPath "$INSTDIR\resources\android"
-  File "${STAGE}/resources/android/ClockManage-android.apk"
-  File "${STAGE}/resources/android/apk.json"
+  File "resources\android\ClockManage-android.apk"
+  File "resources\android\apk.json"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\clockmanage.exe"

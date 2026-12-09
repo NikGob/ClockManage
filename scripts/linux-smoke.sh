@@ -57,7 +57,8 @@ echo "== the app, headless, over MCP"
 data=${XDG_DATA_HOME:-$HOME/.local/share}/com.nikgob.clockmanage
 rm -rf "$data"
 log=$(mktemp)
-dbus-run-session -- xvfb-run -a clockmanage --background >"$log" 2>&1 &
+# xvfb has no GPU. glow loads GL itself; software rendering is the one that exists here.
+LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a clockmanage --background >"$log" 2>&1 &
 trap 'pkill -x clockmanage || true; echo "--- app output"; cat "$log"' EXIT
 port=
 for _ in $(seq 60); do

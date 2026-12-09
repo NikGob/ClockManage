@@ -35,6 +35,12 @@ if (-not $makensis) {
 
 $stageArg = ($stage -replace '\\', '/')
 $outArg = ($out -replace '\\', '/')
-& $makensis "/DVER=$ver" "/DSTAGE=$stageArg" "/DOUT=$outArg" (Join-Path $root "scripts\windows\installer.nsi")
+# /NOCD: File looks in this folder. Forward slashes in a File path are options, so the names stay relative.
+Push-Location $stage
+try {
+    & $makensis "/NOCD" "/DVER=$ver" "/DSTAGE=$stageArg" "/DOUT=$outArg" (Join-Path $root "scripts\windows\installer.nsi")
+} finally {
+    Pop-Location
+}
 if ($LASTEXITCODE -ne 0) { throw "makensis failed: $LASTEXITCODE" }
 Write-Output $out
