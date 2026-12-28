@@ -48,7 +48,7 @@ const cfg = {
     agent: q.get('agent') || 'claude', agent_cmd: '',
   },
   // ?paired=0 previews it without an iPhone.
-  iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', down: '' }, subscription: null, relay_seen: 0 },
+  iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', up_id: '', down: '' }, subscription: null },
   appearance: { seed: q.get('seed') || '#2E7D32', mode: q.get('mode') || 'system', variant: q.get('variant') || 'fidelity', mini_contrast: q.get('contrast') === '1' },
 };
 let kind = q.get('kind') || (q.get('off') === '1' ? 'off' : 'full');

@@ -1809,7 +1809,7 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         }
         // The iPhone link and the push keys change only through pairing.
         let i = &g.cfg.iphone;
-        (cfg.iphone.link, cfg.iphone.subscription, cfg.iphone.vapid_key, cfg.iphone.relay_seen) = (i.link.clone(), i.subscription.clone(), i.vapid_key.clone(), i.relay_seen);
+        (cfg.iphone.link, cfg.iphone.subscription, cfg.iphone.vapid_key) = (i.link.clone(), i.subscription.clone(), i.vapid_key.clone());
         if cfg.tz.is_some() {
             cfg.tz_offset_min = cfg.tz_offset_at(now);
         }

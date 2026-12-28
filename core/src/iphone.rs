@@ -1,4 +1,4 @@
-//! The paired iPhone web app (`pwa/`): where it is hosted and the encrypted ntfy.sh link to it.
+//! The paired iPhone web app (`pwa/`): where it is hosted and the encrypted link to it.
 //! It shows the day (the timer and the plan) and, while Meals is on, the meal picks. Nothing on
 //! the iPhone is blocked: a web app can't close other apps.
 
@@ -21,13 +21,11 @@ pub struct Iphone {
     pub vapid_key: String,
     pub link: Option<Link>,
     pub subscription: Option<Subscription>,
-    /// ntfy time of the last phone message applied.
-    pub relay_seen: i64,
 }
 
 impl Default for Iphone {
     fn default() -> Self {
-        Self { pwa_url: DEFAULT_PWA.into(), vapid_key: String::new(), link: None, subscription: None, relay_seen: 0 }
+        Self { pwa_url: DEFAULT_PWA.into(), vapid_key: String::new(), link: None, subscription: None }
     }
 }
 
@@ -35,6 +33,10 @@ impl Iphone {
     pub fn normalize(&mut self) {
         if self.pwa_url.trim().is_empty() || self.pwa_url == OLD_DEFAULT_PWA {
             self.pwa_url = DEFAULT_PWA.into();
+        }
+        // Up to 0.7.0 the way up was an ntfy.sh topic.
+        if let Some(link) = self.link.as_mut().filter(|l| !l.up.starts_with("https://")) {
+            link.up.clear();
         }
     }
 }

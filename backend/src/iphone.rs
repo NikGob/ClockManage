@@ -1,11 +1,13 @@
 //! The paired iPhone web app (`pwa/`), whether Meals is on or off: pairing, Web Push out, and the
-//! ntfy.sh relay both ways (end-to-end sealed, `clockmanage_core::relay`). Down go the day (the
-//! timer and the plan), the diet and the picks; up come its push subscription and, while Meals is
-//! on, a pick asked for and diet edits. Its thread starts once an iPhone is linked.
+//! end-to-end sealed messages both ways (`clockmanage_core::relay`). Down through ntfy.sh go the
+//! day (the timer and the plan), the diet and the picks; up through `crate::inbox` come its push
+//! subscription and, while Meals is on, a pick asked for and diet edits. Its thread starts once an
+//! iPhone is linked.
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clockmanage_core::clock::{self, Ts};
 use clockmanage_core::i18n::tr;
@@ -18,6 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::app::Shared;
+use crate::inbox::Inbox;
 
 const PAIR_MS: Ts = 10 * 60_000;
 const VAPID_SUBJECT: &str = "https://github.com/NikGob/ClockManage";
@@ -25,11 +28,15 @@ const VAPID_SUBJECT: &str = "https://github.com/NikGob/ClockManage";
 const DAY_REFRESH_MS: Ts = 10 * 3_600_000;
 /// A change of the day waits this long, so a few quick presses go out as one message.
 const DAY_SETTLE_MS: Ts = 3_000;
+/// The longest wait before the line up is tried again.
+const LINE_WAIT: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub struct IphoneRt {
     pairing: Option<(String, Ts)>,
     error: Option<String>,
+    /// Why the line up from the web app can't be opened.
+    line_error: Option<String>,
     /// The day last sent: (version, Meals on, when), and a change seen but not sent yet.
     day_sent: Option<(String, bool, Ts)>,
     day_seen: Option<(String, Ts)>,
@@ -91,21 +98,21 @@ pub fn wake(shared: &Arc<Shared>) {
 
 fn start(shared: Arc<Shared>) -> Thread {
     let handle = std::thread::Builder::new().name("iphone".into()).spawn(move || {
-        let mut last_poll: Ts = 0;
+        let mut line = Line::default();
+        let mut last_diet: Ts = 0;
         loop {
             if shared.lock().cfg.iphone.link.is_none() {
                 rt(&shared).pairing = None;
+                line = Line::default();
                 std::thread::park();
                 continue;
             }
             std::thread::park_timeout(Duration::from_secs(2));
             let now = clock::now_ts();
             let pairing = rt(&shared).pairing.is_some();
-            if now - last_poll >= if pairing { 5_000 } else { 15_000 } {
-                last_poll = now;
-                if let Err(e) = poll(&shared) {
-                    eprintln!("iphone relay: {e}");
-                }
+            listen(&shared, &mut line);
+            if now - last_diet >= if pairing { 5_000 } else { 15_000 } {
+                last_diet = now;
                 crate::meals::publish_diet(&shared, now);
             }
             publish_day(&shared, now);
@@ -130,7 +137,7 @@ pub fn view(shared: &Shared) -> IphoneView {
     IphoneView {
         paired,
         linked,
-        error: r.error.clone(),
+        error: r.error.clone().or_else(|| r.line_error.clone().filter(|_| linked)),
         pairing: r.pairing.as_ref().map(|(code, until)| {
             let url = format!("{url_base}?pair={}", code.replace('-', ""));
             PairView { code: code.clone(), qr: qr_svg(&url), url, until: *until }
@@ -210,7 +217,6 @@ pub fn pair(shared: &Arc<Shared>) -> Result<PairView, String> {
     save_cfg(shared, |i| {
         i.link = Some(l);
         i.subscription = None;
-        i.relay_seen = clock::now_ts() / 1000;
     });
     {
         let mut r = rt(shared);
@@ -244,11 +250,12 @@ pub fn unpair(shared: &Shared) {
 }
 
 /// What the web app shows of the day: the timer's timeline and the plan, in the PC's language.
-/// Nothing on the iPhone is blocked, so the lock and the block lists stay home.
+/// Nothing on the iPhone is blocked, so the lock and the block lists stay home. With it goes the
+/// address the web app sends to, so a phone paired long ago learns a new one.
 fn day_message(shared: &Shared, now: Ts) -> (String, bool, Value) {
-    let (snap, meals) = {
+    let (snap, meals, up) = {
         let g = shared.lock();
-        (phone::snapshot(&g.day, &g.cfg, now), g.cfg.meals.enabled)
+        (phone::snapshot(&g.day, &g.cfg, now), g.cfg.meals.enabled, g.cfg.iphone.link.as_ref().map(|l| l.up.clone()).unwrap_or_default())
     };
     let mut day = json!(snap);
     if let Some(o) = day.as_object_mut() {
@@ -258,8 +265,8 @@ fn day_message(shared: &Shared, now: Ts) -> (String, bool, Value) {
     }
     // The PC's colours, as the Android app gets them: the web app looks the same.
     let theme = shared.phone_theme.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let msg = json!({ "t": "day", "day": day, "meals": meals, "pc": crate::system::pc_name(), "theme": theme });
-    (snap.version, meals, msg)
+    let msg = json!({ "t": "day", "day": day, "meals": meals, "pc": crate::system::pc_name(), "theme": theme, "up": up });
+    (format!("{} {up}", snap.version), meals, msg)
 }
 
 /// Sends the day when it changed (and settled a moment), and every 10 hours.
@@ -293,42 +300,97 @@ fn publish_day(shared: &Shared, now: Ts) {
     }
 }
 
-/// Applies what the web app sent: its push subscription; while Meals is on, a pick and the diet.
-fn poll(shared: &Arc<Shared>) -> Result<(), String> {
-    let Some((link, key)) = link(shared) else { return Ok(()) };
-    let seen = shared.lock().cfg.iphone.relay_seen;
-    let text = crate::meals::http().get(format!("{NTFY}/{}/json?poll=1&since=12h", link.up)).timeout(Duration::from_secs(25)).send().and_then(|r| r.text()).map_err(|e| e.to_string())?;
-    let bodies: Vec<(i64, String)> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["event"] == "message")
-        .filter_map(|v| Some((v["time"].as_i64()?, v["message"].as_str()?.to_string())))
-        .collect();
-    for (time, sealed) in relay::assemble(&bodies) {
-        if time <= seen {
-            continue;
-        }
-        let msg: Option<Value> = relay::open(&key, &sealed).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        save_cfg(shared, |i| i.relay_seen = time);
-        let Some(msg) = msg else { continue };
-        if msg["t"].as_str() == Some("sub") {
-            let Ok(sub) = serde_json::from_value::<Subscription>(msg["sub"].clone()) else { continue };
-            save_cfg(shared, |i| i.subscription = Some(sub));
-            rt(shared).pairing = None;
+/// The line up from the web app and what has come through it so far.
+#[derive(Default)]
+struct Line {
+    /// The key of the link it is for.
+    key: Vec<u8>,
+    inbox: Option<Inbox>,
+    parts: relay::Parts,
+    /// When the phone wrote the last message of each kind.
+    written: HashMap<String, i64>,
+    /// When it was last opened (or that failed), and how long after that to try again.
+    tried: Option<Instant>,
+    wait: Duration,
+}
+
+/// Applies what the web app sent since the last look; opens the line first when there is none.
+fn listen(shared: &Arc<Shared>, line: &mut Line) {
+    let Some((link, key)) = link(shared) else { return };
+    if line.key != key {
+        *line = Line { key, ..Line::default() }; // another pairing, with an address of its own
+    }
+    if line.inbox.is_none() && line.tried.is_none_or(|t| t.elapsed() >= line.wait) {
+        line.tried = Some(Instant::now());
+        // Out of reach for minutes, not only for a moment: the phone gets another address.
+        let other = link.up.is_empty() || line.wait == LINE_WAIT;
+        line.wait = (line.wait * 2).clamp(Duration::from_secs(5), LINE_WAIT); // as Firefox does it
+        let opened = Inbox::open(&link.up, &link.up_id, other);
+        let error = opened.as_ref().err().map(|e| tr!("iphone_the_pc_cant_get_what_the", error = e));
+        line.inbox = opened.ok();
+        let mut r = rt(shared);
+        if r.line_error != error {
+            r.line_error = error;
+            drop(r);
             emit(shared);
-            let title = tr("meals_iphone_connected");
-            let body = tr("iphone_it_shows_the_day_now_the");
-            shared.notify(title, body);
-            let hello = json!({ "title": title, "body": body }).to_string();
-            if let Err(e) = push(shared, &hello) {
-                rt(shared).error = Some(e);
-                emit(shared);
-            }
-        } else {
-            crate::meals::from_phone(shared, &msg);
         }
     }
-    Ok(())
+    let Some(inbox) = &mut line.inbox else { return };
+    let taken = inbox.take(|body| {
+        if let Some(sealed) = line.parts.add(body) {
+            apply(shared, &line.key, &sealed, &mut line.written);
+        }
+    });
+    if (&inbox.address, &inbox.id) != (&link.up, &link.up_id) {
+        save_cfg(shared, |i| {
+            // Not into a link made in the meantime: that one gets an address of its own.
+            if let Some(l) = i.link.as_mut().filter(|l| l.key == link.key) {
+                (l.up, l.up_id) = (inbox.address.clone(), inbox.id.clone());
+            }
+        });
+    }
+    if let Err(e) = taken {
+        eprintln!("iphone relay: {e}");
+        line.inbox = None;
+    } else if line.tried.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+        line.wait = Duration::ZERO; // it held: once it breaks, a new one at once
+    }
+}
+
+/// One sent while the PC slept can come minutes after a newer one of its kind: the older doesn't
+/// win. A time still to come is a clock set wrong, and mustn't shut out what is sent later.
+fn in_order(written: &mut HashMap<String, i64>, msg: &Value, now: Ts) -> bool {
+    let at = msg["at"].as_i64().unwrap_or(0).min(now);
+    let last = written.entry(msg["t"].to_string()).or_default();
+    let in_order = at >= *last;
+    *last = at.max(*last);
+    in_order
+}
+
+/// Applies one message: the web app's push subscription; while Meals is on, a pick and the diet.
+fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<String, i64>) {
+    let msg: Option<Value> = relay::open(key, sealed).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let Some(msg) = msg.filter(|m| in_order(written, m, clock::now_ts())) else { return };
+    if msg["t"] == "sub" {
+        let Ok(sub) = serde_json::from_value::<Subscription>(msg["sub"].clone()) else { return };
+        // The web app sends it again when the PC's address changes.
+        if shared.lock().cfg.iphone.subscription.as_ref() == Some(&sub) {
+            return;
+        }
+        save_cfg(shared, |i| i.subscription = Some(sub));
+        rt(shared).pairing = None;
+        emit(shared);
+        let title = tr("meals_iphone_connected");
+        let body = tr("iphone_it_shows_the_day_now_the");
+        shared.notify(title, body);
+        let hello = json!({ "title": title, "body": body }).to_string();
+        if let Err(e) = push(shared, &hello) {
+            rt(shared).error = Some(e);
+            emit(shared);
+        }
+    } else {
+        crate::meals::from_phone(shared, &msg);
+    }
 }
 
 // ---- what the windows ask for ----
@@ -343,4 +405,20 @@ pub fn iphone_pair(s: &Arc<Shared>) -> Result<PairView, String> {
 
 pub fn iphone_unpair(s: &Arc<Shared>) {
     unpair(s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_message_doesnt_win() {
+        let mut written = HashMap::new();
+        let mut comes = |t: &str, at: Ts| in_order(&mut written, &json!({ "t": t, "at": at }), 1_000);
+        assert!(comes("diet", 500));
+        assert!(!comes("diet", 400));
+        assert!(comes("pick", 400), "another kind");
+        assert!(comes("diet", 90_000), "from a clock set wrong");
+        assert!(comes("diet", 1_000), "and set right again");
+    }
 }

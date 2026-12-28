@@ -682,7 +682,7 @@ impl Config {
     /// An iPhone paired before 0.7 (under `meals`) stays paired: its link moves to `iphone`.
     fn migrate_iphone(&mut self) {
         let m = &mut self.meals;
-        let (url, key, link, sub, seen) = (m.old_pwa_url.take(), m.old_vapid_key.take(), m.old_link.take(), m.old_subscription.take(), m.old_relay_seen.take());
+        let (url, key, link, sub) = (m.old_pwa_url.take(), m.old_vapid_key.take(), m.old_link.take(), m.old_subscription.take());
         let to = &mut self.iphone;
         if let Some(u) = url.filter(|u| !u.trim().is_empty()) {
             to.pwa_url = u;
@@ -693,7 +693,7 @@ impl Config {
         if link.is_none() || to.link.is_some() {
             return;
         }
-        (to.link, to.subscription, to.relay_seen) = (link, sub, seen.unwrap_or(0));
+        (to.link, to.subscription) = (link, sub);
     }
 
     fn normalize_time_off(&mut self) {
@@ -1456,12 +1456,17 @@ mod tests {
 
     #[test]
     fn an_iphone_paired_under_meals_stays_paired() {
-        let old = serde_json::json!({ "meals": { "enabled": false, "pwa_url": "https://example.org/cm/", "vapid_key": "k", "link": { "up": "u", "down": "d", "key": "s" }, "relay_seen": 7 } });
+        let old = serde_json::json!({ "meals": { "enabled": false, "pwa_url": "https://example.org/cm/", "vapid_key": "k", "link": { "up": "u", "down": "d", "key": "s" } } });
         let mut c: Config = serde_json::from_value(old).unwrap();
         c.normalize();
+        // The old way up, an ntfy.sh topic, is of no use any more.
         let link = c.iphone.link.as_ref().unwrap();
-        assert_eq!((link.up.as_str(), link.down.as_str(), c.iphone.vapid_key.as_str(), c.iphone.relay_seen), ("u", "d", "k", 7));
+        assert_eq!((link.up.as_str(), link.down.as_str(), link.key.as_str(), c.iphone.vapid_key.as_str()), ("", "d", "s", "k"));
         assert_eq!(c.iphone.pwa_url, "https://example.org/cm/");
+        // The address the PC has now stays.
+        c.iphone.link.as_mut().unwrap().up = "https://push/1".into();
+        c.normalize();
+        assert_eq!(c.iphone.link.as_ref().unwrap().up, "https://push/1");
         // Saved under `iphone` only.
         let v = serde_json::to_value(&c).unwrap();
         assert!(v["meals"].get("link").is_none() && v["meals"].get("pwa_url").is_none());

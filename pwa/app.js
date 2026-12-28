@@ -1,6 +1,8 @@
 // The iPhone side of ClockManage: pair with the PC through ntfy.sh, show the day (the timer and
 // the plan) the PC sends, and while Meals is on take pushes, show the picks, ask for a pick and
 // edit the diet. Pages under a bottom bar, like the Android app; nothing here blocks anything.
+// What it sends goes to the address the PC tells it (backend/src/inbox.rs): ntfy.sh takes no
+// messages from web pages of other sites.
 // Same sealing as core/src/relay.rs: AES-256-GCM, base64url(nonce ‖ ct).
 const NTFY = 'https://ntfy.sh';
 const PART = 3000;
@@ -95,16 +97,27 @@ async function open(raw, sealed) {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
-// ---- ntfy ----
-async function post(topic, sealed) {
+// ---- to the PC ----
+/** Seals a message and sends it to the PC's address; it waits there while the PC is off. */
+async function send(msg) {
+  const { link } = load();
+  // No address yet, or (404, 410) one the service has dropped: the PC's next day brings a new one.
+  const gone = () => new Error(tr('pwa_clockmanage_on_the_pc_has'));
+  if (!link.up.startsWith('https:')) throw gone();
+  const sealed = await seal(unb64(link.key), { ...msg, at: pcNow() });
+  // Mozilla's service takes only bodies that say they are Web Push (what is inside it neither checks
+  // nor can read), an ntfy server may refuse just those.
+  const headers = link.up.includes('.mozilla.com/') ? { TTL: '604800', 'Content-Encoding': 'aes128gcm' } : {};
   const id = hex(crypto.getRandomValues(new Uint8Array(4)));
   const n = Math.ceil(sealed.length / PART);
   for (let i = 0; i < n; i++) {
-    const res = await fetch(`${NTFY}/${topic}`, { method: 'POST', body: `${id}:${i}/${n}:${sealed.slice(i * PART, (i + 1) * PART)}` });
-    if (!res.ok) throw new Error(`ntfy ${res.status}`);
+    const res = await fetch(link.up, { method: 'POST', headers, body: `${id}:${i}/${n}:${sealed.slice(i * PART, (i + 1) * PART)}` });
+    if (res.status === 404 || res.status === 410) throw gone();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
   }
 }
 
+// ---- ntfy ----
 /** Adds one ntfy message (a part `id:i/n:body`) to `groups`; the whole sealed text once every part is in. */
 function addPart(groups, m) {
   if (m?.event !== 'message') return null;
@@ -636,7 +649,7 @@ function renderMeals(s) {
       <div class="row"><button class="btn" id="save">${tr('meals_save_the_diet')}</button></div></details>`;
   page.querySelectorAll('[data-kind]').forEach((b) => { b.onclick = async () => {
     try {
-      await post(s.link.up, await seal(unb64(s.link.key), { t: 'pick', kind: b.dataset.kind }));
+      await send({ t: 'pick', kind: b.dataset.kind });
       renderMeals(store({ pending: { kind: b.dataset.kind, at: Date.now() } }));
     } catch (e) { toast(tr('pwa_couldnt_send', { error: e.message })); }
   }; });
@@ -648,8 +661,9 @@ function renderMeals(s) {
   page.querySelector('#save').onclick = async () => {
     const text = page.querySelector('#diet').value.trim();
     try {
-      await post(s.link.up, await seal(unb64(s.link.key), { t: 'diet', text, at: Date.now() }));
-      store({ diet: { text, at: Date.now() } });
+      await send({ t: 'diet', text });
+      const { diet: had, edit } = load();
+      store({ diet: { text, at: pcNow() }, edit: { text, over: edit?.over ?? had?.text } });
       toast(tr('pwa_sent_to_the_pc_it_applies'));
     } catch (e) { toast(tr('pwa_couldnt_send', { error: e.message })); }
   };
@@ -715,6 +729,11 @@ async function connect(code) {
   }
 }
 
+async function sendSub(subscription) {
+  const sub = subscription.toJSON();
+  await send({ t: 'sub', sub: { endpoint: sub.endpoint, p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
+}
+
 async function subscribe() {
   // The permission prompt must come straight from the tap.
   const perm = await Notification.requestPermission();
@@ -722,14 +741,26 @@ async function subscribe() {
   try {
     const s = load();
     const reg = await navigator.serviceWorker.ready;
-    const sub = (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64(s.vapid) })).toJSON();
-    await post(s.link.up, await seal(unb64(s.link.key), { t: 'sub', sub: { endpoint: sub.endpoint, p256dh: sub.keys.p256dh, auth: sub.keys.auth } }));
+    await sendSub(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64(s.vapid) }));
     const next = store({ subscribed: true });
     renderMeals(next);
     renderSettings(next);
   } catch (e) {
     toast(tr('pwa_couldnt_send', { error: e.message }));
   }
+}
+
+/** The PC has another address and reads the old one no more: sends again what it may have missed
+ *  there, the subscription and a diet saved here. */
+async function sendAgain() {
+  const { moved, subscribed, edit } = load();
+  if (!moved) return;
+  try {
+    const sub = subscribed && await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+    if (sub) await sendSub(sub);
+    if (edit) await send({ t: 'diet', text: edit.text });
+    store({ moved: false });
+  } catch { /* with the next message from the PC */ }
 }
 
 // ---- what the PC sends ----
@@ -740,6 +771,7 @@ async function take(msg, time) {
   const at = time * 1000;
   if (msg.t === 'day' && msg.day?.timeline && at >= (s.day?.at || 0)) {
     store({ day: { day: msg.day, meals: msg.meals === true, pc: msg.pc || s.pc, theme: msg.theme || null, at, offset: msg.day.server_now - at } });
+    if (msg.up && s.link && msg.up !== s.link.up) store({ link: { ...s.link, up: msg.up }, moved: true });
     if (msg.day.lang && msg.day.lang !== lang) {
       await setLang(msg.day.lang);
       store({ lang });
@@ -747,7 +779,8 @@ async function take(msg, time) {
     return true;
   }
   if (msg.t === 'diet' && msg.at > (s.diet?.at || 0)) {
-    store({ diet: { text: msg.text, at: msg.at } });
+    // While it still sends the diet that was edited here, the edit hasn't reached it.
+    store({ diet: { text: msg.text, at: msg.at }, edit: msg.text === s.edit?.over ? s.edit : null });
     return true;
   }
   // A push holds 4 KB: the relay has the whole picks of the same run.
@@ -779,6 +812,7 @@ async function catchUp() {
     }
   } catch { /* offline: keep the local copies */ }
   if (changed) refresh();
+  sendAgain();
 }
 
 /** While the page is open new messages come at once. */
@@ -797,6 +831,7 @@ function listen() {
     const whole = addPart(groups, m);
     if (!whole) return;
     try { if (await take(await open(key, whole.sealed), whole.time)) refresh(); } catch { /* not ours */ }
+    sendAgain();
   };
 }
 
