@@ -99,11 +99,11 @@ impl Screens {
     }
 
     pub fn meals_changed(&mut self) {
-        self.meals.entered();
+        self.meals.changed();
     }
 
     pub fn iphone_changed(&mut self) {
         self.settings.iphone_changed();
-        self.meals.entered();
+        self.meals.changed();
     }
 }

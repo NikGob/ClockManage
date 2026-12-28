@@ -19,8 +19,7 @@
 //!   length), `ago:n` (the running phase and a pause started n minutes earlier),
 //!   `card:await|break|block|nope` (a preview of the card), `show_card:wake|prep|
 //!   segment|ask|day` (the other cards, as previews: their buttons do nothing), `mini` (the
-//!   mini timer on), `meals_wake` (the Meals thread on: it reads the picks saved in the
-//!   folder's `meals.json`).
+//!   mini timer on).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -294,11 +293,6 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
         "minutes" => app::set_segment_minutes(s, a.parse().unwrap_or(30)).map(|_| ()),
         "card" => {
             app::preview_overlay(s, a.to_owned());
-            Ok(())
-        }
-        // A preview starts without the Meals thread: this starts it, and it reads the saved picks.
-        "meals_wake" => {
-            clockmanage_backend::meals::wake(s);
             Ok(())
         }
         // The running phase (and a pause) as if it had started `a` minutes earlier: progress on

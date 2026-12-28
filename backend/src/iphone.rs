@@ -1,7 +1,8 @@
 //! The paired iPhone web app (`pwa/`), whether Meals is on or off: pairing, Web Push out, and the
 //! ntfy.sh relay both ways (end-to-end sealed, `clockmanage_core::relay`). Down go the day (the
-//! timer and the plan), the diet and the picks; up come its push subscription and, while Meals is
-//! on, a pick asked for and diet edits. Its thread starts once an iPhone is linked.
+//! timer and the plan), the diet and the shopping list; up come its push subscription and, while
+//! Meals is on, a new list asked for, marks and diet edits. Its thread starts once an iPhone is
+//! linked.
 
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
@@ -106,7 +107,7 @@ fn start(shared: Arc<Shared>) -> Thread {
                 if let Err(e) = poll(&shared) {
                     eprintln!("iphone relay: {e}");
                 }
-                crate::meals::publish_diet(&shared, now);
+                crate::meals::publish(&shared, now);
             }
             publish_day(&shared, now);
             let mut r = rt(&shared);
@@ -156,8 +157,9 @@ fn vapid_key(shared: &Shared) -> String {
     key
 }
 
-/// Sends a push to the paired iPhone; `Ok(false)` when there is none.
-pub fn push(shared: &Shared, payload: &str) -> Result<bool, String> {
+/// Sends a push to the paired iPhone; `Ok(false)` when there is none. Apple keeps it for `ttl`
+/// seconds while the iPhone is off.
+pub fn push(shared: &Shared, payload: &str, ttl: u32) -> Result<bool, String> {
     let Some(sub) = shared.lock().cfg.iphone.subscription.clone() else { return Ok(false) };
     let key = vapid_key(shared);
     let body = webpush::encrypt(&sub, payload.as_bytes()).map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e))?;
@@ -168,11 +170,11 @@ pub fn push(shared: &Shared, payload: &str) -> Result<bool, String> {
         .header("Authorization", auth)
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
-        .header("TTL", "7200")
+        .header("TTL", ttl)
         .header("Urgency", "high")
         .body(body)
         .send()
-        .map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e))?;
+        .map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e.without_url()))?;
     match res.status().as_u16() {
         200..=299 => Ok(true),
         404 | 410 => {
@@ -293,7 +295,7 @@ fn publish_day(shared: &Shared, now: Ts) {
     }
 }
 
-/// Applies what the web app sent: its push subscription; while Meals is on, a pick and the diet.
+/// Applies what the web app sent: its push subscription; while Meals is on, what steers the list and the diet.
 fn poll(shared: &Arc<Shared>) -> Result<(), String> {
     let Some((link, key)) = link(shared) else { return Ok(()) };
     let seen = shared.lock().cfg.iphone.relay_seen;
@@ -319,13 +321,13 @@ fn poll(shared: &Arc<Shared>) -> Result<(), String> {
             let title = tr("meals_iphone_connected");
             let body = tr("iphone_it_shows_the_day_now_the");
             shared.notify(title, body);
-            let hello = json!({ "title": title, "body": body }).to_string();
-            if let Err(e) = push(shared, &hello) {
+            let hello = json!({ "title": title, "body": body, "tag": "day" }).to_string();
+            if let Err(e) = push(shared, &hello, 7200) {
                 rt(shared).error = Some(e);
                 emit(shared);
             }
         } else {
-            crate::meals::from_phone(shared, &msg);
+            crate::meals::from_phone(shared, &msg, time);
         }
     }
     Ok(())

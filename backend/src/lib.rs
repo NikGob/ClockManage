@@ -30,7 +30,7 @@ pub use app::{Shared, Snapshot};
 pub enum UiEvent {
     /// The config changed (settings, plan, templates, a paired phone): read it again.
     Config,
-    /// Meals picks or their status changed.
+    /// The shopping list or a run of the agent changed.
     Meals,
     /// The iPhone link changed.
     Iphone,

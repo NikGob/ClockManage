@@ -18,8 +18,9 @@ use crate::app::Shared;
 use clockmanage_core::tr;
 
 /// Cap concurrent MCP handler threads so slow tool calls (e.g. delivery search) never stall the
-/// accept loop, while runaway clients cannot spawn unbounded threads.
-const MAX_CONCURRENT: usize = 8;
+/// accept loop, while runaway clients cannot spawn unbounded threads. Claude Code alone sends up
+/// to 10 searches at once.
+const MAX_CONCURRENT: usize = 16;
 const MAX_BODY_BYTES: usize = 1 << 20;
 
 struct SlotGuard(Arc<AtomicUsize>);

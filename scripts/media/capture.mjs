@@ -6,12 +6,12 @@
 //
 // Needs Google Chrome and ffmpeg; no npm packages (Chrome is driven over CDP). Keep the Chrome
 // profile on a short path (C:\cmp): past Windows' 260-character paths its cache storage fails,
-// and the iPhone pictures lose their picks.
+// and the iPhone pictures lose the shopping list.
 // The iPhone web app is served by this script itself, laid out as GitHub Pages serves it.
 import { launch, sleep } from './cdp.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { servePwa, PWA_PORT } from './pwa-server.mjs';
-import { demoState } from './iphone-day.mjs';
+import { demoState, phoneList } from './iphone-day.mjs';
 
 const [out, frames, profile, only] = process.argv.slice(2);
 const B = 'http://localhost:8766';
@@ -79,12 +79,12 @@ try {
   if (want('settings')) { await main('state=work&route=settings', 2500); await shot('settings'); }
   if (want('nap')) { await main('state=segment&prep=1&route=today', 2500); await shot('nap'); }
   if (want('meals')) { await main('state=work&route=meals', 2500); await shot('meals'); }
-  // The iPhone web app, paired and installed, with a made-up day and the mock's picks; ntfy.sh
-  // is never reached.
+  // The iPhone web app, paired and installed, with a made-up day and the mock's shopping list;
+  // ntfy.sh is never reached.
   const IPHONE = ['iphone-today', 'iphone-plan', 'iphone-picks', 'iphone-diet'];
   if (IPHONE.some(want)) {
     await main('state=work&route=meals', 1500);
-    const picks = await p.eval(`import('./js/mock.js').then(async (m) => JSON.stringify((await m.invoke('meals_state')).picks))`);
+    const list = JSON.stringify(phoneList(await p.eval(`import('./js/mock.js').then((m) => m.invoke('meals_state'))`)));
     const diet = JSON.parse(readFileSync('ui/locales/en.json', 'utf8')).meals_goal_a_clear_steady_mind;
     await p.cdp('Network.enable');
     await p.cdp('Network.setBlockedURLs', { urls: ['*ntfy.sh*'] });
@@ -94,7 +94,7 @@ try {
     // The day is stamped as each page opens: the timer is always 12 minutes into the part.
     const open = async (tab) => {
       const state = { ...demoState('en', Date.now(), { diet }), tab };
-      await p.eval(`localStorage.setItem('cm', ${JSON.stringify(JSON.stringify(state))}); caches.open('cm').then((c) => c.put('picks.json', new Response(${JSON.stringify(picks)}))).then(() => 1)`);
+      await p.eval(`localStorage.setItem('cm', ${JSON.stringify(JSON.stringify(state))}); caches.open('cm').then((c) => c.put('picks.json', new Response(${JSON.stringify(list)}))).then(() => 1)`);
       await p.go(`${PWA}/`, 2000);
     };
     await p.scheme('dark');

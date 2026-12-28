@@ -129,13 +129,13 @@ impl McpHost for NoHost {
     fn set_diet(&self, _: &str) -> Result<Value, String> {
         unreachable!()
     }
-    fn food_search(&self, _: Option<&str>) -> Result<Value, String> {
+    fn food_search(&self, _: Option<&str>, _: Option<&str>) -> Result<Value, String> {
         unreachable!()
     }
-    fn food_menu(&self, _: &str) -> Result<Value, String> {
+    fn get_shopping_list(&self) -> Result<Value, String> {
         unreachable!()
     }
-    fn set_meal_options(&self, _: Vec<mcp::MealPick>) -> Result<Value, String> {
+    fn set_shopping_list(&self, _: clockmanage_core::meals::Draft) -> Result<Value, String> {
         unreachable!()
     }
 }

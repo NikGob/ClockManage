@@ -693,7 +693,8 @@ fn panel(ui: &mut Ui, size: Vec2, entries: &[Entry], id: Id, highlight: Option<u
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let radii = Radii::all(shape::LARGE);
     paint::shadow(ui.painter(), rect, radii, Elevation::Level2);
-    paint::container(ui.painter(), rect, radii, s.surface_container_low, Stroke::NONE);
+    // The outline sets it apart from a card of the same colour under it: in the dark no shadow does.
+    paint::container(ui.painter(), rect, radii, s.surface_container_low, Stroke::new(1.0, s.outline_variant));
     let mut y = rect.top() + PAD;
     let mut index = 0;
     for entry in entries {

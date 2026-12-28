@@ -394,7 +394,7 @@ table.t tr:last-child td { border-bottom: 0; }
 .toggle-line { display: flex; gap: 16px; align-items: center; justify-content: space-between; }
 .ff-line { display: flex; gap: 8px; align-items: center; padding-top: 4px; border-top: 1px solid var(--md-sys-color-outline-variant); padding-top: 12px; }
 .ff-line .grow { flex: 1; min-width: 0; }
-.ff-line .icon-btn.spin .icon { animation: spin 900ms var(--ease) infinite; }
+.ff-line .icon-btn.spin .icon, .badge.spin .icon { animation: spin 900ms var(--ease) infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---- motion details ---- */
@@ -510,7 +510,7 @@ table.t td:first-child .body-s { white-space: normal; max-width: 260px; }
 .seg-queue .arrow { animation: chip-in var(--dur-spring) var(--spring-fast) both; display: inline-block; }
 /* Endless loops wait while the window isn't focused (`.still`, main.js). */
 .still .hero[data-over="true"], .still .hero[data-over="true"] .big, .still .doodle.settled,
-.still .resting .zzz .z { animation-play-state: paused; }
+.still .resting .zzz .z, .still .badge.spin .icon { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .hero[data-over="true"], .hero[data-over="true"] .big, .chip, .seg-queue .arrow { animation: none; }
   .btn.filled.xl:hover::after, .btn.filled.lg:hover::after { animation: none; }
@@ -531,26 +531,42 @@ table.t td:first-child .body-s { white-space: normal; max-width: 260px; }
 }
 
 /* Meals */
-.meal-venue { margin-bottom: 12px; }
-.meal-sub { display: flex; align-items: center; gap: 8px; font: 500 16px/24px var(--font); margin: 16px 4px 8px; }
-.meal-sub svg { color: var(--md-sys-color-primary); }
-.meal-total .tnum { font-weight: 600; }
-.venue-pic { width: 40px; height: 40px; border-radius: 12px; object-fit: cover; flex: none; }
-.dish-pic { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: none; background: var(--md-sys-color-surface-container-highest); }
-.setting.dish { width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
-.setting.dish .tnum { color: var(--md-sys-color-primary); font-weight: 500; }
+#meals { overflow-wrap: anywhere; } /* an error can hold a long path or address */
+#meals .removable { height: auto; min-height: 32px; }
+/* The controls go under the text when the row gets too narrow for both. */
+.setting.fold { flex-wrap: wrap; row-gap: 12px; }
+.setting.fold > .grow { flex-basis: 140px; }
+.setting.fold > :last-child:not(.chips) { margin-left: auto; justify-content: flex-end; }
+.run-status:not(:empty) { margin-bottom: 16px; }
+pre.code { margin: 0; white-space: pre-wrap; }
+.about { display: flex; gap: 8px; }
+.about .icon { margin-top: 1px; color: var(--md-sys-color-primary); }
+.about.quiet, .about.quiet .icon { color: var(--md-sys-color-on-surface-variant); }
+.store { margin-top: 8px; overflow: hidden; }
+.store.to-try { background: none; border: 1px solid var(--md-sys-color-outline-variant); }
+.store .photo { width: 48px; height: 48px; border-radius: 12px; object-fit: cover; flex: none; background: var(--md-sys-color-surface-container-highest); }
+.food-group { padding: 14px 20px 2px; border-top: 1px solid var(--md-sys-color-outline-variant); font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.food-group b { font-weight: 600; color: var(--md-sys-color-primary); }
+/* The whole row opens the product; its menu button lies on top. */
+.product { position: relative; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.food-group + .product { border-top: 0; }
+.product > :first-child { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 56px; padding: 6px 60px 6px 20px; border: 0; background: none; text-align: left; }
+.product > :first-child:focus-visible { outline-offset: -3px; }
+.product > .icon-btn { position: absolute; right: 20px; top: calc(50% - 16px); }
+.product .photo { width: 40px; height: 40px; border-radius: 10px; }
+.product .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.product .nm { display: flex; gap: 8px; }
+.product b { font: 600 16px/24px var(--font); color: var(--md-sys-color-on-surface); }
+.product .tnum { font-weight: 500; }
+.product.have .photo, .product.have b { opacity: .45; }
+.tag { flex: none; height: 20px; margin-top: 2px; padding: 2px 6px; border-radius: 6px; font: 500 11px/16px var(--font); letter-spacing: .3px; box-shadow: inset 0 0 0 1px var(--md-sys-color-outline); color: var(--md-sys-color-on-surface-variant); }
+.tag.new { box-shadow: none; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .pair-box { align-items: flex-start; gap: 8px; }
 .pair-box .pin { font: 500 28px/36px var(--font); letter-spacing: .08em; color: var(--md-sys-color-primary); }
 .qr svg { width: 220px; height: 220px; border-radius: var(--shape-s); display: block; }
-.hstack.wrap { flex-wrap: wrap; }
 .chip { font: 500 14px/20px var(--font); padding: 6px 14px; border-radius: 999px; border: 1px solid var(--md-sys-color-outline-variant); background: none; color: var(--md-sys-color-on-surface); cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); border-color: transparent; }
 input.mono { font: 400 13px/20px ui-monospace, "Cascadia Code", Consolas, monospace; }
-.time-chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 2px 2px 14px; border-radius: var(--shape-full); background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font: 500 16px/24px var(--font); }
-.time-chip .icon-btn { width: 32px; height: 32px; color: inherit; }
-.time-chip .icon-btn .icon { width: 18px; height: 18px; }
-.setting .d.hstack { gap: 6px; }
-.setting .d.hstack .icon { width: 18px; height: 18px; }
 details.more summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
 details.more summary::-webkit-details-marker { display: none; }
 details.more summary::after { content: ""; width: 8px; height: 8px; margin-left: 4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-3px); transition: transform var(--dur-s2) var(--easing, ease); }

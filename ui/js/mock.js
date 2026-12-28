@@ -44,7 +44,9 @@ const cfg = {
     // ?meals=0 previews the app with Meals off (its default): no menu item, no MCP tools.
     enabled: q.get('meals') !== '0', service: 'wolt',
     diet: L('Без сахара и жареного. Белок в каждом приёме пищи, овощи — половина тарелки. Обед до 700 ккал, ужин до 500.', 'No sugar, nothing fried. Protein at every meal, vegetables half the plate. Lunch up to 700 kcal, dinner up to 500.'),
-    address: 'Mannerheimintie 16, Helsinki', lat: 60.1699, lon: 24.9384, max_km: 3, times: [780, 1140], lead_min: 30,
+    // ?address=0: no address yet, so there can't be a list either.
+    ...(q.get('address') === '0' ? { address: '', lat: null, lon: null, place: '' } : { address: 'Vinohrady, Praha 2', lat: 50.0755, lon: 14.4378, place: 'Vinohrady, Praha, Česko' }),
+    list_days: [true, false, false, true, false, false, false], list_min: 1080,
     agent: q.get('agent') || 'claude', agent_cmd: '',
   },
   // ?paired=0 previews it without an iPhone.
@@ -52,27 +54,80 @@ const cfg = {
   appearance: { seed: q.get('seed') || '#2E7D32', mode: q.get('mode') || 'system', variant: q.get('variant') || 'fidelity', mini_contrast: q.get('contrast') === '1' },
 };
 let kind = q.get('kind') || (q.get('off') === '1' ? 'off' : 'full');
-const W = 'https://wolt.com/en/fin/helsinki/restaurant/';
-const mealPicks = {
-  at: t0 - 4 * MIN, meal: '13:00', kind: 'lunch', service: 'Wolt',
-  venues: [
-    { name: 'Fafa’s Kamppi', url: `${W}fafas-kamppi`, km: 0.6, eta: '20-30', dishes: [
-      { name: L('Боул с курицей', 'Chicken bowl'), price: 1390, currency: 'EUR', url: `${W}fafas-kamppi/itemid-1`, why: L('Белок и овощи, без жарки', 'Protein and vegetables, nothing fried') },
-      { name: L('Хумус с овощами', 'Hummus with vegetables'), price: 650, currency: 'EUR', url: `${W}fafas-kamppi/itemid-2`, why: L('Клетчатка, мало сахара', 'Fibre, little sugar') },
-    ] },
-    { name: 'Poke Bowl Helsinki', url: `${W}poke-bowl`, km: 1.1, eta: '25-35', dishes: [
-      { name: L('Поке с лососем', 'Salmon poke'), price: 1590, currency: 'EUR', url: `${W}poke-bowl/itemid-3`, why: L('Рыба и рис, соус отдельно', 'Fish and rice, sauce on the side') },
-    ] },
-    { name: 'Wolt Market Holešovice', store: true, url: 'https://wolt.com/en/cze/prague/venue/wolt-market-holesovice', km: 0.4, eta: '15-25', dishes: [
-      { name: L('Черника, 125 г', 'Blueberries, 125 g'), price: 5490, currency: 'CZK', url: 'https://wolt.com/en/cze/prague/venue/wolt-market-holesovice/itemid-6', why: L('Ягоды каждый день', 'Berries every day') },
-      { name: L('Грецкие орехи, 100 г', 'Walnuts, 100 g'), price: 6990, currency: 'CZK', url: 'https://wolt.com/en/cze/prague/venue/wolt-market-holesovice/itemid-7', why: L('Омега-3 на перекус', 'Omega-3 for a snack') },
-    ] },
-    { name: 'Green Kitchen', url: `${W}green-kitchen`, km: 2.4, eta: '30-40', dishes: [
-      { name: L('Салат с тофу', 'Tofu salad'), price: 1290, currency: 'EUR', url: `${W}green-kitchen/itemid-4`, why: L('Лёгкий ужин до 500 ккал', 'A light dinner under 500 kcal') },
-      { name: L('Суп из чечевицы', 'Lentil soup'), price: 890, currency: 'EUR', url: `${W}green-kitchen/itemid-5`, why: L('Белок без мяса', 'Protein without meat') },
-    ] },
-  ],
+// ---- Meals: the shopping list ----
+/** A photo without a file: an emoji on a soft square. */
+const pic = (emoji) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#8a9485" fill-opacity=".16"/><text x="24" y="34" font-size="29" text-anchor="middle">${emoji}</text></svg>`)}`;
+const WOLT = 'https://wolt.com/en/cze/prague/venue/';
+/** A food of the list. `packs` are [title, price]: the product on the list, then others that would do as well. */
+const food = (group, name, emoji, amount, tags, ...packs) => {
+  const [pack, ...others] = packs.map(([title, price]) => ({ id: title, title, price, currency: 'CZK', by_weight: false, url: `${WOLT}${encodeURIComponent(title)}`, image: pic(emoji) }));
+  return { name, group, amount, new: tags.includes('new'), season: tags.includes('season'), pack, others };
 };
+function shoppingList() {
+  const groups = [
+    [L('Зелень и овощи', 'Greens & veg'), L('каждый день · листовая зелень и другие овощи', 'every day · leafy greens and other vegetables')],
+    [L('Ягоды', 'Berries'), L('каждый день · для памяти, свежие или замороженные', 'every day · for memory, fresh or frozen')],
+    [L('Орехи', 'Nuts'), L('каждый день · горсть в день', 'every day · a handful a day')],
+    [L('Белок', 'Protein'), L('в каждом приёме пищи · яйца, йогурт, бобовые или рыба', 'every meal · eggs, yogurt, legumes or fish')],
+    [L('Медленные углеводы', 'Slow carbs'), L('в каждом приёме пищи · цельное зерно, без белого хлеба', 'every meal · whole grains, no white bread')],
+    [L('Жирная рыба', 'Oily fish'), L('2–3 раза в неделю · омега-3', '2–3 times a week · omega-3')],
+    [L('Шоколад', 'Chocolate'), L('почаще · от 70 %', 'often · 70% or more')],
+  ].map(([name, why]) => ({ name, why }));
+  const [greens, berries, nuts, protein, carbs, fish, chocolate] = groups.map((g) => g.name);
+  return {
+    at: Date.UTC(2026, 11, 14, 13, 47), from: '2026-12-15', to: '2026-12-17', service: 'Wolt', groups, skipped: [L('Оливковое масло', 'Olive oil')],
+    stores: [
+      { slug: 'corner', name: 'Corner Market Vinohrady', url: `${WOLT}corner`, km: 0.4, eta: '15-25', image: pic('🏪'), to_try: false, items: [
+        food(greens, L('Кейл', 'Kale'), '🥬', 2, 'new season', ['Kadeřávek 200 g', 3990], ['Kadeřávek bio 150 g', 4990]),
+        food(greens, L('Брюссельская капуста', 'Brussels sprouts'), '🥦', 1, 'new season', ['Růžičková kapusta 500 g', 4490]),
+        food(berries, L('Голубика', 'Blueberries'), '🫐', 2, '', ['Borůvky 125 g', 5990], ['Borůvky kanadské 250 g', 9990]),
+        food(berries, L('Малина', 'Raspberries'), '🍓', 1, 'new', ['Maliny 125 g', 6490]),
+        food(nuts, L('Миндаль', 'Almonds'), '🌰', 1, 'new', ['Mandle natural 200 g', 8990]),
+        food(protein, L('Греческий йогурт', 'Greek yogurt'), '🥣', 2, '', ['Řecký jogurt 0 % 500 g', 5290]),
+        food(protein, L('Яйца', 'Eggs'), '🥚', 1, '', ['Vejce M 10 ks', 6490]),
+        food(carbs, L('Овсянка', 'Oats'), '🌾', 1, '', ['Ovesné vločky jemné 500 g', 2490]),
+        food(carbs, L('Гречка', 'Buckwheat'), '🍚', 1, 'new', ['Pohanka celá 500 g', 3990]),
+        food(fish, L('Копчёная скумбрия', 'Smoked mackerel'), '🐟', 2, 'new', ['Makrela uzená 200 g', 7990]),
+        food(chocolate, L('Тёмный шоколад', 'Dark chocolate'), '🍫', 1, '', ['Hořká čokoláda 85 % 100 g', 4990]),
+      ] },
+      { slug: 'fresh', name: 'Fresh Market Vršovice', url: `${WOLT}fresh`, km: 1.3, eta: '20-30', image: pic('🏬'), to_try: false, items: [
+        food(berries, L('Гранат', 'Pomegranate'), '🍎', 1, 'new season', ['Granátové jablko 1 ks', 3490]),
+        food(protein, L('Красная чечевица', 'Red lentils'), '🍛', 1, 'new', ['Čočka červená 500 g', 4490]),
+      ] },
+      { slug: 'organic', name: 'Organic Pantry Strašnice', url: `${WOLT}organic`, km: 3.4, eta: '35-45', image: pic('🏡'), to_try: true, items: [
+        food(protein, L('Темпе', 'Tempeh'), '🧆', 1, 'new', ['Tempeh natural 180 g', 6990]),
+        food(protein, L('Кефир', 'Kefir'), '🥛', 1, 'new', ['Kefír farmářský 500 ml', 4290]),
+      ] },
+    ],
+  };
+}
+const meals = {
+  // ?list=0: no list yet. ?running=1: the agent is at work. ?failed=1: its last run gave no list.
+  list: q.get('list') === '0' || !cfg.meals.address ? null : shoppingList(),
+  running: q.get('running') === '1',
+  failed: q.get('failed') === '1' ? { at: Date.UTC(2026, 11, 14, 15, 40), text: L('Агент работал дольше 10 минут и был остановлен.', 'The agent took longer than 10 minutes and was stopped.'), details: `${L('Ищу магазины рядом…', 'Searching the stores near you…')}\nAPI Error: 529 Overloaded` } : null,
+  have: [L('Овсянка', 'Oats')], pins: [L('Голубика', 'Blueberries'), L('Греческий йогурт', 'Greek yogurt')], never: [L('Сардины', 'Sardines')],
+};
+const mealsChanged = () => (listeners.meals || []).forEach((cb) => cb());
+function mealsState() {
+  const { list, have, pins, never, running, failed } = meals;
+  const stores = (list?.stores || []).map((s) => ({ ...s, items: s.items.filter((i) => !never.includes(i.name)) })).filter((s) => s.items.length);
+  const named = (label, names) => (names.length ? `${label}: ${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4}` : ''}` : '');
+  const those = (tag) => stores.flatMap((s) => s.items).filter((i) => i[tag]).map((i) => i.name);
+  return structuredClone({
+    service: 'Wolt', services: [['wolt', 'Wolt']], claude: q.get('claude') === '0' ? null : 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd', paired: !!cfg.iphone.link,
+    list: list && { ...list, stores }, have, pins, never, running, failed,
+    lines: {
+      title: list ? L('Продукты на вт 15 – чт 17 дек', 'Groceries for Tue 15 – Thu 17 Dec') : '',
+      note: list ? L('Список от пн 14 дек, 16:47 · следующий — чт 17 дек, когда закроется учебный день', 'Made Mon 14 Dec, 16:47 · next list Thu 17 Dec, when the study day closes')
+        : L('Списка пока нет: нажмите «Новый список» или дождитесь следующего — чт 17 дек, когда закроется учебный день.', 'No list yet: press New list, or the next one comes Thu 17 Dec, when the study day closes.'),
+      new: named(L('Новое', 'New'), those('new')),
+      season: named(L('Сейчас сезон', 'In season now'), those('season')),
+      skipped: named(L('Пропущено, уже есть дома', 'Skipped, already at home'), list?.skipped || []),
+      failed: failed ? L('Не удалось составить список · пн 14 дек, 18:40', 'Couldn’t make the list · Mon 14 Dec, 18:40') : '',
+    },
+  });
+}
 let iphonePairing = null;
 const MOCK_QR = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>${Array.from({ length: 841 }, (_, i) => ((i * 7919) % 13 < 6 ? `<rect x="${i % 29}" y="${Math.floor(i / 29)}" width="1" height="1"/>` : '')).join('')}</svg>`;
 let phonePin = null;
@@ -188,7 +243,7 @@ function snapshot() {
       data_dir: q.get('os') === 'linux' ? '/home/you/.local/share/com.nikgob.clockmanage' : 'C:\\Users\\you\\AppData\\Roaming\\com.nikgob.clockmanage',
       tz_offset_min: cfg.tz_offset_min,
       // ?lang=en previews the English interface; "auto" follows the browser.
-      lang: cfg.lang === 'auto' ? (/^(ru|uk|be)/i.test(navigator.language) ? 'ru' : 'en') : cfg.lang,
+      lang: cfg.lang === 'auto' ? (/^(ru|uk|be)\b/i.test(navigator.language) ? 'ru' : 'en') : cfg.lang,
       // ?update=ready previews a downloaded update (also available, checking, downloading, error).
       meals: cfg.meals.enabled,
       update: { state: update, version: ['available', 'downloading', 'ready'].includes(update) ? '0.5.1' : null, checked_at: t0 - 20 * MIN, error: update === 'error' ? 'error sending request' : null, by_itself: q.get('os') !== 'linux' || q.get('admin') === '0' },
@@ -214,7 +269,11 @@ export async function invoke(cmd, args) {
     case 'get_state': return snapshot();
     case 'get_config': return structuredClone(cfg);
     case 'get_default_sites': return [...DEFAULT_SITES];
-    case 'save_config': Object.assign(cfg, args.cfg); return structuredClone(cfg);
+    case 'save_config':
+      // The address is set: why there was no list is over.
+      if (!cfg.meals.address && args.cfg.meals.address) { meals.failed = null; mealsChanged(); }
+      Object.assign(cfg, args.cfg);
+      return structuredClone(cfg);
     case 'autolock_later': { const t = new Date(Date.now() + 86400000); cfg.profiles[args.profile].autolock_next = { from: t.toISOString().slice(0, 10), min: args.min }; return structuredClone(cfg); }
     case 'autolock_cancel': delete cfg.profiles[args.profile].autolock_next; return structuredClone(cfg);
     case 'get_overlay': return null;
@@ -252,9 +311,44 @@ export async function invoke(cmd, args) {
     case 'install_update': location.reload(); return null;
     case 'drop_queued': return null;
     case 'finish_block': return { ok: true, block: args.name };
-    case 'meals_state': return { service: 'Wolt', services: [['wolt', 'Wolt']], claude: q.get('claude') === '0' ? null : 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd', picks: q.get('picks') === '0' ? null : mealPicks, running: false, error: null, paired: !!cfg.iphone.link };
-    case 'meals_pick_now': return null;
-    case 'meals_geocode': return { lat: 60.1699, lon: 24.9384, label: args.address };
+    case 'meals_state': return mealsState();
+    case 'meals_new_list': {
+      if (meals.running) throw L('Агент уже составляет список.', 'The agent is already making a list.');
+      if (!cfg.meals.address) {
+        meals.failed = { at: Date.now(), text: L('Сначала укажите адрес доставки: ClockManage → Еда.', 'Set the delivery address first: ClockManage → Meals.'), details: '' };
+        mealsChanged();
+        throw meals.failed.text;
+      }
+      Object.assign(meals, { running: true, failed: null });
+      mealsChanged();
+      setTimeout(() => {
+        // What is at home is left out of the new list, and its marks are spent.
+        const list = { ...shoppingList(), skipped: [...meals.have, ...(meals.list?.skipped || [])] };
+        list.stores.forEach((s) => { s.items = s.items.filter((i) => !list.skipped.includes(i.name)); });
+        Object.assign(meals, { list, have: [], running: false });
+        mealsChanged();
+      }, 4000);
+      return null;
+    }
+    case 'meals_mark': {
+      const key = { have: 'have', pin: 'pins', never: 'never' }[args.mark];
+      if (args.on && key === 'pins' && meals.pins.length >= 5) throw L('В каждом списке можно закрепить не больше 5 продуктов: сначала уберите один в «Еда» → «Настройки».', 'At most 5 products can be on every list: first take one off in Meals → Settings.');
+      // "Not for me" ends the other marks, and they end it.
+      const ended = !args.on ? [key] : key === 'never' ? ['have', 'pins', key] : [key, 'never'];
+      ended.forEach((k) => { meals[k] = meals[k].filter((f) => f !== args.name); });
+      if (args.on) meals[key].push(args.name);
+      mealsChanged();
+      return null;
+    }
+    case 'meals_another': {
+      const item = meals.list?.stores.flatMap((s) => s.items).find((i) => i.name === args.name);
+      if (!item?.others.length) throw L('Агент не нашёл в этом магазине ничего похожего.', 'The agent found nothing else like it in this store.');
+      item.others.push(item.pack);
+      item.pack = item.others.shift();
+      mealsChanged();
+      return item.pack.title;
+    }
+    case 'meals_geocode': return { lat: 50.0755, lon: 14.4378, label: `${args.address}, Česko` };
     case 'open_url': return null;
     case 'iphone_state': return { paired: !!cfg.iphone.link && !iphonePairing, linked: !!cfg.iphone.link, pairing: iphonePairing, error: null };
     case 'iphone_pair': iphonePairing = { code: 'K7QM-4XPT', url: `${cfg.iphone.pwa_url}?pair=K7QM4XPT`, qr: MOCK_QR, until: Date.now() + 10 * MIN }; cfg.iphone.link = { key: '', up: '', down: '' }; return iphonePairing;

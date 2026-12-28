@@ -1,7 +1,22 @@
-// A made-up day for the iPhone web app's pictures, shaped as the PC sends it (`publish_day` in
-// backend/src/iphone.rs): Math done, Spanish in its second part, then lunch and Thesis.
+// What the iPhone web app's pictures show, shaped as the PC sends it.
 const MIN = 60000;
 
+/** The shopping list of the mock's `meals_state` as `for_phone` in core/src/meals.rs makes it, but
+ *  without the stores' photos: the mock's emoji don't fill the page's wide ones. */
+export function phoneList({ list, lines, pins, have }) {
+  const venues = list.stores.map(({ items, ...store }) => ({
+    ...store,
+    store: true,
+    image: '',
+    dishes: items.map(({ pack, others, ...item }) => ({
+      ...item, ...pack, new: item.new && !store.to_try, pin: pins.includes(item.name), have: have.includes(item.name), another: others.length > 0,
+    })),
+  }));
+  return { at: list.at, service: list.service, groups: list.groups, venues, ...lines };
+}
+
+/** A made-up day (`publish_day` in backend/src/iphone.rs): Math done, Spanish in its second part,
+ *  then lunch and Thesis. */
 export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = '' } = {}) {
   const L = (ru, en) => (lang === 'ru' ? ru : en);
   const from = now - 12 * MIN - 25000;

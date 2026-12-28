@@ -37,7 +37,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     /// Draws the screen's actions at the right of the title bar, right to left (the first
     /// one added stands rightmost), centred on its line. For the screens (Today's mini timer,
-    /// the log's export, Meals' "pick now"), as the web puts them.
+    /// the log's export, Meals' "New list"), as the web puts them.
     pub fn top_actions<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         let mut child = ui.new_child(UiBuilder::new().max_rect(self.top).layout(Layout::right_to_left(Align::Center)).id_salt("cm-top-actions"));
         child.set_clip_rect(self.top.expand(4.0));

@@ -9,6 +9,7 @@ use crate::clock;
 use crate::config::{AgentSettings, DayKind, MAX_NIGHT_HOLD_SEC, MAX_NIGHT_UNTIL_MIN, WEEKDAYS};
 use crate::day::{PlanBlock, MAX_FOCUS_MIN};
 use crate::i18n::tr;
+use crate::meals::Draft;
 use crate::tr;
 
 pub const SERVER_NAME: &str = "clockmanage";
@@ -52,21 +53,15 @@ pub trait McpHost {
     fn set_settings(&self, changes: Value) -> Result<Value, String>;
     /// Meals is an optional feature: while it is off its tools are neither listed nor callable.
     fn meals_enabled(&self) -> bool;
-    /// The diet, the delivery address and the meal times.
+    /// The diet, the delivery address and the list days.
     fn get_diet(&self) -> Value;
     fn set_diet(&self, text: &str) -> Result<Value, String>;
-    /// Dishes matching `query` near the address; without a query, the nearby restaurants.
-    fn food_search(&self, query: Option<&str>) -> Result<Value, String>;
-    fn food_menu(&self, venue: &str) -> Result<Value, String>;
-    /// The agent's picks: shown on the Meals screen and pushed to the paired iPhone.
-    fn set_meal_options(&self, picks: Vec<MealPick>) -> Result<Value, String>;
-}
-
-/// One restaurant of `set_meal_options`: its slug and the chosen dishes (id, why).
-#[derive(Debug, Clone, PartialEq)]
-pub struct MealPick {
-    pub venue: String,
-    pub dishes: Vec<(String, String)>,
+    /// Products matching `query`, in one `store` or in all that deliver; without a query, the stores.
+    fn food_search(&self, query: Option<&str>, store: Option<&str>) -> Result<Value, String>;
+    /// The list now, what the last ones had and what the user marked.
+    fn get_shopping_list(&self) -> Result<Value, String>;
+    /// A new list: shown on the Meals screen and pushed to the paired iPhone.
+    fn set_shopping_list(&self, draft: Draft) -> Result<Value, String>;
 }
 
 /// Arguments of `set_night_start`: only the given fields change.
@@ -381,21 +376,21 @@ fn tools() -> Value {
 pub const SETTING_TOOLS: [&str; 8] = ["set_settings", "set_template", "set_week_schedule", "set_night_start", "set_autolock", "set_time_off", "add_to_blocklist", "remove_from_blocklist"];
 
 /// The tools of Meals, an optional feature: listed and callable only while it is on.
-pub const MEAL_TOOLS: [&str; 5] = ["get_diet", "set_diet", "food_search", "food_menu", "set_meal_options"];
+pub const MEAL_TOOLS: [&str; 5] = ["get_diet", "set_diet", "food_search", "get_shopping_list", "set_shopping_list"];
 
 fn meal_tools() -> Value {
     json!([
         {
             "name": "get_diet",
-            "title": "Diet and meal times",
-            "description": "The user's diet in their own words (diet; empty when not set yet), the delivery service food comes from (service, e.g. Wolt), whether the delivery address is set (address, location_set), max_km — restaurants farther than this are never offered — and meal_times (HH:MM) with lead_min: that long before each meal ClockManage asks an agent to pick food. Read it before picking food.",
+            "title": "Diet",
+            "description": "The user's diet in their own words (diet), the delivery service their groceries come from (service, e.g. Wolt), whether the delivery address is set (address, location_set), whose stores the shopping list is made from. Read it before picking food.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
         },
         {
             "name": "set_diet",
             "title": "Save the diet",
-            "description": "Replaces the user's diet with text: rules, allowed and banned foods, portions, goals — in the user's words and language, as plain text (up to 8000 characters). Use it when the user asks to load or change their diet. It shows in ClockManage and on the paired iPhone, and every meal pick follows it.",
+            "description": "Replaces the user's diet with text: rules, allowed and banned foods, portions, goals — in the user's words and language, as plain text (up to 8000 characters). Use it when the user asks to load or change their diet. It shows in ClockManage and on the paired iPhone, and every new shopping list follows it.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "text": { "type": "string", "maxLength": 8000, "description": "The whole diet; replaces the old one" } },
@@ -406,57 +401,63 @@ fn meal_tools() -> Value {
         },
         {
             "name": "food_search",
-            "title": "Find food nearby",
-            "description": "Food from the user's delivery service that delivers to their address, within max_km. Restaurants and grocery stores both. With query (a dish, a product, an ingredient or a cuisine, e.g. \"chicken salad\", \"poke\", \"blueberries\", \"walnuts\") — up to 20 available items, at most 3 per venue: items[] (id, venue slug, name, description, price in minor units of the currency, e.g. cents or kopecks), venues{slug: name, store (true for a grocery store), km, eta in minutes} and currency. Without query — the nearby open restaurants and stores: slug, name, km, eta, rating, tags. Run several queries; the data is cached for a few minutes.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "query": { "type": "string", "description": "What to search for; omit to list the restaurants" } },
-                "additionalProperties": false
-            },
-            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
-        },
-        {
-            "name": "food_menu",
-            "title": "A restaurant's menu",
-            "description": "The menu of one nearby restaurant (venue = its slug from food_search): up to 60 available dishes with id, name, description, price (minor units of the currency), plus km, eta and currency. Grocery stores list no menu: search their products with food_search. Menus carry no nutrition data: judge by names and descriptions.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "venue": { "type": "string", "description": "Restaurant slug from food_search" } },
-                "required": ["venue"],
-                "additionalProperties": false
-            },
-            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
-        },
-        {
-            "name": "set_meal_options",
-            "title": "Offer the meal picks",
-            "description": "Saves the picks for the coming meal and sends them to the user: they show on the Meals screen with links to each restaurant and dish on the delivery service, and a notification goes to the paired iPhone. Up to 5 restaurants and up to 5 grocery stores, each with 1-4 dishes (restaurants) or up to 10 products (stores), ids from food_search or food_menu, and a short why per item in the user's language; never drinks. Replaces the previous picks. The user orders on the delivery service themselves; nothing is put in a basket.",
+            "title": "Find groceries",
+            "description": "Grocery stores that deliver to the user's address and their products. Without arguments — up to 30 stores, the well-known and near ones first: slug, name, km, eta in minutes, votes (how many people rated it), tags; a store that is closed now is there too: the user orders later. With query and store (a slug) — up to 10 products of that store. With query alone — up to 20 products from all the stores, at most 2 per store, and stores{slug: name, km, eta}: for what the store you chose doesn't have. A product: id, store, name (as the store writes it, with the pack size), description, price in minor units of currency (cents, kopecks); per_kg: true — it is sold by weight and the price is per kilogram. One food per query, in the main language of the country the stores are in (Czech in Prague), whatever language the names come in; up to 10 searches at once.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "venues": {
+                    "query": { "type": "string", "description": "One food; omit to list the stores" },
+                    "store": { "type": "string", "description": "A store's slug: search only there" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "get_shopping_list",
+            "title": "Shopping list",
+            "description": "The user's shopping list and what the next one has to know. covers {from, to} — the days a list made now is for. current — the list on the screen (null before the first one): made, from, to, store_to_try, groups[] (name, why) and items[] as set_shopping_list takes them (name, group, amount, store, id, others, in_season) with product (the store's name for it) and price in minor units of currency. recent — the last lists, newest first, the current one included: from (the first day it was for) and foods. recent_stores — slugs of their stores. on_every_list — foods the user wants on every list; not_for_me — foods never to offer; have_it — foods they have at home: leave them out this time.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+        },
+        {
+            "name": "set_shopping_list",
+            "title": "Save a new shopping list",
+            "description": "Saves a new shopping list in place of the current one and tells the user: it shows on the Meals screen, every product a link to the delivery service, and goes to the paired iPhone. The user orders there themselves; nothing is put in a basket. Up to 20 products in food groups, from a main store (the one with the most products), at most one more and store_to_try. Never drinks. Refused as a whole, with every reason at once, when a product isn't from food_search or the current list, a food is there twice or is in not_for_me or have_it, or store_to_try was on a recent list. Answers how many foods are new and how many the last lists had, and missing — foods of on_every_list this one lacks. To change the current list, also one just saved, send it whole with change: true: it stays the list of its days, and the marks are kept for the next one.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "groups": {
                         "type": "array", "minItems": 1, "maxItems": 10,
+                        "description": "The food groups of the diet, the most often needed first",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "venue": { "type": "string", "description": "Restaurant or store slug" },
-                                "dishes": {
-                                    "type": "array", "minItems": 1, "maxItems": 10,
+                                "name": { "type": "string", "maxLength": 40, "description": "In the user's language, e.g. \"Berries\"" },
+                                "why": { "type": "string", "maxLength": 90, "description": "How often the diet asks for it and why, e.g. \"every day · for memory\"" },
+                                "items": {
+                                    "type": "array", "minItems": 1, "maxItems": 6,
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "id": { "type": "string", "description": "Dish id" },
-                                            "why": { "type": "string", "maxLength": 160, "description": "Why it fits the diet, one short line" }
+                                            "name": { "type": "string", "maxLength": 40, "description": "The food in one or two words, in the user's language: no brand, size, percentage or flavour; exactly as in recent, on_every_list, not_for_me and have_it if it is there" },
+                                            "store": { "type": "string", "description": "Store slug" },
+                                            "id": { "type": "string", "description": "Product id" },
+                                            "amount": { "type": "integer", "minimum": 1, "maximum": 9, "description": "How many times to put it in the basket. With per_kg one is a piece of about the weight in its name (~N g), not a kilogram; if the name has no weight, search for it in the store itself" },
+                                            "others": { "type": "array", "maxItems": 3, "items": { "type": "string" }, "description": "Ids of other packs of the same food in the same store (another brand, organic), of about the same size: the user can swap the product for one of them" },
+                                            "in_season": { "type": "boolean", "description": "Fresh produce in season there now" }
                                         },
-                                        "required": ["id"]
+                                        "required": ["name", "store", "id", "amount"]
                                     }
                                 }
                             },
-                            "required": ["venue", "dishes"]
+                            "required": ["name", "why", "items"]
                         }
-                    }
+                    },
+                    "store_to_try": { "type": "string", "description": "The slug of the store on this list that is there to be tried" },
+                    "change": { "type": "boolean", "description": "This is the current list with something changed, not a new one" }
                 },
-                "required": ["venues"],
+                "required": ["groups"],
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
@@ -654,32 +655,6 @@ fn parse_time_off(args: &Value) -> Result<(bool, NaiveDate, NaiveDate), String> 
     Ok((args.get("remove").and_then(Value::as_bool).unwrap_or(false), from.min(to), from.max(to)))
 }
 
-fn parse_meal_options(args: &Value) -> Result<Vec<MealPick>, String> {
-    let venues = args.get("venues").and_then(Value::as_array).filter(|v| !v.is_empty()).ok_or(tr("mcp_meals_pick_at_least_one_restaurant"))?;
-    venues
-        .iter()
-        .take(10)
-        .map(|v| {
-            let venue = v.get("venue").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(tr("mcp_meals_a_restaurant_has_no_slug"))?;
-            let dishes: Vec<(String, String)> = v
-                .get("dishes")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .take(10)
-                .filter_map(|d| {
-                    let id = d.get("id").and_then(Value::as_str)?;
-                    Some((id.to_string(), d.get("why").and_then(Value::as_str).unwrap_or("").chars().take(160).collect()))
-                })
-                .collect();
-            if dishes.is_empty() {
-                return Err(tr!("mcp_meals_no_dishes_for", venue = venue));
-            }
-            Ok(MealPick { venue: venue.to_string(), dishes })
-        })
-        .collect()
-}
-
 fn handle_one(msg: &Value, host: &dyn McpHost) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str);
     let id = msg.get("id").cloned();
@@ -696,7 +671,7 @@ fn handle_one(msg: &Value, host: &dyn McpHost) -> Option<Value> {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOLS[0]);
             let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] };
             const INSTRUCTIONS: &str = "A study timer that blocks distractions. Texts in the results (titles, log lines, errors) are in the app's language — answer the user in theirs. get_session_state — what is going on now (block, break, a segment like lunch or a nap). get_week_stats — journal hours for a week by subject and day (with a ready tsv). get_today_stats — the actual hours of a day: blocks[].journal_hours (rounded down to 0.25 h) and journal_total for the journal, blocks[].note — the user's \"what was boring\" lines, breaks[] — lunch, naps, walks. get_plan — today's plan, the templates of all profiles, the week schedule and the plans of the next 7 days. set_plan — the day plan (study blocks and type: \"break\" segments in their places; everything can be reordered, a block with an accidental start under a minute can be removed, a started one closed as is with close: true when the user asks); with date — a plan for a future day, today stays untouched. Worked time is always whole minutes rounded down: done_min = the cutting limit. set_template — the template of any profile (full/light/off). set_week_schedule — which profile each weekday has. set_day_end — move today's day end once. set_block_note — save the user's line about a block. finish_block — close a started block at the time worked: two steps, the second only after the user's explicit \"yes\". get_blocklist — what is in the block list (sites, .exe apps) and whether the lock is on. add_to_blocklist — add sites and apps (always allowed, during the lock they close at once); remove_from_blocklist — remove (outside the lock only and when the user asks). start_focus_lock — block the whole list right now for N minutes on any day; it can't be lifted early (only by the user's emergency access), only extended — turn it on only when the user explicitly asks. set_night_start — the night start guard: at night \"Start day\" takes a hold of the button in the app window (until a time, after the day end, how many seconds); without arguments it shows the current settings. set_autolock — the autolock of the Full or Light profile (13:00 by default, or off): if the day hasn't started by then, the block list goes on until \"Start day\"; only the user's emergency access opens it early. You can only move it earlier; later or off is the user's, in Settings with the emergency phrase, from the next day. set_time_off — time off from study for any dates (a holiday, a few free days): every day of it is a day off with no plan, no lock and no autolock; remove: true takes it out. get_settings — every setting and how far the user lets you change them (agent_access); set_settings — change any of them in one step (a merge patch): with agent_access always even during the lock, with outside_study only while no lock is in force, with never not at all — then every setting tool refuses, and you tell the user what to change in Settings.";
-            const MEALS: &str = " Meals: get_diet — the user's diet, delivery service, address and meal times; set_diet — save the diet the user gives you; food_search and food_menu — dishes and restaurants of the user's delivery service that deliver to them (nearby only); set_meal_options — offer up to 5 restaurants with dishes and up to 5 grocery stores with products that fit the diet (shown in the app and pushed to the iPhone; the user orders on the delivery service themselves).";
+            const MEALS: &str = " Meals: get_diet — the user's diet, delivery service and address; set_diet — save the diet the user gives you; food_search — grocery stores that deliver to the user and their products; get_shopping_list — the shopping list now, what the last ones had and what the user marked; set_shopping_list — save a new list of what the diet needs for the next days, or the current one changed (shown in the app and pushed to the iPhone; the user orders on the delivery service themselves).";
             let meals = if host.meals_enabled() { MEALS } else { "" };
             ok(
                 &id,
@@ -720,7 +695,7 @@ fn handle_one(msg: &Value, host: &dyn McpHost) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             if MEAL_TOOLS.contains(&name) && !host.meals_enabled() {
-                return Some(ok(&id, tool_result(Err(tr("meals_food_picks_are_off_turn_them").to_string()))));
+                return Some(ok(&id, tool_result(Err(tr("meals_the_shopping_list_is_off_turn").to_string()))));
             }
             let reads_only = name == "set_night_start" && args.as_object().is_none_or(|a| a.values().all(Value::is_null));
             if SETTING_TOOLS.contains(&name) && !reads_only && host.agent_settings() == AgentSettings::Never {
@@ -759,12 +734,12 @@ fn handle_one(msg: &Value, host: &dyn McpHost) -> Option<Value> {
                     Some(t) => host.set_diet(&t.chars().take(8000).collect::<String>()),
                     None => Err(tr("mcp_meals_text_is_required").to_string()),
                 },
-                "food_search" => host.food_search(args.get("query").and_then(Value::as_str).filter(|q| !q.trim().is_empty())),
-                "food_menu" => match args.get("venue").and_then(Value::as_str) {
-                    Some(v) => host.food_menu(v),
-                    None => Err(tr("mcp_meals_a_restaurant_has_no_slug").to_string()),
-                },
-                "set_meal_options" => parse_meal_options(&args).and_then(|p| host.set_meal_options(p)),
+                "food_search" => {
+                    let text = |k: &str| args.get(k).and_then(Value::as_str).filter(|t| !t.trim().is_empty());
+                    host.food_search(text("query"), text("store"))
+                }
+                "get_shopping_list" => host.get_shopping_list(),
+                "set_shopping_list" => serde_json::from_value(args.clone()).map_err(|e| tr!("mcp_meals_the_list_is_not_right", error = e)).and_then(|d| host.set_shopping_list(d)),
                 "start_focus_lock" => parse_focus(&args).and_then(|m| host.start_focus_lock(m, args.get("reason").and_then(Value::as_str))),
                 _ => return Some(err(&id, -32602, &format!("Unknown tool: {name}"))),
             };
@@ -862,14 +837,15 @@ mod tests {
         fn set_diet(&self, t: &str) -> Result<Value, String> {
             Ok(json!({ "diet": t }))
         }
-        fn food_search(&self, q: Option<&str>) -> Result<Value, String> {
-            Ok(json!({ "query": q }))
+        fn food_search(&self, q: Option<&str>, s: Option<&str>) -> Result<Value, String> {
+            Ok(json!({ "query": q, "store": s }))
         }
-        fn food_menu(&self, v: &str) -> Result<Value, String> {
-            Ok(json!({ "venue": v }))
+        fn get_shopping_list(&self) -> Result<Value, String> {
+            Ok(json!({}))
         }
-        fn set_meal_options(&self, p: Vec<MealPick>) -> Result<Value, String> {
-            Ok(json!({ "venues": p.iter().map(|p| json!({ "venue": p.venue, "dishes": p.dishes.len() })).collect::<Vec<_>>() }))
+        fn set_shopping_list(&self, d: Draft) -> Result<Value, String> {
+            self.1.borrow_mut().push(json!({ "list": d.groups[0].items.iter().map(|i| (i.name.clone(), i.amount, i.others.len())).collect::<Vec<_>>(), "to_try": d.store_to_try }));
+            Ok(json!({"ok": true}))
         }
         fn set_autolock(&self, k: DayKind, min: Option<u32>) -> Result<Value, String> {
             self.1.borrow_mut().push(json!({ "autolock": k, "min": min }));
@@ -946,19 +922,18 @@ mod tests {
     }
 
     #[test]
-    fn meal_options_args() {
-        let p = parse_meal_options(&json!({ "venues": [
-            { "venue": "salad-bar", "dishes": [{ "id": "a1", "why": "белок" }, { "id": "a2" }, { "why": "no id" }] },
-            { "venue": "b", "dishes": [{ "id": "b1" }] }, { "venue": "c", "dishes": [{ "id": "c1" }] }, { "venue": "d", "dishes": [{ "id": "d1" }] }
-        ]}))
-        .unwrap();
-        assert_eq!(p.len(), 4);
-        assert_eq!(p[0].dishes, vec![("a1".to_string(), "белок".to_string()), ("a2".to_string(), String::new())]);
-        assert!(parse_meal_options(&json!({ "venues": [] })).is_err());
-        assert!(parse_meal_options(&json!({ "venues": [{ "venue": "x", "dishes": [] }] })).unwrap_err().contains('x'));
+    fn shopping_list_args() {
         let h = Fake(RefCell::new(vec![]), RefCell::new(vec![]));
-        let r = handle(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"food_search","arguments":{"query":"  "}}}"#, &h).unwrap();
-        assert!(r.contains(r#"\"query\": null"#), "{r}");
+        let r = call(&h, "food_search", json!({ "query": "  ", "store": "albert" }));
+        assert!(r["content"][0]["text"].as_str().unwrap().contains(r#""query": null"#), "{r}");
+        let items = json!([{ "name": "Kale", "store": "albert", "id": "a1", "amount": 2, "others": ["a2"], "in_season": true }, { "name": "Oats", "store": "albert", "id": "a3" }]);
+        let args = json!({ "groups": [{ "name": "Greens", "why": "every day", "items": items }], "store_to_try": "delmart" });
+        assert_eq!(call(&h, "set_shopping_list", args)["isError"], false);
+        assert_eq!(h.1.borrow().last().unwrap(), &json!({ "list": [["Kale", 2, 1], ["Oats", 0, 0]], "to_try": "delmart" }));
+        // What is missing is named.
+        let r = call(&h, "set_shopping_list", json!({ "groups": [{ "name": "Greens", "items": [{ "name": "Kale", "store": "albert" }] }] }));
+        assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("`id`"), "{r}");
+        assert_eq!(call(&h, "set_shopping_list", json!({}))["isError"], true);
     }
 
     #[test]

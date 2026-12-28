@@ -3,41 +3,39 @@
 
 use serde_json::{json, Value};
 
-use crate::meals::{km, short, Dish, Venue};
+use crate::meals::{km, short, Product, Venue, MAX_KM};
 
 fn s(v: &Value, k: &str) -> String {
-    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+    short(v.get(k).and_then(Value::as_str).unwrap_or_default(), 200)
 }
 
-/// Venues of `/v1/pages/restaurants` (or the grocery list) that deliver to `at` and are within
-/// `max_km`, nearest first.
-pub fn parse_venues(page: &Value, at: (f64, f64), max_km: f64) -> Vec<Venue> {
-    // The restaurants page has `city`; the grocery list only `city_data.slug`.
-    let city = Some(s(page, "city")).filter(|c| !c.is_empty()).unwrap_or_else(|| s(&page["city_data"], "slug"));
+/// Grocery stores of `/v1/pages/venue-list/category-grocery` within `MAX_KM` of `at`, nearest
+/// first. A closed one stays (the user orders later); one that is open and still doesn't deliver
+/// only sends parcels by post.
+pub fn parse_stores(page: &Value, at: (f64, f64)) -> Vec<Venue> {
+    let city = s(&page["city_data"], "slug");
     let mut out: Vec<Venue> = Vec::new();
     for item in page["sections"].as_array().into_iter().flatten().flat_map(|sec| sec["items"].as_array().into_iter().flatten()) {
         let v = &item["venue"];
         let slug = s(v, "slug");
         let (Some(lon), Some(lat)) = (v["location"][0].as_f64(), v["location"][1].as_f64()) else { continue };
-        if slug.is_empty() || v["delivers"] != json!(true) || out.iter().any(|o| o.slug == slug) {
+        let open = v["online"] == json!(true);
+        if slug.is_empty() || s(v, "product_line") != "grocery" || (open && v["delivers"] != json!(true)) || out.iter().any(|o| o.slug == slug) {
             continue;
         }
         let d = km(at, (lat, lon));
-        if d > max_km {
+        if d > MAX_KM {
             continue;
         }
-        let kind = if s(v, "product_line") == "restaurant" { "restaurant" } else { "venue" };
         out.push(Venue {
-            url: format!("https://wolt.com/en/{}/{}/{kind}/{slug}", s(v, "country").to_lowercase(), city),
+            url: format!("https://wolt.com/en/{}/{city}/venue/{slug}", s(v, "country").to_lowercase()),
             slug,
             name: s(v, "name"),
             km: (d * 10.0).round() / 10.0,
             eta: s(v, "estimate_range"),
-            rating: v["rating"]["score"].as_f64(),
+            votes: v["rating"]["volume"].as_i64().unwrap_or(0),
             tags: v["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect(),
-            online: v["online"] == json!(true),
             currency: s(v, "currency"),
-            store: kind == "venue",
             image: s(&item["image"], "url"),
         });
     }
@@ -45,8 +43,9 @@ pub fn parse_venues(page: &Value, at: (f64, f64), max_km: f64) -> Vec<Venue> {
     out
 }
 
-/// Dishes of `/v1/pages/search` (target "items").
-pub fn parse_search(page: &Value) -> Vec<Dish> {
+/// Products of `/v1/pages/search` (target "items"), restaurant dishes among them: the caller
+/// keeps those of the stores it knows.
+pub fn parse_search(page: &Value) -> Vec<Product> {
     page["sections"]
         .as_array()
         .into_iter()
@@ -56,13 +55,25 @@ pub fn parse_search(page: &Value) -> Vec<Dish> {
             let m = &item["menu_item"];
             let d = &item["link"]["menu_item_details"];
             let id = s(m, "id");
-            (!id.is_empty()).then(|| Dish {
+            let by_weight = d["is_sold_by_weight"] == json!(true);
+            let size = d["unit_size"].as_f64().filter(|n| *n >= 1.0).map(|n| n.round() as i64);
+            let pack = match (size, d["unit_size_type"].as_str()) {
+                (Some(n), Some("weight-in-grams")) if by_weight => format!("~{n} g"),
+                (Some(n), Some("weight-in-grams")) => format!("{n} g"),
+                (Some(n), Some("volume-in-milliliters")) if n % 1000 == 0 => format!("{} l", n / 1000),
+                (Some(n), Some("volume-in-milliliters")) => format!("{n} ml"),
+                _ => String::new(),
+            };
+            // Some goods sold by weight are priced per 100 g.
+            let per_kg = if by_weight && d["unit_price_type"] == "per-100g" { 10 } else { 1 };
+            (!id.is_empty()).then(|| Product {
                 id,
-                venue: s(d, "venue_slug"),
-                name: s(m, "name"),
-                description: short(&s(d, "description"), 140),
-                price: m["price"].as_i64().unwrap_or(0),
+                store: s(d, "venue_slug"),
+                title: titled(&s(m, "name"), &pack),
+                description: s(d, "description"),
+                price: m["price"].as_i64().unwrap_or(0) * per_kg,
                 currency: s(m, "currency"),
+                by_weight,
                 available: m["is_available"] != json!(false),
                 image: s(&m["image"], "url"),
             })
@@ -70,26 +81,46 @@ pub fn parse_search(page: &Value) -> Vec<Dish> {
         .collect()
 }
 
-/// Dishes of a venue's `/consumer-assortment/v1/venues/slug/{slug}/assortment`.
-pub fn parse_menu(page: &Value, slug: &str, currency: &str) -> Vec<Dish> {
+/// Products of a store's own search, `/venues/slug/{slug}/assortment/items/search`.
+pub fn parse_store_search(page: &Value, slug: &str, currency: &str) -> Vec<Product> {
     page["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|m| {
             let id = s(m, "id");
-            (!id.is_empty()).then(|| Dish {
+            let weight = &m["sell_by_weight_config"];
+            let pack = match weight["grams_per_step"].as_i64() {
+                Some(g) => format!("~{g} g"),
+                None => s(m, "unit_info"),
+            };
+            (!id.is_empty()).then(|| Product {
                 id,
-                venue: slug.to_string(),
-                name: s(m, "name"),
-                description: short(&s(m, "description"), 140),
-                price: m["price"].as_i64().unwrap_or(0),
+                store: slug.to_string(),
+                title: titled(&s(m, "name"), &pack),
+                description: s(m, "description"),
+                price: weight["price_per_kg"].as_i64().or(m["price"].as_i64()).unwrap_or(0),
                 currency: currency.to_string(),
+                by_weight: weight.is_object(),
                 available: m["disabled_info"].is_null(),
                 image: s(&m["images"][0], "url"),
             })
         })
         .collect()
+}
+
+/// The store's own name of a product, with the pack size after it unless the name has it, maybe in
+/// other words ("0,25l", "2 ks"). What a piece sold by the kilogram weighs ("~320 g") always shows.
+fn titled(name: &str, pack: &str) -> String {
+    let squash = |t: &str| t.to_lowercase().split_whitespace().collect::<String>();
+    let number = name.trim_end_matches(char::is_alphabetic);
+    let unit = name[number.len()..].chars().count();
+    let sized = !pack.starts_with('~') && (1..=3).contains(&unit) && number.trim_end().ends_with(|c: char| c.is_ascii_digit());
+    if pack.is_empty() || sized || squash(name).contains(&squash(pack)) {
+        name.to_string()
+    } else {
+        format!("{name} {pack}")
+    }
 }
 
 /// Wolt's image CDNs resize by `?w=`: a phone gets kilobytes, not a full photo.
@@ -101,7 +132,7 @@ pub fn sized(url: &str, width: u32) -> String {
     }
 }
 
-pub fn dish_url(venue_url: &str, id: &str) -> String {
+pub fn product_url(venue_url: &str, id: &str) -> String {
     format!("{venue_url}/itemid-{id}")
 }
 
@@ -109,36 +140,27 @@ pub fn dish_url(venue_url: &str, id: &str) -> String {
 mod tests {
     use super::*;
 
-    fn page() -> Value {
-        json!({
-            "city": "helsinki",
-            "sections": [
-                { "name": "category-list", "items": [{ "title": "Pizza" }] },
-                { "name": "restaurants-delivering-venues", "items": [
-                    { "venue": { "slug": "far-away", "name": "Far", "location": [25.10, 60.25], "delivers": true, "online": true, "country": "FIN", "product_line": "restaurant" } },
-                    { "venue": { "slug": "salad-bar", "name": "Salad Bar", "location": [24.9400, 60.1690], "delivers": true, "online": true, "country": "FIN",
-                                 "product_line": "restaurant", "estimate_range": "20-30", "rating": { "score": 9.1 }, "tags": ["salad"] } },
-                    { "venue": { "slug": "no-delivery", "name": "Pickup", "location": [24.9390, 60.1700], "delivers": false, "country": "FIN" } },
-                    { "venue": { "slug": "shop", "name": "Shop", "location": [24.9300, 60.1700], "delivers": true, "online": false, "country": "FIN", "product_line": "grocery" } }
-                ]}
-            ]
-        })
-    }
-
     #[test]
-    fn venues_near_and_delivering_only() {
-        let v = parse_venues(&page(), (60.1699, 24.9384), 3.0);
-        assert_eq!(v.iter().map(|v| v.slug.as_str()).collect::<Vec<_>>(), ["salad-bar", "shop"]);
-        assert_eq!(v[0].url, "https://wolt.com/en/fin/helsinki/restaurant/salad-bar");
-        assert_eq!(v[1].url, "https://wolt.com/en/fin/helsinki/venue/shop");
-        assert!(!v[0].store && v[1].store);
-        assert_eq!((v[0].eta.as_str(), v[0].rating, v[0].online), ("20-30", Some(9.1), true));
-        assert!(!v[1].online);
-        assert_eq!(parse_venues(&page(), (60.1699, 24.9384), 20.0).len(), 3);
-        let mut grocery = page();
-        grocery.as_object_mut().unwrap().remove("city");
-        grocery["city_data"] = json!({ "slug": "helsinki" });
-        assert_eq!(parse_venues(&grocery, (60.1699, 24.9384), 3.0)[1].url, "https://wolt.com/en/fin/helsinki/venue/shop");
+    fn grocery_stores_that_deliver_nearest_first() {
+        let venue = |slug: &str, line: &str, at: [f64; 2], online: bool, delivers: bool| {
+            json!({ "venue": { "slug": slug, "name": format!("{slug} "), "location": at, "delivers": delivers, "online": online, "country": "CZE", "currency": "CZK",
+                               "product_line": line, "estimate_range": "20-30", "rating": { "score": 9.1, "volume": 120 }, "tags": ["grocery"] },
+                    "image": { "url": "https://img/s.jpg" } })
+        };
+        let page = json!({ "city_data": { "slug": "prague" }, "sections": [{ "items": [
+            venue("far", "grocery", [14.43, 50.15], true, true),
+            venue("closed", "grocery", [14.43, 50.09], false, false),
+            venue("near", "grocery", [14.428, 50.082], true, true),
+            venue("near", "grocery", [14.428, 50.082], true, true),
+            venue("parcels", "grocery", [14.428, 50.082], true, false),
+            venue("wine", "alcohol", [14.428, 50.082], true, true),
+            venue("bistro", "restaurant", [14.428, 50.082], true, true),
+            venue("brno", "grocery", [16.6, 49.2], true, true)
+        ]}]});
+        let v = parse_stores(&page, (50.0811, 14.4280));
+        assert_eq!(v.iter().map(|v| v.slug.as_str()).collect::<Vec<_>>(), ["near", "closed", "far"]);
+        assert_eq!(v[0].url, "https://wolt.com/en/cze/prague/venue/near");
+        assert_eq!((v[0].name.as_str(), v[0].eta.as_str(), v[0].votes), ("near", "20-30", 120));
     }
 
     #[test]
@@ -148,24 +170,42 @@ mod tests {
     }
 
     #[test]
-    fn search_and_menu_dishes() {
-        let search = json!({ "sections": [{ "items": [{
-            "link": { "menu_item_details": { "venue_slug": "salad-bar", "description": "Chicken,\n fresh   salad" } },
-            "menu_item": { "id": "a1", "name": "Chicken salad", "price": 1390, "currency": "EUR", "is_available": true, "image": { "url": "https://img/a1.jpg" } }
-        }]}]});
-        let d = parse_search(&search);
-        assert_eq!(d[0].venue, "salad-bar");
-        assert_eq!(d[0].description, "Chicken, fresh salad");
-        assert_eq!((d[0].price, d[0].available, d[0].image.as_str()), (1390, true, "https://img/a1.jpg"));
-        let menu = json!({ "items": [
-            { "id": "m1", "name": "Bowl", "description": "x".repeat(200), "price": 1200, "disabled_info": null },
-            { "id": "m2", "name": "Gone", "price": 900, "disabled_info": { "reason": "sold out" } }
-        ]});
-        let m = parse_menu(&menu, "salad-bar", "EUR");
-        assert_eq!(m[0].description.chars().count(), 141);
-        assert!(m[0].available && !m[1].available);
+    fn products_have_their_pack_size_and_price() {
+        let hit = |name: &str, price: i64, more: Value| {
+            let mut d = json!({ "venue_slug": "delmart", "description": "Fresh,\n  sweet" });
+            d.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!({ "link": { "menu_item_details": d }, "menu_item": { "id": "a1", "name": name, "price": price, "currency": "CZK", "is_available": true, "image": { "url": "https://img/a1.jpg" } } })
+        };
+        let p = parse_search(&json!({ "sections": [{ "items": [
+            hit("Borůvky vanička 125g", 8990, json!({ "unit_size": 125, "unit_size_type": "weight-in-grams" })),
+            hit("Banány", 3400, json!({ "unit_size": 400, "unit_size_type": "weight-in-grams" })),
+            hit("Mléko", 3390, json!({ "unit_size": 1000, "unit_size_type": "volume-in-milliliters" })),
+            hit("Banány plantainy", 899, json!({ "unit_size": 0, "unit_price_type": "per-100g", "is_sold_by_weight": true }))
+        ]}]}));
+        assert_eq!(p.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Borůvky vanička 125g", "Banány 400 g", "Mléko 1 l", "Banány plantainy"]);
+        assert_eq!((p[0].store.as_str(), p[0].description.as_str(), p[0].price, p[0].by_weight), ("delmart", "Fresh, sweet", 8990, false));
+        assert_eq!((p[3].price, p[3].by_weight), (8990, true));
+
+        let p = parse_store_search(
+            &json!({ "items": [
+                { "id": "m1", "name": "Albert losos uzený kousky", "price": 7490, "unit_info": "100 g", "disabled_info": null, "sell_by_weight_config": null, "images": [{ "url": "https://img/m1.jpg" }] },
+                { "id": "m2", "name": "Losos porce filet", "price": 53500, "unit_info": null, "disabled_info": null, "sell_by_weight_config": { "grams_per_step": 320, "price_per_kg": 53500 } },
+                { "id": "m3", "name": "Gone", "price": 900, "disabled_info": { "reason": "sold out" } }
+            ]}),
+            "albert",
+            "CZK",
+        );
+        assert_eq!((p[0].title.as_str(), p[0].by_weight, p[0].image.as_str()), ("Albert losos uzený kousky 100 g", false, "https://img/m1.jpg"));
+        assert_eq!((p[1].title.as_str(), p[1].price, p[1].by_weight), ("Losos porce filet ~320 g", 53500, true));
+        assert!(p[1].available && !p[2].available);
+
+        assert_eq!(titled("Olivový olej 0,25l", "250 ml"), "Olivový olej 0,25l");
+        assert_eq!(titled("Salát Little Gem 2 ks", "2 pcs"), "Salát Little Gem 2 ks");
+        assert_eq!(titled("Dobrá vejce 3 cereálie velikost L", "6 pcs"), "Dobrá vejce 3 cereálie velikost L 6 pcs");
+        assert_eq!(titled("Pórek 1 ks", "~186 g"), "Pórek 1 ks ~186 g");
+
         assert_eq!(sized("https://imageproxy.wolt.com/assets/a", 160), "https://imageproxy.wolt.com/assets/a?w=160");
         assert_eq!(sized("", 160), "");
-        assert_eq!(dish_url("https://wolt.com/en/fin/helsinki/restaurant/salad-bar", "m1"), "https://wolt.com/en/fin/helsinki/restaurant/salad-bar/itemid-m1");
+        assert_eq!(product_url("https://wolt.com/en/cze/prague/venue/albert", "m1"), "https://wolt.com/en/cze/prague/venue/albert/itemid-m1");
     }
 }

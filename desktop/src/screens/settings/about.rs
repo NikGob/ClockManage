@@ -44,11 +44,11 @@ impl Settings {
     /// Meals is optional: off, none of it runs, and its screen and MCP tools are hidden.
     pub(super) fn meals(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config) {
         let on = cfg.meals.enabled;
-        section(ui, Some(tr("main_meals")), Some(tr("settings_optional_before_each_meal_an")), |ui| {
+        section(ui, Some(tr("main_meals")), Some(tr("settings_optional_on_the_days_you")), |ui| {
             let desc = if on { tr("settings_on_the_meals_screen_is") } else { tr("settings_off_nothing_of_it_runs") };
             let (mut flip, mut open) = (None, false);
-            badge_row(ui, Badge::soft(ui, Icon::Restaurant), tr("settings_food_picks"), None, Some(desc), |ui| {
-                flip = switch(ui, "meals", on, tr("settings_food_picks"), None, true);
+            badge_row(ui, Badge::soft(ui, Icon::Restaurant), tr("meals_shopping_list"), None, Some(desc), |ui| {
+                flip = switch(ui, "meals", on, tr("meals_shopping_list"), None, true);
                 if on {
                     open = btn(ui, tr("app_open"), None, Style::Text, true).clicked();
                 }
