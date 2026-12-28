@@ -105,16 +105,16 @@ export function mountMeals(root, ctx) {
         ${ready() ? '' : `<button class="btn tonal interactive" data-tab="settings">${icon('settings')}${tr('main_settings')}</button>`}</div></div>`);
     }
     return `${status}<section class="section"><h2>${esc(lines.title)}</h2>
-      <p class="section-d">${esc(lines.note)}<br>${esc(tr('meals_press_a_product_to_open_it', { service: list.service }))}</p>
+      <p class="section-d">${esc(lines.note)}<br>${esc(tr('meals_press_a_product_to_open_it', { service: list.service }))}${list.stores.length > 1 ? ` ${esc(tr('meals_choose_where_to_buy_the'))}` : ''}</p>
       ${iconLine('history', lines.new)}${iconLine('eco', lines.season)}${iconLine('home', lines.skipped, 'quiet')}
       ${list.stores.map(storeCard).join('')}</section>`;
   }
 
-  /** The main store's products stand under what the diet asks for; another store's few name it
-   *  themselves, and the store to try has an outline instead of a fill. */
+  /** The main store's products stand under what the diet asks for; the others' name it themselves,
+   *  and the store to try has an outline instead of a fill. */
   function storeCard(store, i) {
     const main = i === 0 && !store.to_try;
-    const title = store.to_try ? tr('meals_a_store_to_try', { store: store.name }) : main ? store.name : tr('meals_also_from', { store: store.name });
+    const title = store.to_try ? tr('meals_a_store_to_try', { store: store.name }) : store.name;
     const km = dec(Math.round(store.km * 10) / 10);
     const facts = store.eta ? tr('meals_km_min', { km, eta: store.eta }) : tr('meals_km_away', { km });
     const rows = (items) => items.map((item) => product(item, store, main)).join('');

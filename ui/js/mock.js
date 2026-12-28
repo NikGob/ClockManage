@@ -81,7 +81,6 @@ function shoppingList() {
         food(greens, L('Кейл', 'Kale'), '🥬', 2, 'new season', ['Kadeřávek 200 g', 3990], ['Kadeřávek bio 150 g', 4990]),
         food(greens, L('Брюссельская капуста', 'Brussels sprouts'), '🥦', 1, 'new season', ['Růžičková kapusta 500 g', 4490]),
         food(berries, L('Голубика', 'Blueberries'), '🫐', 2, '', ['Borůvky 125 g', 5990], ['Borůvky kanadské 250 g', 9990]),
-        food(berries, L('Малина', 'Raspberries'), '🍓', 1, 'new', ['Maliny 125 g', 6490]),
         food(nuts, L('Миндаль', 'Almonds'), '🌰', 1, 'new', ['Mandle natural 200 g', 8990]),
         food(protein, L('Греческий йогурт', 'Greek yogurt'), '🥣', 2, '', ['Řecký jogurt 0 % 500 g', 5290]),
         food(protein, L('Яйца', 'Eggs'), '🥚', 1, '', ['Vejce M 10 ks', 6490]),
@@ -91,10 +90,23 @@ function shoppingList() {
         food(chocolate, L('Тёмный шоколад', 'Dark chocolate'), '🍫', 1, '', ['Hořká čokoláda 85 % 100 g', 4990]),
       ] },
       { slug: 'fresh', name: 'Fresh Market Vršovice', url: `${WOLT}fresh`, km: 1.3, eta: '20-30', image: pic('🏬'), to_try: false, items: [
+        food(greens, L('Свёкла', 'Beetroot'), '🍠', 1, 'season', ['Červená řepa 500 g', 3290]),
+        food(berries, L('Малина', 'Raspberries'), '🍓', 1, 'new', ['Maliny 125 g', 6490]),
         food(berries, L('Гранат', 'Pomegranate'), '🍎', 1, 'new season', ['Granátové jablko 1 ks', 3490]),
         food(protein, L('Красная чечевица', 'Red lentils'), '🍛', 1, 'new', ['Čočka červená 500 g', 4490]),
       ] },
+      { slug: 'asian', name: 'Asian Pantry Karlín', url: `${WOLT}asian`, km: 2.6, eta: '25-35', image: pic('🏮'), to_try: false, items: [
+        food(greens, L('Шиитаке', 'Shiitake'), '🍄', 1, 'new', ['Shiitake čerstvé 150 g', 7990]),
+        food(protein, L('Тофу', 'Tofu'), '🍢', 2, '', ['Tofu natural 300 g', 4990]),
+        food(carbs, L('Соба', 'Soba'), '🍜', 1, 'new', ['Pohankové nudle soba 300 g', 6990]),
+      ] },
+      { slug: 'fishmonger', name: 'Fishmonger Žižkov', url: `${WOLT}fishmonger`, km: 2.9, eta: '30-40', image: pic('🎣'), to_try: false, items: [
+        food(fish, L('Лосось', 'Salmon'), '🍣', 1, '', ['Losos filet s kůží 250 g', 18990]),
+        food(fish, L('Форель', 'Trout'), '🐠', 1, 'new', ['Pstruh duhový 300 g', 12990]),
+        food(fish, L('Сельдь', 'Herring'), '🐟', 1, 'new', ['Sleď filety 200 g', 8990]),
+      ] },
       { slug: 'organic', name: 'Organic Pantry Strašnice', url: `${WOLT}organic`, km: 3.4, eta: '35-45', image: pic('🏡'), to_try: true, items: [
+        food(nuts, L('Тыквенные семечки', 'Pumpkin seeds'), '🎃', 1, 'new', ['Dýňová semínka loupaná 200 g', 7490]),
         food(protein, L('Темпе', 'Tempeh'), '🧆', 1, 'new', ['Tempeh natural 180 g', 6990]),
         food(protein, L('Кефир', 'Kefir'), '🥛', 1, 'new', ['Kefír farmářský 500 ml', 4290]),
       ] },

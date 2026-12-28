@@ -631,7 +631,7 @@ function actsHtml(d) {
 /** A product: the food and how much of it, the store's name for it and the price. A press opens it on
  *  the service. */
 function dishHtml(d, v, main, marks) {
-  const price = money(d.price, d.currency);
+  const price = d.price == null ? '' : money(d.price, d.currency); // the push of a long list has none
   const line = [main ? '' : d.group, d.title || d.why, d.by_weight ? tr('meals_per_kg', { price }) : price].filter(Boolean).join(' · ');
   const tag = (text, cls = '') => ` <span class="tag ${cls}">${text}</span>`;
   const mark = d.never ? tag(tr('meals_not_for_me')) : d.have ? tag(tr('meals_at_home')) : d.pin ? tag(tr('meals_every_list')) : d.new ? tag(tr('meals_new'), 'new') : '';
@@ -641,8 +641,8 @@ function dishHtml(d, v, main, marks) {
     marks ? `<button class="more" data-act="more" data-food="${esc(d.name)}" aria-expanded="${more}" aria-label="${esc(`${tr('today_more')}: ${d.name}`)}">${icon('more')}</button>` : ''}</div>${marks && more ? actsHtml(d) : ''}`;
 }
 
-/** A store. The products of the main one stand under what the diet asks for; another store's few
- *  name it themselves. */
+/** A store. The products of the main one stand under what the diet asks for; the others' name it
+ *  themselves. */
 function venueHtml(v, main, p, service) {
   let group = '';
   const dish = (d) => {
@@ -652,7 +652,7 @@ function venueHtml(v, main, p, service) {
     // 0.7.0, the version before the shopping list, sends no note and takes no marks.
     return `<div class="prod">${head}${dishHtml(d, v, main, p.note !== undefined)}</div>`;
   };
-  const name = v.to_try ? tr('meals_a_store_to_try', { store: v.name }) : main ? v.name : tr('meals_also_from', { store: v.name });
+  const name = v.to_try ? tr('meals_a_store_to_try', { store: v.name }) : v.name;
   return `<article class="venue">
       ${v.image ? `<div class="banner" style="background-image:url('${esc(v.image)}')"></div>` : ''}
       <div class="vhead"><div class="grow"><div class="vname">${esc(name)}</div>
@@ -669,9 +669,11 @@ function listHtml(p, wait) {
   // Picks made before the PC named their service are all from Wolt (a brand name: not translated).
   const service = p.service || 'Wolt';
   const line = (text, ic, cls = '') => (text ? `<p class="line ${cls}">${ic ? icon(ic) : ''}<span>${esc(text)}</span></p>` : '');
+  // 0.7.0 has no main store.
+  const where = p.note !== undefined && stores.length > 1 ? ` ${tr('meals_choose_where_to_buy_the')}` : '';
   return `<h2>${esc(p.title || tr('meals_shopping_list'))}</h2>${
     line(p.note ?? tr('meals_made', { made: clockAt(p.at) }), '', 'muted')}${
-    line(tr('meals_press_a_product_to_open_it', { service }), '', 'muted')}${
+    line(tr('meals_press_a_product_to_open_it', { service }) + where, '', 'muted')}${
     line(p.new, 'history')}${line(p.season, 'leaf')}${line(p.skipped, 'home', 'muted')}${
     stores.map((v, i) => venueHtml(v, i === 0 && !v.to_try, p, service)).join('')}`;
 }

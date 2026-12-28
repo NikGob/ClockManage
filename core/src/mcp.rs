@@ -402,7 +402,7 @@ fn meal_tools() -> Value {
         {
             "name": "food_search",
             "title": "Find groceries",
-            "description": "Grocery stores that deliver to the user's address and their products. Without arguments — up to 30 stores, the well-known and near ones first: slug, name, km, eta in minutes, votes (how many people rated it), tags; a store that is closed now is there too: the user orders later. With query and store (a slug) — up to 10 products of that store. With query alone — up to 20 products from all the stores, at most 2 per store, and stores{slug: name, km, eta}: for what the store you chose doesn't have. A product: id, store, name (as the store writes it, with the pack size), description, price in minor units of currency (cents, kopecks); per_kg: true — it is sold by weight and the price is per kilogram. One food per query, in the main language of the country the stores are in (Czech in Prague), whatever language the names come in; up to 10 searches at once.",
+            "description": "Grocery stores that deliver to the user's address and their products. Without arguments — up to 60 stores, the well-known and near ones first: slug, name, km, eta in minutes, votes (how many people rated it), tags; a store that is closed now is there too: the user orders later. With query and store (a slug) — up to 10 products of that store. With query alone — up to 20 products from all the stores, at most 2 per store, and stores{slug: name, km, eta}: for what the store you chose doesn't have. A product: id, store, name (as the store writes it, with the pack size), description, price in minor units of currency (cents, kopecks); per_kg: true — it is sold by weight and the price is per kilogram. One food per query, in the main language of the country the stores are in (Czech in Prague), whatever language the names come in; up to 10 searches at once.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -423,10 +423,22 @@ fn meal_tools() -> Value {
         {
             "name": "set_shopping_list",
             "title": "Save a new shopping list",
-            "description": "Saves a new shopping list in place of the current one and tells the user: it shows on the Meals screen, every product a link to the delivery service, and goes to the paired iPhone. The user orders there themselves; nothing is put in a basket. Up to 20 products in food groups, from a main store (the one with the most products), at most one more and store_to_try. Never drinks. Refused as a whole, with every reason at once, when a product isn't from food_search or the current list, a food is there twice or is in not_for_me or have_it, or store_to_try was on a recent list. Answers how many foods are new and how many the last lists had, and missing — foods of on_every_list this one lacks. To change the current list, also one just saved, send it whole with change: true: it stays the list of its days, and the marks are kept for the next one.",
+            "description": "Saves a new shopping list in place of the current one and tells the user: it shows on the Meals screen, every product a link to the delivery service, and goes to the paired iPhone. The user orders there themselves; nothing is put in a basket. Up to 30 products in food groups from at least 5 stores (fewer if the user wants), 3 products or more of each; the store with the most is the main one. Never drinks. Refused as a whole, with every reason at once, when a product isn't from food_search or the current list, a food is there twice or is in not_for_me, have_it or excluded, or store_to_try was on a recent list. Answers how many foods are new and how many the last lists had, and missing — foods of on_every_list this one lacks. To change the current list, also one just saved, send it whole with change: true: it stays the list of its days, and the marks are kept for the next one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "excluded": {
+                        "type": "array",
+                        "description": "Written first: everything the diet rules out or doesn't want on its own, an entry for each kind of food",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "diet_says": { "type": "string", "maxLength": 90, "description": "The rule in the words of the diet" },
+                                "foods": { "type": "array", "minItems": 1, "items": { "type": "string", "maxLength": 40 }, "description": "Every food of that kind, ten or so, each by the plain name it would have on this list: in the user's language, not only the diet's own example, and no conditions. For \"no plain pasta (penne)\": penne, spaghetti, fusilli, macaroni, noodles, lasagne and so on. An item whose `name` has one of these in it is refused, unless it is in on_every_list" }
+                            },
+                            "required": ["diet_says", "foods"]
+                        }
+                    },
                     "groups": {
                         "type": "array", "minItems": 1, "maxItems": 10,
                         "description": "The food groups of the diet, the most often needed first",
@@ -436,7 +448,7 @@ fn meal_tools() -> Value {
                                 "name": { "type": "string", "maxLength": 40, "description": "In the user's language, e.g. \"Berries\"" },
                                 "why": { "type": "string", "maxLength": 90, "description": "How often the diet asks for it and why, e.g. \"every day · for memory\"" },
                                 "items": {
-                                    "type": "array", "minItems": 1, "maxItems": 6,
+                                    "type": "array", "minItems": 1, "maxItems": 10,
                                     "items": {
                                         "type": "object",
                                         "properties": {
@@ -457,7 +469,7 @@ fn meal_tools() -> Value {
                     "store_to_try": { "type": "string", "description": "The slug of the store on this list that is there to be tried" },
                     "change": { "type": "boolean", "description": "This is the current list with something changed, not a new one" }
                 },
-                "required": ["groups"],
+                "required": ["excluded", "groups"],
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
@@ -844,7 +856,7 @@ mod tests {
             Ok(json!({}))
         }
         fn set_shopping_list(&self, d: Draft) -> Result<Value, String> {
-            self.1.borrow_mut().push(json!({ "list": d.groups[0].items.iter().map(|i| (i.name.clone(), i.amount, i.others.len())).collect::<Vec<_>>(), "to_try": d.store_to_try }));
+            self.1.borrow_mut().push(json!({ "list": d.groups[0].items.iter().map(|i| (i.name.clone(), i.amount, i.others.len())).collect::<Vec<_>>(), "to_try": d.store_to_try, "excluded": d.excluded.len() }));
             Ok(json!({"ok": true}))
         }
         fn set_autolock(&self, k: DayKind, min: Option<u32>) -> Result<Value, String> {
@@ -927,9 +939,9 @@ mod tests {
         let r = call(&h, "food_search", json!({ "query": "  ", "store": "albert" }));
         assert!(r["content"][0]["text"].as_str().unwrap().contains(r#""query": null"#), "{r}");
         let items = json!([{ "name": "Kale", "store": "albert", "id": "a1", "amount": 2, "others": ["a2"], "in_season": true }, { "name": "Oats", "store": "albert", "id": "a3" }]);
-        let args = json!({ "groups": [{ "name": "Greens", "why": "every day", "items": items }], "store_to_try": "delmart" });
+        let args = json!({ "groups": [{ "name": "Greens", "why": "every day", "items": items }], "store_to_try": "delmart", "excluded": [{ "diet_says": "no eggs", "foods": ["eggs"] }] });
         assert_eq!(call(&h, "set_shopping_list", args)["isError"], false);
-        assert_eq!(h.1.borrow().last().unwrap(), &json!({ "list": [["Kale", 2, 1], ["Oats", 0, 0]], "to_try": "delmart" }));
+        assert_eq!(h.1.borrow().last().unwrap(), &json!({ "list": [["Kale", 2, 1], ["Oats", 0, 0]], "to_try": "delmart", "excluded": 1 }));
         // What is missing is named.
         let r = call(&h, "set_shopping_list", json!({ "groups": [{ "name": "Greens", "items": [{ "name": "Kale", "store": "albert" }] }] }));
         assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("`id`"), "{r}");

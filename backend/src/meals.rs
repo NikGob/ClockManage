@@ -458,7 +458,7 @@ pub fn set_shopping_list(shared: &Shared, mut draft: Draft) -> Result<Value, Str
         };
         Some(Pack { id: p.id.clone(), title: p.title.clone(), price: p.price, currency: p.currency.clone(), by_weight: p.by_weight, url: svc.item_url(venue(slug)?, id), image: svc.image(&p.image, 160) })
     };
-    let answer = change(shared, |g| {
+    let mut answer = change(shared, |g| {
         let old = g.list.as_ref().filter(|_| draft.change).map(|l| (l.from, l.to));
         draft.change = old.is_some();
         let (groups, stores) = g.check(draft, store, pack)?;
@@ -468,9 +468,18 @@ pub fn set_shopping_list(shared: &Shared, mut draft: Draft) -> Result<Value, Str
         let new = is_new.iter().filter(|n| **n).count();
         Ok(json!({ "saved": true, "new": new, "repeated": is_new.len() - new, "missing": g.missing() }))
     })?;
+    let list = groceries(shared, |g| g.list.clone()).unwrap_or_default();
+    let diet = shared.lock().cfg.meals.diet.clone();
     let mut r = rt(shared);
     if let Some(run) = &mut r.run {
-        // The agent may still correct it: its run tells at the end.
+        // The agent may still correct it: its run tells at the end. What the list lacks is no reason to
+        // refuse it: if the agent stopped there, the user would get none.
+        answer["lacks"] = json!(list.lacks(venues.len()));
+        if !run.saved {
+            // Next to the diet it sees what it let through among so many products.
+            let foods: Vec<&String> = list.items().map(|i| &i.name).collect();
+            answer["look_again"] = json!({ "do": tr("mcp_meals_compare_every_food_with_the"), "foods": foods, "diet": diet });
+        }
         run.saved = true;
     } else {
         drop(r);

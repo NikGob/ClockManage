@@ -15,8 +15,8 @@ use subtle::ConstantTimeEq;
 use crate::webpush::{b64, unb64};
 
 pub const NTFY: &str = "https://ntfy.sh";
-/// ntfy.sh caps a message at 4096 bytes; a part with its prefix stays well below.
-const PART: usize = 3000;
+/// ntfy.sh caps a message at 4096 bytes, and a day at 250 messages; a part with its prefix stays below.
+const PART: usize = 4000;
 const CODE_ABC: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 /// A paired web app: two topics and the key that seals what goes through them.
@@ -251,9 +251,9 @@ mod tests {
     #[test]
     fn long_message_splits_and_joins() {
         let key = unb64(&new_link().key).unwrap();
-        let s = seal(&key, "x".repeat(7000).as_bytes());
+        let s = seal(&key, "x".repeat(10_000).as_bytes());
         let p = parts(&s);
-        assert_eq!(p.len(), 4);
+        assert!(p.len() == 4 && p.iter().all(|part| part.len() <= 4096));
         let mut bodies: Vec<(i64, String)> = p.iter().enumerate().map(|(i, b)| (10 + i as i64, b.clone())).collect();
         bodies.insert(1, (5, "junk".into()));
         bodies.swap(2, 3);

@@ -572,7 +572,11 @@ impl Meals {
         widgets::text(ui, TypeRole::TitleSmall, &st.lines.title, s.primary);
         ui.add_space(4.0);
         para(ui, &st.lines.note, D_STYLE, s.on_surface_variant);
-        para(ui, &tr!("meals_press_a_product_to_open_it", service = list.service), D_STYLE, s.on_surface_variant);
+        let mut how = tr!("meals_press_a_product_to_open_it", service = list.service);
+        if list.stores.len() > 1 {
+            how = format!("{how} {}", tr("meals_choose_where_to_buy_the"));
+        }
+        para(ui, &how, D_STYLE, s.on_surface_variant);
         ui.add_space(4.0);
         for (icon, line, color, icon_color) in [
             (Icon::History, &st.lines.new, s.on_surface, s.primary),
@@ -814,19 +818,13 @@ fn icon_line(ui: &mut Ui, icon: Icon, t: &str, color: Color32, icon_color: Color
 }
 
 /// A store: its photo, name, distance and delivery time, a link to it, and its products. The main
-/// store's stand under what the diet asks for; another store's few name it themselves, and the
-/// store to try has an outline instead of a fill.
+/// store's stand under what the diet asks for; the others' name it themselves, and the store to
+/// try has an outline instead of a fill.
 fn store_card(ui: &mut Ui, c: &Ctx<'_>, st: &MealsView, list: &GroceryList, store: &Store, main: bool) {
     let s = Theme::get(ui.ctx()).scheme;
     let frame = if store.to_try { egui::Frame::new().stroke(Stroke::new(1.0, s.outline_variant)) } else { egui::Frame::new().fill(s.surface_container_low) };
     card(ui, frame, |ui| {
-        let title = if store.to_try {
-            tr!("meals_a_store_to_try", store = store.name)
-        } else if main {
-            store.name.clone()
-        } else {
-            tr!("meals_also_from", store = store.name)
-        };
+        let title = if store.to_try { tr!("meals_a_store_to_try", store = store.name) } else { store.name.clone() };
         let km = widgets::dec(store.km, 1);
         let mut facts = if store.eta.is_empty() { tr!("meals_km_away", km = km) } else { tr!("meals_km_min", km = km, eta = store.eta) };
         if main {
