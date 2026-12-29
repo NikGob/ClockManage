@@ -18,9 +18,10 @@
 //!   `segment:Name[:minutes]`, `queue:Name[:minutes]`, `minutes:n` (the running segment's
 //!   length), `ago:n` (the running phase and a pause started n minutes earlier),
 //!   `card:await|break|block|nope` (a preview of the card), `show_card:wake|prep|
-//!   segment|ask|day` (the other cards, as previews: their buttons do nothing), `mini` (the
+//!   segment|ask|day|gym` (the other cards, as previews: their buttons do nothing), `mini` (the
 //!   mini timer on), `meals_wake` (the Meals thread on: it reads the picks saved in the
-//!   folder's `meals.json`).
+//!   folder's `meals.json`), `sport_wake` (the Sport thread on: it asks ntfy.sh for the lines of
+//!   the folder's link).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -184,6 +185,7 @@ impl Shot {
                 let r = match a {
                     "plan" => Route::Plan,
                     "meals" => Route::Meals,
+                    "sport" => Route::Sport,
                     "block" => Route::Block,
                     "log" => Route::Log,
                     "settings" => Route::Settings,
@@ -301,6 +303,11 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
             clockmanage_backend::meals::wake(s);
             Ok(())
         }
+        // The same for Sport: from now on it asks ntfy.sh for the iPhone's lines.
+        "sport_wake" => {
+            clockmanage_backend::sport::wake(s);
+            Ok(())
+        }
         // The running phase (and a pause) as if it had started `a` minutes earlier: progress on
         // the ring, a finished part, a segment over its time. The ticker moves the phase on.
         "ago" => {
@@ -338,6 +345,11 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
                     serde_json::json!({"kind": "ask", "title": tr("app_what_now"), "text": tr("app_what_now_pick_timer"), "types": types})
                 }
                 "day" => serde_json::json!({"kind": "day", "title": tr("view_day_closed"), "text": tr("app_the_lock_is_off")}),
+                "gym" => {
+                    let cfg = s.lock().cfg.sport.clone();
+                    let (title, text) = clockmanage_core::sport::reminder(&cfg, 0, -i64::from(cfg.lead_min) * 60_000);
+                    serde_json::json!({"kind": "gym", "title": title, "text": text, "repeat_min": cfg.repeat_min})
+                }
                 other => return Err(format!("no card {other}")),
             };
             let mut card = card;

@@ -409,10 +409,10 @@ fn follow_lang_names<'a>(names: impl Iterator<Item = &'a mut String>, keys: &[&'
 }
 
 impl Config {
-    /// The defaults (plan names, segment types, the emergency phrase, the diet) are written in the
-    /// language of the first run. While the user hasn't changed them they follow the interface
-    /// language: a later language switch, or a config from an older version, doesn't leave them
-    /// in another language. Returns whether anything changed.
+    /// The defaults (plan names, segment types, the emergency phrase, the diet, the gym) are
+    /// written in the language of the first run. While the user hasn't changed them they follow
+    /// the interface language: a later language switch, or a config from an older version, doesn't
+    /// leave them in another language. Returns whether anything changed.
     pub fn follow_lang(&mut self) -> bool {
         const BLOCKS: [&str; 3] = ["config_math", "config_languages", "config_project"];
         const SEGMENTS: [&str; 3] = ["config_lunch", "config_nap", "config_walk"];
@@ -427,6 +427,10 @@ impl Config {
         }
         if let Some(to) = default_in_other_lang(&self.meals.diet, &["meals_goal_a_clear_steady_mind"]) {
             self.meals.diet = to.into();
+            changed = true;
+        }
+        if let Some(to) = default_in_other_lang(&self.sport.place, &["sport_gym"]) {
+            self.sport.place = to.into();
             changed = true;
         }
         changed
@@ -478,7 +482,7 @@ pub enum AgentSettings {
 
 /// Settings the agent never changes: its own access, its connection, pairings and keys, the
 /// command the app runs for Meals and the page the iPhone opens.
-pub const AGENT_FIXED: [&str; 10] = [
+pub const AGENT_FIXED: [&str; 11] = [
     "agent_settings",
     "mcp_enabled",
     "mcp_port",
@@ -486,6 +490,7 @@ pub const AGENT_FIXED: [&str; 10] = [
     "phone.devices",
     "meals.agent",
     "meals.agent_cmd",
+    "sport.topic",
     "profiles.full.autolock_next",
     "profiles.light.autolock_next",
     "profiles.off.autolock_next",
@@ -494,7 +499,7 @@ pub const AGENT_FIXED: [&str; 10] = [
 /// what it reads (its keys).
 const AGENT_IPHONE: &str = "iphone";
 /// Left out of what the agent reads: tokens and keys (plans set ahead come with `get_plan`).
-const AGENT_HIDDEN: [&str; 3] = ["plan_overrides", "phone.devices", AGENT_IPHONE];
+const AGENT_HIDDEN: [&str; 4] = ["plan_overrides", "phone.devices", "sport.topic", AGENT_IPHONE];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -561,6 +566,8 @@ pub struct Config {
     pub time_off: Vec<TimeOff>,
     /// Diet, address and meal times.
     pub meals: crate::meals::Meals,
+    /// Workout days, their reminders and the iPhone's link.
+    pub sport: crate::sport::Sport,
     /// The paired iPhone web app.
     pub iphone: crate::iphone::Iphone,
     /// Before profiles (0.1.x): study day flags, migrated into `week` by `normalize`.
@@ -616,6 +623,7 @@ impl Default for Config {
             plan_overrides: BTreeMap::new(),
             time_off: vec![],
             meals: crate::meals::Meals::default(),
+            sport: crate::sport::Sport::default(),
             iphone: crate::iphone::Iphone::default(),
             study_days: None,
             plan_template: None,
@@ -792,6 +800,7 @@ impl Config {
 
     pub fn normalize(&mut self) {
         self.meals.normalize();
+        self.sport.normalize();
         self.migrate_iphone();
         self.iphone.normalize();
         if let Some(days) = self.study_days.take() {
@@ -1443,6 +1452,7 @@ mod tests {
             serde_json::json!({ "phone": { "devices": [] } }),
             serde_json::json!({ "meals": { "agent_cmd": "calc" } }),
             serde_json::json!({ "iphone": { "pwa_url": "https://example.org/" } }),
+            serde_json::json!({ "sport": { "topic": "cm1" } }),
         ] {
             assert!(c.agent_patch(&fixed).is_err(), "{fixed}");
         }

@@ -44,7 +44,7 @@ For UI changes, look at the mock preview **in every language**:
 python -m http.server -d ui
 ```
 
-Open `index.html?state=work&route=<screen>&lang=en` for every screen you changed, then the same with every other language (`&lang=ru`, …). The screens are `today`, `plan`, `meals`, `block`, `log` and `settings`. Check `overlay.html?demo=await` and `mini.html?state=work` the same way. Always pass `&lang=`: without it the mock follows the browser's language. Texts that differ in the Linux app show with `&os=linux` (`&admin=0`: an app that can't block sites): check those as well when you change them.
+Open `index.html?state=work&route=<screen>&lang=en` for every screen you changed, then the same with every other language (`&lang=ru`, …). The screens are `today`, `plan`, `meals`, `block`, `log` and `settings`; Sport is only in `desktop/` (`--demo <folder> --shot out.png --steps "route:sport;wait:60"`) and in the web app (`scripts/media/iphone-day.mjs`). Check `overlay.html?demo=await` and `mini.html?state=work` the same way. Always pass `&lang=`: without it the mock follows the browser's language. Texts that differ in the Linux app show with `&os=linux` (`&admin=0`: an app that can't block sites): check those as well when you change them.
 
 ## Localization: every language, every change
 
@@ -147,6 +147,15 @@ Meals picks food from one delivery service at a time, today only Wolt. A new one
 
 Texts never name a service: they take the brand name as `{service}`.
 
+## Sport: an optional feature
+
+Sport is off by default too (`Config::sport.enabled`, *Settings → Sport*), under the same rule as Meals: while it is off no thread runs (`sport::wake`), nothing goes online and its screen is hidden. The rules (what a signal means, when a reminder comes, what counts as a visit) are pure functions in `core/src/sport.rs` with tests; `backend/src/sport.rs` asks ntfy.sh, rings and keeps the journal in `sport.json`.
+
+- **The iPhone's words come late, twice or not at all.** Go by the time ntfy.sh got a message, not by when the PC read it, and never take the same message id twice.
+- **The link is a secret** (`Config::sport.topic`): whoever has it can say "arrive". Keep it out of logs, error texts and what MCP reads (`AGENT_HIDDEN`). Its format is inside people's automations: the PC must go on understanding every link it ever gave out.
+- **`docs/sport.md` and `docs/sport.ru.md`** are the guide for the iPhone, one per language, with the same content. The names of buttons there and in the `sport_step_*` texts are Apple's own words in that language: check them on Apple's site, don't translate them.
+- **Its pictures** are in `docs/media/sport/`, one per language. The iPhone's are drawings, not screenshots: SVG files to edit by hand. `signals.*.png` and the README's `docs/media/sport.png` are taken from `desktop/` with `--demo … --shot`, not by the scripts under [Pictures](#pictures).
+
 ## README: keep it up to date
 
 `README.md` is the user's manual. It covers the features with pictures, the MCP tool table, settings, install and development.
@@ -166,6 +175,7 @@ Texts never name a service: they take the brand name as `{service}`.
 | the i18n machinery or a language | the Languages badge, Good to know, the localization paragraph in Development |
 | the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
 | meals, delivery services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`) | Food that fits your diet, the MCP tool table, Good to know (internet requests) |
+| Sport (`core/src/sport.rs`, `backend/src/sport.rs`, `desktop/src/screens/sport.rs`) | Get to the gym, Good to know (internet requests, the data files), the guides `docs/sport.md` and `docs/sport.ru.md` |
 | the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `backend/src/inbox.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |
 

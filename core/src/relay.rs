@@ -45,8 +45,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// An ntfy.sh topic nobody can guess.
+pub fn new_topic() -> String {
+    format!("cm{}", hex(&random(16)))
+}
+
 pub fn new_link() -> Link {
-    Link { key: b64(&random(32)), down: format!("cm{}", hex(&random(16))), ..Link::default() }
+    Link { key: b64(&random(32)), down: new_topic(), ..Link::default() }
 }
 
 /// Eight characters without look-alikes (0/O, 1/I), shown as ABCD-EFGH.

@@ -2454,6 +2454,7 @@ mod tests {
                 lang: "ru",
                 update: UpdateStatus::default(),
                 meals: false,
+                sport: false,
             },
         };
         let bridge = Arc::new(Bridge::default());

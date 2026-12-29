@@ -47,6 +47,7 @@ const cfg = {
     address: 'Mannerheimintie 16, Helsinki', lat: 60.1699, lon: 24.9384, max_km: 3, times: [780, 1140], lead_min: 30,
     agent: q.get('agent') || 'claude', agent_cmd: '',
   },
+  sport: { enabled: false, days: [true, false, true, false, true, false, false], place: L('Спортзал', 'Gym'), time_min: 1110, minutes: 90, goal: 3, lead_min: 30, repeat_min: 10, pc_alarm: true, topic: '' },
   // ?paired=0 previews it without an iPhone.
   iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', up_id: '', down: '' }, subscription: null },
   appearance: { seed: q.get('seed') || '#2E7D32', mode: q.get('mode') || 'system', variant: q.get('variant') || 'fidelity', mini_contrast: q.get('contrast') === '1' },

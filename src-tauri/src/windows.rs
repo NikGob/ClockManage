@@ -46,6 +46,7 @@ impl Host for TauriHost {
         let _ = match ev {
             UiEvent::Config => self.app.emit("config", ()),
             UiEvent::Meals => self.app.emit("meals", ()),
+            UiEvent::Sport => self.app.emit("sport", ()),
             UiEvent::Iphone => self.app.emit("iphone", ()),
             UiEvent::Agent { title, text } => self.app.emit("agent", json!({ "title": title, "text": text })),
         };

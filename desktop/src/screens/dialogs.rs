@@ -35,7 +35,7 @@ fn text(ui: &mut Ui, role: TypeRole, t: &str, color: Color32) {
 }
 
 /// The actions row: `(label, icon, look)`; the last one is the main one. Returns the index clicked.
-fn actions(ui: &mut Ui, id: &str, items: &[(&str, Option<Icon>, Look, bool)], danger_last: bool, grow_first: bool) -> Option<usize> {
+pub(super) fn actions(ui: &mut Ui, id: &str, items: &[(&str, Option<Icon>, Look, bool)], danger_last: bool, grow_first: bool) -> Option<usize> {
     let s = Theme::get(ui.ctx()).scheme;
     ui.add_space(24.0);
     let n = items.len();

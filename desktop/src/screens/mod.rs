@@ -13,6 +13,7 @@ pub mod meals;
 pub mod plan;
 pub mod segmented;
 pub mod settings;
+pub mod sport;
 pub mod today;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub enum Route {
     Today,
     Plan,
     Meals,
+    Sport,
     Block,
     Log,
     Settings,
@@ -31,6 +33,7 @@ impl Route {
             Route::Today => tr("main_today"),
             Route::Plan => tr("main_plan"),
             Route::Meals => tr("main_meals"),
+            Route::Sport => tr("main_sport"),
             Route::Block => tr("main_blocking"),
             Route::Log => tr("main_log"),
             Route::Settings => tr("main_settings"),
@@ -50,6 +53,7 @@ impl Route {
             Route::Today => Icon::Timer,
             Route::Plan => Icon::List,
             Route::Meals => Icon::Restaurant,
+            Route::Sport => Icon::Fitness,
             Route::Block => Icon::Lock,
             Route::Log => Icon::History,
             Route::Settings => Icon::Settings,
@@ -62,6 +66,7 @@ pub struct Screens {
     pub today: today::Today,
     pub plan: plan::Plan,
     pub meals: meals::Meals,
+    pub sport: sport::Sport,
     pub block: block::Block,
     pub log: log::Log,
     pub settings: settings::Settings,
@@ -73,6 +78,7 @@ impl Screens {
             Route::Today => self.today.show(ui, c),
             Route::Plan => self.plan.show(ui, c),
             Route::Meals => self.meals.show(ui, c),
+            Route::Sport => self.sport.show(ui, c),
             Route::Block => self.block.show(ui, c),
             Route::Log => self.log.show(ui, c),
             Route::Settings => self.settings.show(ui, c),
@@ -84,6 +90,7 @@ impl Screens {
         match route {
             Route::Plan => self.plan.entered(),
             Route::Meals => self.meals.entered(),
+            Route::Sport => self.sport.entered(),
             Route::Block => self.block.entered(),
             Route::Log => self.log.entered(),
             Route::Settings => self.settings.entered(),
@@ -100,6 +107,11 @@ impl Screens {
 
     pub fn meals_changed(&mut self) {
         self.meals.entered();
+    }
+
+    pub fn sport_changed(&mut self) {
+        self.sport.entered();
+        self.log.sport_changed();
     }
 
     pub fn iphone_changed(&mut self) {

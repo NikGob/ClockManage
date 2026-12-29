@@ -1,4 +1,4 @@
-// Pushes from the PC (meal picks, the end of a break or a segment): show the notification at once
+// Pushes from the PC (meal picks, the end of a break or a segment, a workout): show the notification at once
 // (iOS revokes silent pushes) and keep the picks for the page.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));

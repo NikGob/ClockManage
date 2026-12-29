@@ -1,0 +1,825 @@
+//! Sport, an optional feature (off until turned on in Settings): workout days, reminders that stop
+//! once the iPhone says you are at the gym, the visits and the goal of a week.
+//!
+//! Everything here is pure: the settings (`Sport`), what happened (`Journal`) and the time give the
+//! rest. The app keeps the journal in `sport.json` and fetches what the iPhone sends
+//! (`backend/src/sport.rs`).
+//!
+//! The iPhone's side is two automations of its Shortcuts app (`docs/sport.md`): both open the PC's
+//! secret link with a word at its end, `arrive` at the gym and `leave` on the way out.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{Datelike, Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::clock::{self, Ts, TzSpec, MIN, SEC};
+use crate::i18n::tr;
+use crate::relay::{self, NTFY};
+use crate::tr;
+
+const DAY: i64 = 24 * 60 * MIN;
+/// "I'm going" holds the reminders back for this long.
+const GOING: i64 = 30 * MIN;
+/// A shorter visit is a walk past the gym, or a test of the automations: it doesn't count.
+const MIN_VISIT: i64 = 20 * MIN;
+/// Back within this time it is still the same visit: indoors a phone loses its place for a while.
+const FLAP: i64 = 30 * MIN;
+/// The link sends its message "in 3 days", the longest ntfy.sh takes. The PC sees it at once all
+/// the same, and it is kept until then: one sent for now is gone after 12 hours, and a PC that was
+/// off for a night would never hear of the visit. The time on such a message is 3 days ahead; the
+/// tag, which the link sets too, says so.
+const AHEAD: i64 = 3 * DAY;
+const AHEAD_TAG: &str = "3d";
+/// How long the service may hand the same message out again (3 days and 12 hours).
+const KEPT: i64 = 4 * DAY;
+pub const LOG_MIN: std::ops::RangeInclusive<i64> = 5..=600;
+/// How hard a workout was: easy, normal, hard, all out.
+pub const EFFORTS: [u8; 4] = [2, 4, 7, 10];
+
+/// The settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sport {
+    /// The whole feature: while off, nothing of it runs, polls or shows.
+    pub enabled: bool,
+    /// Workout days, Monday..Sunday; one at least.
+    pub days: [bool; 7],
+    /// What the reminders call the gym.
+    pub place: String,
+    /// When a workout starts (minutes after midnight) and how long it takes.
+    pub time_min: u32,
+    pub minutes: u32,
+    /// Days with a workout a week.
+    pub goal: u32,
+    /// The first reminder comes this long before the start, the next ones every `repeat_min`.
+    pub lead_min: u32,
+    pub repeat_min: u32,
+    /// A reminder rings and stands over everything on the PC; off: only a notification.
+    pub pc_alarm: bool,
+    /// The secret of the link: an ntfy.sh topic only this PC and the iPhone know.
+    pub topic: String,
+}
+
+impl Default for Sport {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            days: [true, false, true, false, true, false, false],
+            place: tr("sport_gym").into(),
+            time_min: 18 * 60 + 30,
+            minutes: 90,
+            goal: 3,
+            lead_min: 30,
+            repeat_min: 10,
+            pc_alarm: true,
+            topic: String::new(),
+        }
+    }
+}
+
+impl Sport {
+    pub fn normalize(&mut self) {
+        if !self.days.contains(&true) {
+            self.days = Self::default().days;
+        }
+        self.place = self.place.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(24).collect::<String>().trim_end().into();
+        if self.place.is_empty() {
+            self.place = tr("sport_gym").into();
+        }
+        self.time_min = self.time_min.min(24 * 60 - 1);
+        self.minutes = self.minutes.clamp(15, 240);
+        self.goal = self.goal.clamp(1, 7);
+        self.lead_min = self.lead_min.clamp(5, 120);
+        self.repeat_min = self.repeat_min.clamp(5, 60);
+    }
+
+    /// Another secret: what the old link sends isn't heard any more.
+    pub fn new_link(&mut self) {
+        self.topic = relay::new_topic();
+    }
+
+    /// What the iPhone opens, with the word at its end. By itself it says nothing (`Meant::Opened`),
+    /// so a messenger that looks at the link for a preview doesn't send anybody to the gym.
+    pub fn link(&self) -> String {
+        format!("{NTFY}/{}/send?in=3d&tags={AHEAD_TAG}&m=", self.topic)
+    }
+
+    /// Where the PC reads it: everything still kept, the messages of the days ahead too.
+    pub fn poll_url(&self) -> String {
+        format!("{NTFY}/{}/json?poll=1&since=all&sched=1", self.topic)
+    }
+
+    fn on(&self, date: NaiveDate) -> bool {
+        self.days[date.weekday().num_days_from_monday() as usize]
+    }
+
+    /// (the first reminder, the start, the end) of a workout on `date`.
+    fn times(&self, date: NaiveDate, tz: TzSpec) -> (Ts, Ts, Ts) {
+        let starts = clock::date_minute(date, tz, self.time_min);
+        (starts - self.lead_min as i64 * MIN, starts, starts + self.minutes as i64 * MIN)
+    }
+
+    /// Nobody said it was over: a visit ends by itself after this long.
+    fn longest(&self) -> i64 {
+        (self.minutes as i64 + 60).max(180) * MIN
+    }
+}
+
+/// Who said so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    #[default]
+    Iphone,
+    /// A button, here or on the phone.
+    Hand,
+    /// Nobody: a word was missing, and the app took the usual time.
+    Guess,
+    /// The whole workout was typed in.
+    Logged,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Visit {
+    pub from: Ts,
+    /// `None` while it goes on.
+    pub to: Option<Ts>,
+    pub start: By,
+    pub end: By,
+    /// It had ended then, and somebody came back: if that wasn't so, this is still its end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Ts>,
+    /// What it was, for a workout typed in; empty: the gym.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// How hard it was, one of `EFFORTS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<u8>,
+}
+
+impl Visit {
+    pub fn len(&self, now: Ts) -> i64 {
+        self.to.unwrap_or(now) - self.from
+    }
+
+    /// Long enough for a workout.
+    pub fn counts(&self, now: Ts) -> bool {
+        self.start == By::Logged || self.len(now) >= MIN_VISIT
+    }
+}
+
+/// What a line of the iPhone's came to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Meant {
+    Arrived,
+    Left,
+    /// Left too soon for a workout.
+    Passed,
+    Going,
+    /// Said before: at the gym already, or gone already.
+    Same,
+    /// Left, but nobody had come.
+    Alone,
+    /// The link was opened with no word at its end.
+    Opened,
+    #[default]
+    Unknown,
+}
+
+/// A line of the iPhone's, kept so that it is never taken twice and shows in the settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Signal {
+    pub id: String,
+    pub word: String,
+    /// When it was sent, by the service's clock, and when the PC took it.
+    pub at: Ts,
+    pub got: Ts,
+    pub meant: Meant,
+}
+
+/// A line as the service keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub id: String,
+    pub text: String,
+    pub at: Ts,
+}
+
+/// What the service answers to `Sport::poll_url`, in the order it was sent.
+pub fn lines(body: &str) -> Vec<Line> {
+    let line = |l: &str| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let at = v["time"].as_i64()?.checked_mul(SEC)?;
+        let ahead = v["tags"].as_array().is_some_and(|t| t.iter().any(|t| t == AHEAD_TAG));
+        Some(Line { id: v["id"].as_str()?.into(), text: v["message"].as_str()?.into(), at: if ahead { at - AHEAD } else { at } })
+    };
+    let mut all: Vec<Line> = body.lines().filter_map(line).collect();
+    all.sort_by_key(|l| l.at);
+    all
+}
+
+/// Where today's workout stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Not a workout day.
+    Rest,
+    /// Later today.
+    Planned,
+    /// Time to get ready: from the first reminder to the start.
+    Soon,
+    Going,
+    Late,
+    Gym,
+    Done,
+    Skipped,
+    /// The time is over, and nobody came.
+    Missed,
+}
+
+/// A day of the week's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    None,
+    Planned,
+    Done,
+    Skipped,
+}
+
+/// What happened (`sport.json`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Journal {
+    /// By their start. One at most goes on.
+    pub visits: Vec<Visit>,
+    /// Workout days skipped by hand, with the reason if there was one.
+    pub skips: BTreeMap<NaiveDate, String>,
+    /// When "I'm going" was last said.
+    pub going: Option<Ts>,
+    /// When the last reminder came: a restart doesn't repeat it.
+    pub reminded: Option<Ts>,
+    /// What came from the iPhone lately, the newest last.
+    pub signals: Vec<Signal>,
+}
+
+impl Journal {
+    /// Takes a line of the iPhone's. A PC that was off gets lines hours and days later, so what
+    /// one means goes by when it was sent. `None`: taken before.
+    pub fn signal(&mut self, cfg: &Sport, tz: TzSpec, line: &Line, now: Ts) -> Option<Meant> {
+        if self.signals.iter().any(|s| s.id == line.id) {
+            return None;
+        }
+        // The PC's clock may be behind the service's: nothing happens in the future.
+        let at = line.at.clamp(now - KEPT, now);
+        let word: String = line.text.trim().chars().take(24).collect();
+        let meant = match word.to_ascii_lowercase().as_str() {
+            "arrive" if self.arrive(cfg, at, By::Iphone) => Meant::Arrived,
+            "arrive" => Meant::Same,
+            "leave" => self.leave(cfg, tz, at, By::Iphone),
+            "going" => {
+                self.going = Some(at);
+                Meant::Going
+            }
+            // What ntfy.sh makes of an empty message.
+            "" | "triggered" => Meant::Opened,
+            _ => Meant::Unknown,
+        };
+        self.signals.push(Signal { id: line.id.clone(), word, at, got: now, meant });
+        // Older ones don't come again; the last few stay for the settings. ntfy.sh takes 250 a day
+        // from one address, so what it keeps fits.
+        let mut left = self.signals.len().min(1000);
+        let cut = self.signals.len() - left;
+        self.signals.drain(..cut);
+        self.signals.retain(|s| {
+            left -= 1;
+            left < 8 || now - s.got < KEPT
+        });
+        Some(meant)
+    }
+
+    /// The last visit that wasn't typed in.
+    fn last(&mut self) -> Option<&mut Visit> {
+        self.visits.iter_mut().rev().find(|v| v.start != By::Logged)
+    }
+
+    fn add(&mut self, v: Visit) {
+        let at = self.visits.partition_point(|o| o.from <= v.from);
+        self.visits.insert(at, v);
+    }
+
+    /// At the gym since `at`. False: that is nothing new.
+    pub fn arrive(&mut self, cfg: &Sport, at: Ts, by: By) -> bool {
+        self.settle(cfg, at);
+        if let Some(v) = self.last() {
+            let to = v.to.unwrap_or(Ts::MAX);
+            if at <= to {
+                // "I'm there" was pressed before the signal got here: the door knows better.
+                let sooner = v.start == By::Hand && at < v.from && v.from - at < cfg.longest();
+                if sooner {
+                    (v.from, v.start) = (at, by);
+                }
+                return sooner;
+            }
+            if at - to <= FLAP {
+                // After "I'm done" the phone may say it once more on the way out.
+                let back = v.end != By::Hand || by == By::Hand;
+                if back {
+                    v.left = v.to.take();
+                }
+                return back;
+            }
+        }
+        self.add(Visit { from: at, start: by, ..Visit::default() });
+        true
+    }
+
+    /// Out of the gym at `at`.
+    pub fn leave(&mut self, cfg: &Sport, tz: TzSpec, at: Ts, by: By) -> Meant {
+        self.settle(cfg, at);
+        if let Some(v) = self.last() {
+            // Also a visit the app has closed by itself: this is when it really ended.
+            if at >= v.from && at - v.from <= DAY / 2 && (v.to.is_none() || v.end == By::Guess) {
+                (v.to, v.end) = (Some(at), by);
+                return if v.counts(at) { Meant::Left } else { Meant::Passed };
+            }
+            if at <= v.to.unwrap_or(v.from) + FLAP {
+                return Meant::Same;
+            }
+        }
+        let date = clock::local_date(at, tz);
+        if self.on(date, tz, at).is_some() {
+            return Meant::Same;
+        }
+        // The arrival got lost (no network at the door). On a workout day, in its time, that was
+        // the workout; its start is a guess to correct by hand.
+        let (_, starts, ends) = cfg.times(date, tz);
+        let from = starts.max(at - cfg.minutes as i64 * MIN);
+        let planned = cfg.on(date) && !self.skips.contains_key(&date);
+        let lost = !self.signals.iter().any(|s| s.meant == Meant::Arrived && clock::local_date(s.at, tz) == date);
+        if by != By::Iphone || !planned || !lost || at - from < MIN_VISIT || at > ends + cfg.longest() {
+            return Meant::Alone;
+        }
+        self.add(Visit { from, to: Some(at), start: By::Guess, end: by, ..Visit::default() });
+        Meant::Left
+    }
+
+    /// Ends a visit nobody ended, and forgets the ones too short to count. True if anything changed.
+    pub fn settle(&mut self, cfg: &Sport, now: Ts) -> bool {
+        let n = self.visits.len();
+        self.visits.retain(|v| v.to.is_none_or(|to| v.counts(now) || now - to <= FLAP));
+        let mut changed = n != self.visits.len();
+        if let Some(v) = self.visits.iter_mut().find(|v| v.to.is_none() && now - v.from > cfg.longest()) {
+            (v.to, v.end) = (Some(v.left.unwrap_or(v.from + cfg.minutes as i64 * MIN)), By::Guess);
+            changed = true;
+        }
+        changed
+    }
+
+    /// The visit that goes on isn't one: a test, or a walk past the gym. After a return only the
+    /// return wasn't.
+    pub fn not_there(&mut self) {
+        if let Some(v) = self.visits.iter_mut().find(|v| v.to.is_none()) {
+            v.to = v.left;
+        }
+        self.visits.retain(|v| v.to.is_some());
+    }
+
+    /// The last workout of `date`, by the day it began.
+    pub fn on(&self, date: NaiveDate, tz: TzSpec, now: Ts) -> Option<&Visit> {
+        self.visits.iter().rev().find(|v| v.to.is_some() && v.counts(now) && clock::local_date(v.from, tz) == date)
+    }
+
+    pub fn open(&self) -> Option<&Visit> {
+        self.visits.iter().find(|v| v.to.is_none())
+    }
+
+    pub fn state(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> State {
+        let date = clock::local_date(now, tz);
+        let (first, starts, ends) = cfg.times(date, tz);
+        if self.open().is_some() {
+            State::Gym
+        } else if self.on(date, tz, now).is_some() {
+            State::Done
+        } else if self.skips.contains_key(&date) {
+            State::Skipped
+        } else if self.going.is_some_and(|g| (0..GOING).contains(&(now - g))) {
+            State::Going
+        } else if !cfg.on(date) {
+            State::Rest
+        } else if now < first {
+            State::Planned
+        } else if now < starts {
+            State::Soon
+        } else if now < ends {
+            State::Late
+        } else {
+            State::Missed
+        }
+    }
+
+    /// When the next reminder of today comes, if one still does.
+    pub fn next_reminder(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> Option<Ts> {
+        let date = clock::local_date(now, tz);
+        let (first, _, ends) = cfg.times(date, tz);
+        if !cfg.on(date) || !matches!(self.state(cfg, tz, now), State::Planned | State::Soon | State::Going | State::Late) {
+            return None;
+        }
+        let again = self.reminded.filter(|r| *r >= first).map_or(first, |r| r + cfg.repeat_min as i64 * MIN);
+        let at = again.max(self.going.map_or(first, |g| g + GOING));
+        (at < ends).then_some(at)
+    }
+
+    /// A workout typed in: it ends now.
+    pub fn log(&mut self, name: &str, minutes: i64, now: Ts) -> Result<(), String> {
+        if !LOG_MIN.contains(&minutes) {
+            return Err(tr("sport_a_workout_is_5_to_600").into());
+        }
+        let name = name.trim().chars().take(40).collect();
+        self.add(Visit { from: now - minutes * MIN, to: Some(now), start: By::Logged, end: By::Logged, name, ..Visit::default() });
+        Ok(())
+    }
+
+    fn at(&mut self, from: Ts) -> Result<&mut Visit, String> {
+        self.visits.iter_mut().find(|v| v.from == from).ok_or_else(|| tr("sport_this_workout_is_gone").into())
+    }
+
+    /// Corrects when the visit that began at `from` began and ended.
+    pub fn correct(&mut self, from: Ts, start: Ts, end: Ts, now: Ts) -> Result<(), String> {
+        let v = self.at(from)?;
+        if !LOG_MIN.contains(&((end - start) / MIN)) {
+            return Err(tr("sport_a_workout_is_5_to_600").into());
+        }
+        if end > now {
+            return Err(tr("sport_it_cant_end_in_the_future").into());
+        }
+        for (at, by, new) in [(v.from, &mut v.start, start), (v.to.unwrap_or(0), &mut v.end, end)] {
+            if at != new && *by != By::Logged {
+                *by = By::Hand;
+            }
+        }
+        (v.from, v.to) = (start, Some(end));
+        self.visits.sort_by_key(|v| v.from);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, from: Ts) {
+        self.visits.retain(|v| v.from != from);
+    }
+
+    pub fn rate(&mut self, from: Ts, effort: u8) -> Result<(), String> {
+        self.at(from)?.effort = EFFORTS.contains(&effort).then_some(effort);
+        Ok(())
+    }
+
+    pub fn overview(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> Overview {
+        let date = clock::local_date(now, tz);
+        let (_, starts, ends) = cfg.times(date, tz);
+        let state = self.state(cfg, tz, now);
+        let visit = if state == State::Gym { self.open() } else { self.on(date, tz, now) }.cloned();
+        let done: BTreeSet<NaiveDate> = self.visits.iter().filter(|v| v.to.is_some() && v.counts(now)).map(|v| clock::local_date(v.from, tz)).collect();
+        let monday = date - Duration::days(date.weekday().num_days_from_monday() as i64);
+        let in_week = |m: NaiveDate| done.range(m..m + Duration::days(7)).count() as u32;
+        let before = (1..).map(|w| monday - Duration::days(7 * w)).take_while(|m| in_week(*m) >= cfg.goal).count() as u32;
+        Overview {
+            state,
+            starts,
+            ends,
+            visit,
+            note: self.skips.get(&date).cloned().unwrap_or_default(),
+            next: (1..=7).map(|d| date + Duration::days(d)).find(|d| cfg.on(*d)).unwrap_or(date),
+            week: std::array::from_fn(|i| {
+                let d = monday + Duration::days(i as i64);
+                if done.contains(&d) {
+                    Mark::Done
+                } else if self.skips.contains_key(&d) {
+                    Mark::Skipped
+                } else if cfg.on(d) && d >= date {
+                    Mark::Planned
+                } else {
+                    Mark::None
+                }
+            }),
+            today: date.weekday().num_days_from_monday() as usize,
+            done: in_week(monday),
+            streak: before + u32::from(in_week(monday) >= cfg.goal),
+        }
+    }
+}
+
+/// What the screen and the phone show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overview {
+    pub state: State,
+    /// Today's workout by the plan (on a day without one: when it would be).
+    pub starts: Ts,
+    pub ends: Ts,
+    /// The visit that goes on, or the last one of today.
+    pub visit: Option<Visit>,
+    /// Why today was skipped.
+    pub note: String,
+    /// The next workout day after today.
+    pub next: NaiveDate,
+    /// Monday..Sunday of this week, and which of them is today.
+    pub week: [Mark; 7],
+    pub today: usize,
+    /// Days of this week with a workout, and weeks in a row with the goal met.
+    pub done: u32,
+    pub streak: u32,
+}
+
+/// The title and the text of a reminder at `now`.
+pub fn reminder(cfg: &Sport, starts: Ts, now: Ts) -> (String, String) {
+    let time = crate::config::fmt_hm(cfg.time_min);
+    let min = (starts - now).abs() / MIN;
+    if now < starts {
+        // The last seconds of a minute count as the whole: "in 30 min", not 29.
+        let min = (starts - now + MIN - 1) / MIN;
+        (tr!("sport_place_at_time", place = cfg.place, time = time), tr!("sport_in_min_time_to_get_ready", min = min))
+    } else {
+        (tr!("sport_place_started_at", place = cfg.place, time = time), tr!("sport_min_late_still_going", min = min))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TZ: TzSpec = TzSpec::Fixed(180);
+
+    fn cfg() -> Sport {
+        Sport { enabled: true, topic: "cmtest".into(), ..Sport::default() }
+    }
+
+    /// A time of the week of Monday 28 September 2026: day 0..6, "18:30".
+    fn t(day: i64, hm: &str) -> Ts {
+        clock::date_minute(NaiveDate::from_ymd_opt(2026, 9, 28).unwrap() + Duration::days(day), TZ, clock::parse_hm(hm).unwrap())
+    }
+
+    /// Takes `word` sent at `at` and got at `now`; every line has its own id.
+    fn say_later(j: &mut Journal, word: &str, at: Ts, now: Ts) -> Meant {
+        j.signal(&cfg(), TZ, &Line { id: format!("{word}{at}"), text: word.into(), at }, now).unwrap()
+    }
+
+    fn say(j: &mut Journal, word: &str, at: Ts) -> Meant {
+        say_later(j, word, at, at + 5 * SEC)
+    }
+
+    fn state(j: &Journal, at: Ts) -> State {
+        j.state(&cfg(), TZ, at)
+    }
+
+    /// Every reminder of a day, with what happens on it.
+    fn reminders(j: &mut Journal, day: i64, mut happens: impl FnMut(&mut Journal, Ts)) -> Vec<String> {
+        let mut out = vec![];
+        for m in 0..24 * 60 {
+            let now = t(day, "0:00") + m * MIN;
+            happens(j, now);
+            if j.next_reminder(&cfg(), TZ, now).is_some_and(|at| at <= now) {
+                j.reminded = Some(now);
+                out.push(clock::hm(now, TZ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn settings_stay_in_their_limits() {
+        let mut c = Sport { days: [false; 7], place: "  My   very long name of a gym downtown ".into(), time_min: 5000, minutes: 1, goal: 0, lead_min: 500, repeat_min: 0, ..Sport::default() };
+        c.normalize();
+        assert_eq!(c.days, Sport::default().days);
+        assert_eq!(c.place, "My very long name of a g");
+        assert_eq!((c.time_min, c.minutes, c.goal, c.lead_min, c.repeat_min), (1439, 15, 1, 120, 5));
+        c.place = " ".into();
+        c.normalize();
+        assert_eq!(c.place, "Спортзал");
+    }
+
+    #[test]
+    fn a_day_goes_from_planned_to_done() {
+        let mut j = Journal::default();
+        assert_eq!(state(&j, t(1, "18:30")), State::Rest);
+        assert_eq!(state(&j, t(0, "17:59")), State::Planned);
+        assert_eq!(state(&j, t(0, "18:00")), State::Soon);
+        assert_eq!(state(&j, t(0, "18:30")), State::Late);
+        assert_eq!(state(&j, t(0, "20:00")), State::Missed);
+        assert_eq!(say(&mut j, "arrive", t(0, "18:42")), Meant::Arrived);
+        assert_eq!(state(&j, t(0, "18:43")), State::Gym);
+        assert_eq!(say(&mut j, "leave", t(0, "20:07")), Meant::Left);
+        assert_eq!(state(&j, t(0, "20:08")), State::Done);
+        let v = j.on(NaiveDate::from_ymd_opt(2026, 9, 28).unwrap(), TZ, t(0, "20:08")).unwrap();
+        assert_eq!((v.from, v.to), (t(0, "18:42"), Some(t(0, "20:07"))));
+    }
+
+    #[test]
+    fn reminders_repeat_until_the_iphone_is_there() {
+        assert_eq!(reminders(&mut Journal::default(), 1, |_, _| ()), [""; 0]);
+        let all = ["18:00", "18:10", "18:20", "18:30", "18:40", "18:50", "19:00", "19:10", "19:20", "19:30", "19:40", "19:50"];
+        assert_eq!(reminders(&mut Journal::default(), 0, |_, _| ()), all);
+        // At the gym at 18:25.
+        let mut j = Journal::default();
+        assert_eq!(reminders(&mut j, 0, |j, now| { if now == t(0, "18:25") { say(j, "arrive", now); } }), all[..3]);
+        // "I'm going" at 18:12 holds them back for half an hour, a skip for good.
+        let going = |j: &mut Journal, now| if now == t(0, "18:12") { j.going = Some(now) };
+        assert_eq!(reminders(&mut Journal::default(), 0, going)[..4], ["18:00", "18:10", "18:42", "18:52"]);
+        let skip = |j: &mut Journal, now| if now == t(0, "18:12") { j.skips.insert(clock::local_date(now, TZ), String::new()); };
+        assert_eq!(reminders(&mut Journal::default(), 0, skip), all[..2]);
+    }
+
+    #[test]
+    fn walking_past_the_gym_is_no_workout() {
+        let mut j = Journal::default();
+        let past = |j: &mut Journal, now| {
+            if now == t(0, "18:12") {
+                assert_eq!(say(j, "arrive", now), Meant::Arrived);
+            } else if now == t(0, "18:16") {
+                assert_eq!(say(j, "leave", now), Meant::Passed);
+            }
+        };
+        // The reminders go on.
+        assert_eq!(reminders(&mut j, 0, past)[..3], ["18:00", "18:10", "18:20"]);
+        assert_eq!(state(&j, t(0, "18:17")), State::Soon);
+        assert_eq!(j.overview(&cfg(), TZ, t(0, "19:00")).done, 0);
+        assert!(j.settle(&cfg(), t(0, "19:00")));
+        assert_eq!(j.visits, []);
+    }
+
+    #[test]
+    fn a_phone_that_loses_its_place_indoors_stays_in_one_visit() {
+        let mut j = Journal::default();
+        // Two automations (the place and the gym's Wi-Fi) say the same.
+        say(&mut j, "arrive", t(0, "18:40"));
+        assert_eq!(say(&mut j, "arrive", t(0, "18:44")), Meant::Same);
+        say(&mut j, "leave", t(0, "19:10"));
+        assert_eq!(say(&mut j, "arrive", t(0, "19:38")), Meant::Arrived);
+        say(&mut j, "leave", t(0, "20:05"));
+        assert_eq!(say(&mut j, "leave", t(0, "20:08")), Meant::Same);
+        assert_eq!(j.visits.len(), 1);
+        assert_eq!((j.visits[0].from, j.visits[0].to), (t(0, "18:40"), Some(t(0, "20:05"))));
+        // Another visit the same evening is another one.
+        say(&mut j, "arrive", t(0, "21:30"));
+        assert_eq!(j.visits.len(), 2);
+    }
+
+    #[test]
+    fn a_false_return_doesnt_cost_the_workout() {
+        let mut j = Journal::default();
+        say(&mut j, "arrive", t(0, "18:00"));
+        say(&mut j, "leave", t(0, "20:00"));
+        // On the way home the phone says once more that it is there.
+        assert_eq!(say(&mut j, "arrive", t(0, "20:10")), Meant::Arrived);
+        let mut silent = j.clone();
+        j.not_there();
+        assert_eq!((j.visits[0].to, j.visits[0].end), (Some(t(0, "20:00")), By::Iphone));
+        // Nobody says anything: it ends where it had ended.
+        assert!(silent.settle(&cfg(), t(0, "21:01")));
+        assert_eq!((silent.visits[0].to, silent.visits[0].end), (Some(t(0, "20:00")), By::Guess));
+        // Without a return all of it goes.
+        say(&mut j, "arrive", t(2, "18:00"));
+        j.not_there();
+        assert_eq!(j.visits.len(), 1);
+    }
+
+    #[test]
+    fn a_lost_leave_ends_by_itself_and_a_late_one_corrects_it() {
+        let mut j = Journal::default();
+        say(&mut j, "arrive", t(0, "18:40"));
+        assert!(!j.settle(&cfg(), t(0, "21:40")));
+        assert!(j.settle(&cfg(), t(0, "21:41")));
+        assert_eq!((j.visits[0].to, j.visits[0].end), (Some(t(0, "20:10")), By::Guess));
+        assert_eq!(say(&mut j, "leave", t(0, "22:15")), Meant::Left);
+        assert_eq!((j.visits[0].to, j.visits[0].end), (Some(t(0, "22:15")), By::Iphone));
+        // The next day's arrival doesn't go on from a visit without an end.
+        say(&mut j, "arrive", t(2, "18:35"));
+        say(&mut j, "arrive", t(4, "18:35"));
+        assert_eq!(j.visits.iter().map(|v| v.to).collect::<Vec<_>>(), [Some(t(0, "22:15")), Some(t(2, "20:05")), None]);
+    }
+
+    #[test]
+    fn a_lost_arrival_is_made_up_only_in_the_workouts_time() {
+        let mut j = Journal::default();
+        assert_eq!(say(&mut j, "leave", t(0, "20:10")), Meant::Left);
+        assert_eq!((j.visits[0].from, j.visits[0].start), (t(0, "18:40"), By::Guess));
+        // A rest day, a test in the morning, a minute after the start: nothing to make up.
+        for at in [t(1, "20:10"), t(2, "9:00"), t(2, "18:35"), t(2, "23:59")] {
+            assert_eq!(say(&mut Journal::default(), "leave", at), Meant::Alone);
+        }
+        // It wasn't lost: somebody said "I'm not there" since.
+        let mut j = Journal::default();
+        say(&mut j, "arrive", t(0, "18:40"));
+        j.visits.clear();
+        assert_eq!(say(&mut j, "leave", t(0, "20:10")), Meant::Alone);
+        // A button never makes one up.
+        assert_eq!(Journal::default().leave(&cfg(), TZ, t(0, "20:10"), By::Hand), Meant::Alone);
+    }
+
+    #[test]
+    fn a_pc_that_was_off_puts_every_visit_on_its_day() {
+        let mut j = Journal::default();
+        let now = t(3, "9:00");
+        for (word, at) in [("arrive", t(0, "18:42")), ("leave", t(0, "20:07")), ("arrive", t(2, "18:31")), ("leave", t(2, "20:00"))] {
+            say_later(&mut j, word, at, now);
+        }
+        assert_eq!(j.visits.iter().map(|v| (v.from, v.to)).collect::<Vec<_>>(), [(t(0, "18:42"), Some(t(0, "20:07"))), (t(2, "18:31"), Some(t(2, "20:00")))]);
+        let o = j.overview(&cfg(), TZ, now);
+        assert_eq!((o.done, o.week), (2, [Mark::Done, Mark::None, Mark::Done, Mark::None, Mark::Planned, Mark::None, Mark::None]));
+    }
+
+    #[test]
+    fn a_button_and_the_signal_after_it_are_one_visit() {
+        let mut j = Journal::default();
+        assert!(j.arrive(&cfg(), t(0, "18:50"), By::Hand));
+        // The iPhone had said it at the door, the PC hears of it later.
+        assert_eq!(say_later(&mut j, "arrive", t(0, "18:41"), t(0, "18:55")), Meant::Arrived);
+        assert_eq!((j.visits[0].from, j.visits[0].start), (t(0, "18:41"), By::Iphone));
+        assert_eq!(j.leave(&cfg(), TZ, t(0, "20:00"), By::Hand), Meant::Left);
+        // On the way out, after the shower: nothing new, and a stray arrival doesn't open it again.
+        assert_eq!(say(&mut j, "arrive", t(0, "20:07")), Meant::Same);
+        assert_eq!(say(&mut j, "leave", t(0, "20:40")), Meant::Same);
+        assert_eq!(j.visits.len(), 1);
+        assert_eq!(j.visits[0].to, Some(t(0, "20:00")));
+    }
+
+    #[test]
+    fn a_line_is_taken_once_and_a_wrong_one_does_nothing() {
+        let mut j = Journal::default();
+        let line = Line { id: "a".into(), text: " Arrive ".into(), at: t(0, "18:42") };
+        assert_eq!(j.signal(&cfg(), TZ, &line, t(0, "18:43")), Some(Meant::Arrived));
+        assert_eq!(j.signal(&cfg(), TZ, &line, t(0, "18:44")), None);
+        assert_eq!(say(&mut j, "triggered", t(0, "18:45")), Meant::Opened);
+        assert_eq!(say(&mut j, "arive", t(0, "18:46")), Meant::Unknown);
+        assert_eq!(j.visits.len(), 1);
+        // A clock ahead of the PC's.
+        assert_eq!(say_later(&mut j, "leave", t(0, "20:10"), t(0, "20:05")), Meant::Left);
+        assert_eq!(j.visits[0].to, Some(t(0, "20:05")));
+        // The ids the service may still send are kept, and the last few for good.
+        for i in 0..1100 {
+            say(&mut j, "going", t(1, "0:00") + i * MIN);
+        }
+        assert_eq!(j.signals.len(), 1000);
+        say(&mut j, "arrive", t(20, "18:40"));
+        assert_eq!(j.signals.len(), 8);
+    }
+
+    #[test]
+    fn the_services_answer_is_read_by_when_it_was_sent() {
+        let body = concat!(
+            r#"{"id":"o","time":1798559545,"event":"open","topic":"cm1"}"#, "\n",
+            r#"{"id":"b","time":1798819172,"expires":1798862372,"event":"message","topic":"cm1","message":"leave","tags":["3d"]}"#, "\n",
+            "not json\n",
+            r#"{"id":"a","time":1798559000,"event":"message","topic":"cm1","message":"arrive"}"#, "\n",
+            r#"{"id":"x","time":9223372036854775807,"event":"message","topic":"cm1","message":"arrive"}"#, "\n",
+        );
+        let got = lines(body);
+        assert_eq!(got.iter().map(|l| (l.id.as_str(), l.text.as_str(), l.at)).collect::<Vec<_>>(), [("a", "arrive", 1798559000000), ("b", "leave", 1798559972000)]);
+        assert_eq!(cfg().link(), "https://ntfy.sh/cmtest/send?in=3d&tags=3d&m=");
+        assert_eq!(cfg().poll_url(), "https://ntfy.sh/cmtest/json?poll=1&since=all&sched=1");
+    }
+
+    #[test]
+    fn weeks_in_a_row_count_days_not_visits() {
+        let mut j = Journal::default();
+        let c = Sport { goal: 2, ..cfg() };
+        // Three weeks back: one day only. Then two weeks of two days. This week: two visits on one day.
+        for (day, hm) in [(-21, "18:40"), (-14, "18:40"), (-12, "18:40"), (-7, "18:40"), (-3, "9:00"), (0, "10:00"), (0, "18:40")] {
+            j.log("", 60, t(day, hm)).unwrap();
+        }
+        let o = j.overview(&c, TZ, t(2, "12:00"));
+        assert_eq!((o.done, o.streak, o.today), (1, 2, 2));
+        assert_eq!(o.next, NaiveDate::from_ymd_opt(2026, 10, 2).unwrap());
+        j.log("Бег", 40, t(2, "11:00")).unwrap();
+        let o = j.overview(&c, TZ, t(2, "12:00"));
+        assert_eq!((o.state, o.done, o.streak), (State::Done, 2, 3));
+        assert_eq!(o.visit.unwrap().name, "Бег");
+    }
+
+    #[test]
+    fn a_visit_is_corrected_rated_and_removed() {
+        let mut j = Journal::default();
+        say(&mut j, "leave", t(0, "20:10"));
+        let (from, now) = (t(0, "18:40"), t(0, "21:00"));
+        j.rate(from, 7).unwrap();
+        assert!(j.correct(from, t(0, "20:00"), t(0, "18:00"), now).is_err());
+        assert!(j.correct(from, t(0, "20:30"), t(0, "21:30"), now).is_err());
+        j.correct(from, t(0, "18:20"), t(0, "20:10"), now).unwrap();
+        let v = &j.visits[0];
+        assert_eq!((v.from, v.start, v.end, v.effort), (t(0, "18:20"), By::Hand, By::Iphone, Some(7)));
+        assert!(j.rate(from, 7).is_err());
+        assert!(j.log("", 4, now).is_err());
+        j.remove(t(0, "18:20"));
+        assert_eq!(j.visits, []);
+    }
+
+    #[test]
+    fn a_reminder_says_how_long_is_left() {
+        let c = cfg();
+        let starts = t(0, "18:30");
+        assert_eq!(reminder(&c, starts, t(0, "18:00") + 3 * SEC), ("Спортзал в 18:30".into(), "Через 30 мин. Пора собираться.".into()));
+        assert_eq!(reminder(&c, starts, t(0, "18:40")), ("Спортзал: начало было в 18:30".into(), "Опоздание 10 мин. Ещё идёте?".into()));
+    }
+}

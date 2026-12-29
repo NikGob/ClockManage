@@ -18,6 +18,8 @@ pub enum Art {
     Idle,
     /// A day off: a hammock under the sun.
     Rest,
+    /// Sport: a dumbbell.
+    Gym,
 }
 
 impl Art {
@@ -29,6 +31,7 @@ impl Art {
             Art::Day(trophy) => ("day", u64::from(trophy)),
             Art::Idle => ("idle", 0),
             Art::Rest => ("rest", 0),
+            Art::Gym => ("gym", 0),
         }
     }
 
@@ -38,7 +41,7 @@ impl Art {
             Art::Lunch => Moves::STEAMING,
             Art::Idle => Moves::WRITING,
             Art::Rest => Moves::RESTING,
-            Art::Day(_) => Moves::NONE,
+            Art::Day(_) | Art::Gym => Moves::NONE,
         }
     }
 }

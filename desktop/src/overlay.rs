@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use clockmanage_backend::{app, Shared, Snapshot};
+use clockmanage_backend::{app, sport, Shared, Snapshot};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use egui::emath::TSTransform;
@@ -144,6 +144,7 @@ pub(crate) fn is_stale(c: &Value, snap: &Snapshot) -> bool {
             "await" => phase.kind != "await",
             "wake" | "segment" => phase.kind != "segment",
             "prep" => !phase.prep,
+            "gym" => !snap.meta.sport,
             _ => false,
         }
 }
@@ -359,6 +360,9 @@ pub(crate) enum Act {
     Seg(usize),
     Note,
     Skip,
+    /// Sport's reminder: on the way, or not today.
+    GymGoing,
+    GymSkip,
 }
 
 /// A spring's way from 0 to 1 (with its overshoot) `t` seconds after it set off.
@@ -742,11 +746,11 @@ fn waiting_card(ui: &mut Ui, c: &Value, kind: &str, st: &mut State, bridge: &Bri
         part(ui, k, |ui| {
             ui.add_space(8.0);
             // The first control takes the keyboard once armed (the web's): the line field,
-            // else "Start", else "Hide"; the nap alarm gives Enter nothing to press.
+            // else "Start" ("I'm going"), else "Hide"; the nap alarm gives Enter nothing to press.
             let focus = if s_bool(c, "ask_note") {
                 None
             } else {
-                actions.iter().position(|a| a.0 == Act::Start).or_else(|| actions.iter().position(|a| a.0 == Act::Hide))
+                actions.iter().position(|a| matches!(a.0, Act::Start | Act::GymGoing)).or_else(|| actions.iter().position(|a| a.0 == Act::Hide))
             };
             if let Some(a) = button_rows(ui, &actions, w, first_focus.then_some(focus).flatten()) {
                 if armed {
@@ -1015,6 +1019,10 @@ pub(crate) fn run(a: Act, c: &Value, note: String, shared: &Arc<Shared>) {
             let note = (a == Act::Note && !note.is_empty()).then_some(note);
             Box::new(move || app::set_block_note(&sh, b, note))
         }),
+        Act::GymGoing | Act::GymSkip => Some(Box::new(move || {
+            sport::sport_act(&sh, if a == Act::GymGoing { sport::Act::Going } else { sport::Act::Skip });
+            Ok(())
+        })),
     };
     if let Some(job) = job {
         std::thread::spawn(move || {
@@ -1076,6 +1084,13 @@ fn actions(c: &Value, kind: &str) -> Vec<Action> {
                 out.push((Act::Extend, tr!("today_plus_min", min = 10), Some(Icon::Add), Style::Tonal, false));
             }
             out.push((Act::Hide, tr("overlay_hide_for_a_minute").into(), None, Style::Text, false));
+        }
+        // The next reminder comes by itself; it stops at the gym, or for today with "Skip today".
+        "gym" => {
+            out.push((Act::GymGoing, tr("sport_im_going").into(), Some(Icon::Run), Style::Filled, true));
+            let min = c.get("repeat_min").and_then(Value::as_u64).unwrap_or(10);
+            out.push((Act::Hide, tr!("sport_in_min", min = min), None, Style::Text, false));
+            out.push((Act::GymSkip, tr("sport_skip_today").into(), None, Style::Text, false));
         }
         _ => out.push((Act::Hide, tr("overlay_got_it").into(), Some(Icon::Check), Style::Filled, false)),
     }

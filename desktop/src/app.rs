@@ -461,6 +461,7 @@ impl eframe::App for App {
                     }
                 },
                 UiEvent::Meals => self.screens.meals_changed(),
+                UiEvent::Sport => self.screens.sport_changed(),
                 UiEvent::Iphone => self.screens.iphone_changed(),
                 UiEvent::Agent { title, text } => self.snack(SnackJob { text: format!("{title}: {text}"), secs: None, action: None }),
             }
@@ -614,13 +615,16 @@ impl eframe::App for App {
             self.title = title;
         }
 
-        // Destinations: Meals only while it is on.
+        // Destinations: Meals and Sport only while they are on.
         let mut routes = vec![Route::Today, Route::Plan];
         if snap.meta.meals {
             routes.push(Route::Meals);
         }
+        if snap.meta.sport {
+            routes.push(Route::Sport);
+        }
         routes.extend([Route::Block, Route::Log, Route::Settings]);
-        if !snap.meta.meals && self.route == Route::Meals {
+        if (!snap.meta.meals && self.route == Route::Meals) || (!snap.meta.sport && self.route == Route::Sport) {
             self.go(Route::Settings, now);
         }
         // A narrow window has the destinations in a bar along the bottom.

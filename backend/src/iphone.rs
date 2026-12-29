@@ -1,8 +1,8 @@
 //! The paired iPhone web app (`pwa/`), whether Meals is on or off: pairing, Web Push out, and the
 //! end-to-end sealed messages both ways (`clockmanage_core::relay`). Down through ntfy.sh go the
-//! day (the timer and the plan), the diet and the picks; up through `crate::inbox` come its push
-//! subscription and, while Meals is on, a pick asked for and diet edits. Its thread starts once an
-//! iPhone is linked.
+//! day (the timer, the plan and today's workout), the diet and the picks; up through
+//! `crate::inbox` come its push subscription, while Meals is on a pick asked for and diet edits,
+//! and while Sport is on the buttons of its page. Its thread starts once an iPhone is linked.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -145,7 +145,7 @@ pub fn view(shared: &Shared) -> IphoneView {
     }
 }
 
-fn qr_svg(text: &str) -> String {
+pub fn qr_svg(text: &str) -> String {
     use qrcode::render::svg;
     qrcode::QrCode::new(text.as_bytes())
         .map(|q| q.render::<svg::Color>().min_dimensions(220, 220).dark_color(svg::Color("#000000")).light_color(svg::Color("#ffffff")).build())
@@ -265,8 +265,10 @@ fn day_message(shared: &Shared, now: Ts) -> (String, bool, Value) {
     }
     // The PC's colours, as the Android app gets them: the web app looks the same.
     let theme = shared.phone_theme.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let msg = json!({ "t": "day", "day": day, "meals": meals, "pc": crate::system::pc_name(), "theme": theme, "up": up });
-    (format!("{} {up}", snap.version), meals, msg)
+    let sport = json!(crate::sport::for_phone(shared, now));
+    let version = format!("{} {up} {sport}", snap.version);
+    let msg = json!({ "t": "day", "day": day, "meals": meals, "sport": sport, "pc": crate::system::pc_name(), "theme": theme, "up": up });
+    (version, meals, msg)
 }
 
 /// Sends the day when it changed (and settled a moment), and every 10 hours.
@@ -367,7 +369,8 @@ fn in_order(written: &mut HashMap<String, i64>, msg: &Value, now: Ts) -> bool {
     in_order
 }
 
-/// Applies one message: the web app's push subscription; while Meals is on, a pick and the diet.
+/// Applies one message: the web app's push subscription, a button of its Sport page; while Meals
+/// is on, a pick and the diet.
 fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<String, i64>) {
     let msg: Option<Value> = relay::open(key, sealed).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let Some(msg) = msg.filter(|m| in_order(written, m, clock::now_ts())) else { return };
@@ -388,6 +391,8 @@ fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<S
             rt(shared).error = Some(e);
             emit(shared);
         }
+    } else if msg["t"] == "sport" {
+        crate::sport::from_phone(shared, &msg);
     } else {
         crate::meals::from_phone(shared, &msg);
     }

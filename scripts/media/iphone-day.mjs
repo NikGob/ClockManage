@@ -2,7 +2,7 @@
 // backend/src/iphone.rs): Math done, Spanish in its second part, then lunch and Thesis.
 const MIN = 60000;
 
-export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = '' } = {}) {
+export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = '', sport = null } = {}) {
   const L = (ru, en) => (lang === 'ru' ? ru : en);
   const from = now - 12 * MIN - 25000;
   const blocks = [
@@ -20,6 +20,21 @@ export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = 
   return {
     link: { up: 'cmdemoup', down: 'cmdemodown', key: '' }, vapid: '', pc: 'Home PC', subscribed: true, lang, tab: 'today',
     diet: { text: diet, at: 1 },
-    day: { day, meals, pc: 'Home PC', theme: null, at: now - 40000, offset: 0 },
+    day: { day, meals, sport: sport && demoSport(lang, now, sport), pc: 'Home PC', theme: null, at: now - 40000, offset: 0 },
+  };
+}
+
+/** Today's workout as the PC sends it (`for_phone` in backend/src/sport.rs) in `state`: rest, planned,
+ *  soon, going, late, gym, done, skipped or missed. The gym is on Mon, Wed and Fri, and always today. */
+function demoSport(lang, now, state) {
+  const starts = now + ({ planned: 120, soon: 24, going: 12, late: -12, gym: -45, done: -110, missed: -200 }[state] ?? 60) * MIN;
+  const visit = { gym: { from: now - 47 * MIN, to: null, start: 'iphone', end: 'iphone' }, done: { from: now - 107 * MIN, to: now - 24 * MIN, start: 'iphone', end: 'iphone', effort: 4 } }[state] || null;
+  const today = (new Date(now).getDay() + 6) % 7;
+  const week = [0, 1, 2, 3, 4, 5, 6].map((i) => (i === today && state === 'rest' ? 'none' : i !== today && ![0, 2, 4].includes(i) ? 'none' : i < today ? 'done' : 'planned'));
+  if (state === 'done' || state === 'skipped') week[today] = state;
+  const next = [1, 2, 3].map((n) => new Date(now + n * 24 * 60 * MIN)).find((d) => [1, 3, 5].includes(d.getDay()));
+  return {
+    now: { state, starts, ends: starts + 90 * MIN, visit, note: '', next: next.toLocaleDateString('sv'), week, today, done: week.filter((d) => d === 'done').length, streak: 5 },
+    place: lang === 'ru' ? 'Спортзал' : 'Gym', goal: 3, time_min: 0, lead_min: 30, repeat_min: 10, link: 'https://ntfy.sh/cmdemo/send?in=3d&tags=3d&m=',
   };
 }

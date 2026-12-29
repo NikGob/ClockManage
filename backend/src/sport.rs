@@ -1,0 +1,524 @@
+//! Sport, an optional feature: what the iPhone's automations send through ntfy.sh, the reminders
+//! to go and the journal of visits (`sport.json`). The rules are in `clockmanage_core::sport`.
+//! While Sport is off its thread doesn't even start, or sleeps.
+
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
+use std::time::Duration;
+
+use clockmanage_core::clock::{self, Ts, TzSpec, MIN, SEC};
+use clockmanage_core::i18n::{self, tr};
+use clockmanage_core::sport::{self, By, Journal, Line, Meant, Overview, Sport, State};
+use clockmanage_core::tr;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::app::{fmt_dur, Shared};
+use crate::sound::Sound;
+use crate::store;
+
+/// How often the PC looks for the iPhone's lines: while the link is on the screen, around a
+/// workout, and otherwise. ntfy.sh lets one address ask once in 5 seconds all day long, and the
+/// iPhone at home shares it with the PC.
+const LOOK_SETUP: i64 = 10 * SEC;
+const LOOK_SOON: i64 = 20 * SEC;
+const LOOK: i64 = 2 * MIN;
+/// After errors it looks less and less often, down to this: ntfy.sh shuts out for hours whoever
+/// keeps asking.
+const LOOK_MAX: i64 = 10 * MIN;
+/// After a start or a sleep a reminder waits for the first look, this long at most: the iPhone
+/// may have been at the gym for an hour.
+const GRACE: i64 = MIN;
+/// What happened longer ago is no news for the iPhone.
+const NEWS: i64 = 15 * MIN;
+
+pub struct SportRt {
+    journal: Journal,
+    /// The last look that worked; why the last one didn't, and how many failed in a row.
+    looked: Option<Ts>,
+    error: Option<String>,
+    fails: u32,
+    /// The link is on the screen, until then at least.
+    setup: Ts,
+}
+
+impl SportRt {
+    pub fn load(store: &store::Store) -> Self {
+        let journal = store::read_json(&store.dir.join("sport.json")).unwrap_or_default();
+        Self { journal, looked: None, error: None, fails: 0, setup: 0 }
+    }
+
+    fn look_every(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> i64 {
+        let every = match self.journal.state(cfg, tz, now) {
+            _ if now < self.setup => LOOK_SETUP,
+            State::Soon | State::Going | State::Late | State::Gym => LOOK_SOON,
+            _ => LOOK,
+        };
+        (every << self.fails.min(6)).min(LOOK_MAX)
+    }
+}
+
+/// What the Sport screen shows.
+#[derive(Clone, Serialize)]
+pub struct SportView {
+    pub now: Overview,
+    pub journal: Journal,
+    pub looked: Option<Ts>,
+    pub error: Option<String>,
+}
+
+fn rt(shared: &Shared) -> std::sync::MutexGuard<'_, SportRt> {
+    shared.sport.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The settings and the time zone. Never asked for while `rt` is held: the timer's thread takes
+/// them the other way round.
+fn settings(shared: &Shared) -> (Sport, TzSpec) {
+    let g = shared.lock();
+    (g.cfg.sport.clone(), g.cfg.tz_spec())
+}
+
+fn emit(shared: &Shared) {
+    shared.host.event(crate::UiEvent::Sport);
+}
+
+fn save(shared: &Shared, journal: &Journal) {
+    let text = serde_json::to_string_pretty(journal).unwrap_or_default();
+    if let Err(e) = store::write_atomic(&shared.store.dir.join("sport.json"), &text) {
+        eprintln!("sport.json: {e}");
+    }
+}
+
+/// The sport thread, once Sport has been on since the app started.
+static THREAD: OnceLock<Thread> = OnceLock::new();
+
+/// Call at start and after Sport is turned on or off: starts the thread the first time Sport is on
+/// and wakes it after a change. While Sport is off there is no thread, or it sleeps.
+pub fn wake(shared: &Arc<Shared>) {
+    if let Some(t) = THREAD.get() {
+        t.unpark();
+    } else if enabled(shared) {
+        THREAD.get_or_init(|| start(shared.clone()));
+    }
+}
+
+fn enabled(shared: &Shared) -> bool {
+    shared.lock().cfg.sport.enabled
+}
+
+fn start(shared: Arc<Shared>) -> Thread {
+    let handle = std::thread::Builder::new().name("sport".into()).spawn(move || {
+        // When this run began, when the thread last ran and last looked, and the state it showed.
+        let (mut since, mut ran, mut tried) = (clock::now_ts(), clock::now_ts(), 0);
+        let mut shown = None;
+        loop {
+            if !enabled(&shared) {
+                std::thread::park();
+                ran = 0;
+                continue;
+            }
+            let now = clock::now_ts();
+            if !(0..MIN).contains(&(now - ran)) {
+                // Turned on just now, or the PC slept (or its clock was set).
+                (since, tried) = (now, 0);
+            }
+            let (cfg, tz) = settings(&shared);
+            let (every, mut due, failing) = {
+                let r = rt(&shared);
+                (r.look_every(&cfg, tz, now), is_due(&r.journal, &cfg, tz, now), r.fails > 0)
+            };
+            // Right before a reminder too: it doesn't ring for somebody who is there already.
+            if now - tried >= every || (due && !failing && now - tried >= 5 * SEC) {
+                look(&shared, &cfg);
+                tried = clock::now_ts();
+            }
+            let now = clock::now_ts();
+            let state = {
+                let mut r = rt(&shared);
+                if r.journal.settle(&cfg, now) {
+                    save(&shared, &r.journal);
+                    shown = None;
+                }
+                due = is_due(&r.journal, &cfg, tz, now) && (now - since >= GRACE || r.looked.is_some_and(|t| t >= since));
+                (clock::local_date(now, tz), r.journal.state(&cfg, tz, now))
+            };
+            if due {
+                remind(&shared, &cfg, tz, now);
+            }
+            if shown != Some(state) {
+                shown = Some(state);
+                emit(&shared);
+            }
+            ran = clock::now_ts();
+            std::thread::park_timeout(Duration::from_secs(1));
+        }
+    });
+    handle.expect("sport thread").thread().clone()
+}
+
+fn is_due(journal: &Journal, cfg: &Sport, tz: TzSpec, now: Ts) -> bool {
+    journal.next_reminder(cfg, tz, now).is_some_and(|at| at <= now)
+}
+
+/// Asks ntfy.sh for the iPhone's lines and takes the new ones.
+fn look(shared: &Arc<Shared>, cfg: &Sport) {
+    let ask = || crate::meals::http().get(cfg.poll_url()).timeout(Duration::from_secs(10)).send()?.error_for_status()?.text();
+    // The address is the secret: it doesn't go into a message.
+    let got = ask().map_err(|e| e.without_url().to_string());
+    let changed = {
+        let mut r = rt(shared);
+        let had = std::mem::replace(&mut r.error, got.as_ref().err().cloned());
+        if got.is_ok() {
+            (r.looked, r.fails) = (Some(clock::now_ts()), 0);
+        } else {
+            r.fails += 1;
+        }
+        had != r.error
+    };
+    if changed {
+        emit(shared);
+    }
+    if let Ok(body) = got {
+        take(shared, &sport::lines(&body), clock::now_ts());
+    }
+}
+
+/// Takes the lines not seen before, and tells the iPhone what came of the last one: that is how
+/// its owner knows the signal got through.
+fn take(shared: &Arc<Shared>, lines: &[Line], now: Ts) {
+    let (cfg, tz) = settings(shared);
+    let (news, visit) = {
+        let mut r = rt(shared);
+        let news: Vec<(Meant, Ts)> = lines.iter().filter_map(|l| Some((r.journal.signal(&cfg, tz, l, now)?, l.at))).collect();
+        if news.is_empty() {
+            return;
+        }
+        save(shared, &r.journal);
+        (news, r.journal.visits.last().cloned())
+    };
+    close_card(shared, &cfg, tz, now);
+    emit(shared);
+    let last = news.iter().rev().find(|(m, _)| matches!(m, Meant::Arrived | Meant::Left));
+    let (Some((meant, _)), Some(v)) = (last.filter(|(_, at)| now - at < NEWS), visit) else { return };
+    let (title, text) = if *meant == Meant::Arrived {
+        (tr!("sport_place_since", place = cfg.place, time = clock::hm(v.from, tz)), tr("sport_the_iphone_said_you_arrived"))
+    } else {
+        (tr!("sport_workout_done", time = fmt_dur(v.len(now))), tr("sport_how_hard_was_it"))
+    };
+    shared.push_iphone(&title, text, "sport");
+}
+
+fn remind(shared: &Arc<Shared>, cfg: &Sport, tz: TzSpec, now: Ts) {
+    let starts = {
+        let mut r = rt(shared);
+        r.journal.reminded = Some(now);
+        save(shared, &r.journal);
+        r.journal.overview(cfg, tz, now).starts
+    };
+    let (title, text) = sport::reminder(cfg, starts, now);
+    if cfg.pc_alarm {
+        shared.play(Sound::Alarm);
+        // A card that waits for an answer about the study day stays; the notice says it too.
+        if shared.waiting_card().is_none_or(|kind| kind == "gym") {
+            shared.show_overlay(json!({ "kind": "gym", "passive": false, "title": title, "text": text, "repeat_min": cfg.repeat_min }));
+        }
+    } else {
+        shared.play(Sound::Ping);
+    }
+    shared.notify(&title, &text);
+    shared.push_iphone(&title, &text, "sport");
+}
+
+/// Closes a reminder's card once there is nothing to remind of.
+fn close_card(shared: &Shared, cfg: &Sport, tz: TzSpec, now: Ts) {
+    let calling = matches!(rt(shared).journal.state(cfg, tz, now), State::Soon | State::Late);
+    if !calling && shared.waiting_card().as_deref() == Some("gym") {
+        shared.host.hide_overlay();
+    }
+}
+
+/// Changes the journal, keeps it and shows it.
+fn change<T>(shared: &Shared, f: impl FnOnce(&mut Journal, &Sport, TzSpec, Ts) -> T) -> T {
+    let ((cfg, tz), now) = (settings(shared), clock::now_ts());
+    let out = {
+        let mut r = rt(shared);
+        let out = f(&mut r.journal, &cfg, tz, now);
+        save(shared, &r.journal);
+        out
+    };
+    close_card(shared, &cfg, tz, now);
+    emit(shared);
+    out
+}
+
+/// What a button says, here or in the web app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    Going,
+    There,
+    Done,
+    /// The visit that goes on isn't one (`Journal::not_there`).
+    NotThere,
+    Skip,
+    /// Takes back a skip or "I'm going".
+    Undo,
+}
+
+/// `at`: when it was pressed. The web app's press may get here hours later.
+fn act(shared: &Shared, act: Act, at: Ts) {
+    change(shared, |j, cfg, tz, _| {
+        let date = clock::local_date(at, tz);
+        match act {
+            Act::Going => j.going = Some(at),
+            Act::There => _ = j.arrive(cfg, at, By::Hand),
+            Act::Done => _ = j.leave(cfg, tz, at, By::Hand),
+            Act::NotThere => j.not_there(),
+            Act::Skip => _ = j.skips.insert(date, String::new()),
+            Act::Undo => j.going = None,
+        }
+        if act != Act::Skip {
+            j.skips.remove(&date);
+        }
+    });
+}
+
+/// What the web app's Sport page sent. Ignored while Sport is off.
+pub fn from_phone(shared: &Shared, msg: &Value) {
+    if !enabled(shared) {
+        return;
+    }
+    let at = msg["at"].as_i64().unwrap_or(0).min(clock::now_ts());
+    if let Ok(a) = serde_json::from_value(msg["act"].clone()) {
+        act(shared, a, at);
+    } else if let (Some(from), Some(effort)) = (msg["from"].as_i64(), msg["effort"].as_u64()) {
+        let _ = sport_rate(shared, from, effort.min(10) as u8);
+    }
+}
+
+/// Today's workout for the web app; `None` while Sport is off.
+pub fn for_phone(shared: &Shared, now: Ts) -> Option<Value> {
+    let (cfg, tz) = settings(shared);
+    if !cfg.enabled {
+        return None;
+    }
+    let today = rt(shared).journal.overview(&cfg, tz, now);
+    Some(json!({
+        "now": today, "place": cfg.place, "goal": cfg.goal, "time_min": cfg.time_min,
+        "lead_min": cfg.lead_min, "repeat_min": cfg.repeat_min, "link": cfg.link(),
+    }))
+}
+
+// ---- what the windows ask for ----
+
+pub fn sport_state(s: &Shared) -> SportView {
+    let ((cfg, tz), now) = (settings(s), clock::now_ts());
+    let r = rt(s);
+    SportView { now: r.journal.overview(&cfg, tz, now), journal: r.journal.clone(), looked: r.looked, error: r.error.clone() }
+}
+
+pub fn sport_act(s: &Shared, a: Act) {
+    act(s, a, clock::now_ts());
+}
+
+/// A workout typed in: it ends now.
+pub fn sport_log(s: &Shared, name: &str, minutes: i64) -> Result<(), String> {
+    change(s, |j, _, _, now| j.log(name, minutes, now))
+}
+
+/// How hard the workout that began at `from` was.
+pub fn sport_rate(s: &Shared, from: Ts, effort: u8) -> Result<(), String> {
+    change(s, |j, _, _, _| j.rate(from, effort))
+}
+
+/// The workout that began at `from` began at `start` and ended at `end`.
+pub fn sport_correct(s: &Shared, from: Ts, start: Ts, end: Ts) -> Result<(), String> {
+    change(s, |j, _, _, now| j.correct(from, start, end, now))
+}
+
+pub fn sport_remove(s: &Shared, from: Ts) {
+    change(s, |j, _, _, _| j.remove(from));
+}
+
+/// The link is on the screen: somebody sets the iPhone up and waits for its first line.
+pub fn sport_setup(s: &Shared) {
+    rt(s).setup = clock::now_ts() + 30 * SEC;
+}
+
+/// Opens the guide: how to set the iPhone up, step by step.
+pub fn sport_guide() -> Result<(), String> {
+    let page = match i18n::get() {
+        i18n::Lang::Ru => "sport.ru.md",
+        i18n::Lang::En => "sport.md",
+    };
+    crate::system::open_page(&format!("https://github.com/NikGob/ClockManage/blob/main/docs/{page}"))
+}
+
+/// A new link; the old one goes nowhere from now on.
+pub fn sport_new_link(s: &Shared) {
+    {
+        let mut g = s.lock();
+        g.cfg.sport.new_link();
+        s.store.save_config(&g.cfg);
+    }
+    s.host.event(crate::UiEvent::Config);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::{Host, Paths, Snapshot, TrayView, UiEvent, UpdateStatus, Updater};
+
+    /// What the app showed: the card on the screen and the notices.
+    #[derive(Default)]
+    struct Seen {
+        card: Option<Value>,
+        notices: Vec<String>,
+    }
+
+    struct FakeHost(Arc<Mutex<Seen>>);
+
+    impl Host for FakeHost {
+        fn state(&self, _: &Snapshot) {}
+        fn event(&self, _: UiEvent) {}
+        fn notify(&self, title: &str, _: &str) {
+            self.0.lock().unwrap().notices.push(title.into());
+        }
+        fn show_overlay(&self, card: &Value, _: bool) {
+            self.0.lock().unwrap().card = Some(card.clone());
+        }
+        fn hide_overlay(&self) {
+            self.0.lock().unwrap().card = None;
+        }
+        fn overlay_visible(&self) -> bool {
+            self.0.lock().unwrap().card.is_some()
+        }
+        fn main_visible(&self) -> bool {
+            true
+        }
+        fn show_main(&self) {}
+        fn tray(&self, _: Option<&TrayView>, _: &TrayView) {}
+    }
+
+    struct NoUpdates;
+
+    impl Updater for NoUpdates {
+        fn status(&self) -> UpdateStatus {
+            UpdateStatus::default()
+        }
+        fn check(&self, _: &Arc<Shared>, _: bool) {}
+        fn install(&self, _: &Arc<Shared>, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// The app without its threads, in a folder of its own, with a workout that began 10 minutes ago.
+    fn app(name: &str) -> (Arc<Shared>, Arc<Mutex<Seen>>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("cm-sport-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let shared = crate::start(Paths { data: dir.clone(), apk: None, demo: true }, Box::new(FakeHost(seen.clone())), Box::new(NoUpdates));
+        let mut cfg = shared.lock().cfg.clone();
+        // A zone in which it is noon now: no test crosses midnight.
+        let utc = clock::minute_of_day(clock::now_ts(), TzSpec::Fixed(0)) as i32;
+        (cfg.tz, cfg.tz_offset_min) = (None, 12 * 60 - utc);
+        cfg.sport = Sport { enabled: true, days: [true; 7], time_min: 11 * 60 + 50, ..cfg.sport };
+        crate::app::apply_config(&shared, cfg).unwrap();
+        (shared, seen, dir)
+    }
+
+    fn line(id: &str, text: &str, ago_min: i64) -> Line {
+        Line { id: id.into(), text: text.into(), at: clock::now_ts() - ago_min * MIN }
+    }
+
+    #[test]
+    fn a_reminder_stands_until_the_iphone_is_at_the_gym() {
+        let (shared, seen, dir) = app("card");
+        let (cfg, tz) = settings(&shared);
+        assert!(is_due(&rt(&shared).journal, &cfg, tz, clock::now_ts()));
+        remind(&shared, &cfg, tz, clock::now_ts());
+        assert_eq!(seen.lock().unwrap().card.as_ref().unwrap()["kind"], "gym");
+        assert_eq!(seen.lock().unwrap().notices.len(), 1);
+        assert!(!is_due(&rt(&shared).journal, &cfg, tz, clock::now_ts()));
+        // The bare link says nothing, a mistyped word neither.
+        take(&shared, &[line("a", "triggered", 0), line("b", "arive", 0)], clock::now_ts());
+        assert!(seen.lock().unwrap().card.is_some());
+        take(&shared, &[line("a", "triggered", 0), line("c", "arrive", 2)], clock::now_ts());
+        assert!(seen.lock().unwrap().card.is_none());
+        assert_eq!(sport_state(&shared).now.state, State::Gym);
+        // Kept in the folder: the next start knows it.
+        let j: Journal = store::read_json(&dir.join("sport.json")).unwrap();
+        assert_eq!((j.visits.len(), j.signals.len()), (1, 3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_reminder_doesnt_cover_a_card_of_the_study_day() {
+        let (shared, seen, dir) = app("cover");
+        let (cfg, tz) = settings(&shared);
+        shared.show_overlay(json!({ "kind": "block", "passive": false }));
+        remind(&shared, &cfg, tz, clock::now_ts());
+        assert_eq!(seen.lock().unwrap().card.as_ref().unwrap()["kind"], "block");
+        assert_eq!(seen.lock().unwrap().notices.len(), 1);
+        // Nor does what comes from the iPhone close it.
+        take(&shared, &[line("a", "arrive", 0)], clock::now_ts());
+        assert!(seen.lock().unwrap().card.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_web_apps_buttons_count_from_when_they_were_pressed() {
+        let (shared, _, dir) = app("phone");
+        let press = |msg: Value| from_phone(&shared, &msg);
+        let now = clock::now_ts();
+        press(json!({ "t": "sport", "act": "skip", "at": now }));
+        assert_eq!(sport_state(&shared).now.state, State::Skipped);
+        press(json!({ "t": "sport", "act": "undo", "at": now }));
+        assert_eq!(sport_state(&shared).now.state, State::Late);
+        press(json!({ "t": "sport", "act": "there", "at": now - 60 * MIN }));
+        press(json!({ "t": "sport", "act": "done", "at": now - 5 * MIN }));
+        press(json!({ "t": "sport", "from": now - 60 * MIN, "effort": 7, "at": now }));
+        press(json!({ "t": "sport", "act": "no such button", "at": now }));
+        let v = sport_state(&shared).now.visit.unwrap();
+        assert_eq!((v.from, v.to, v.effort), (now - 60 * MIN, Some(now - 5 * MIN), Some(7)));
+        // Off: neither the buttons nor the page.
+        assert_eq!(for_phone(&shared, now).unwrap()["now"]["state"], "done");
+        shared.lock().cfg.sport.enabled = false;
+        press(json!({ "t": "sport", "act": "skip", "at": now }));
+        assert!(rt(&shared).journal.skips.is_empty() && for_phone(&shared, now).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_link_stays_until_a_new_one_is_asked_for() {
+        let (shared, _, dir) = app("link");
+        let mut cfg = shared.lock().cfg.clone();
+        let topic = cfg.sport.topic.clone();
+        assert_eq!(topic.len(), 34);
+        // A settings screen opened before the link was made must not drop it.
+        cfg.sport.topic.clear();
+        cfg.sport.minutes = 60;
+        let saved = crate::app::apply_config(&shared, cfg).unwrap().sport;
+        assert_eq!((saved.topic.as_str(), saved.minutes), (topic.as_str(), 60));
+        sport_new_link(&shared);
+        assert_ne!(shared.lock().cfg.sport.topic, topic);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn it_looks_often_only_when_that_helps() {
+        let (shared, _, dir) = app("look");
+        let (mut cfg, tz) = settings(&shared);
+        let now = clock::now_ts();
+        assert_eq!(rt(&shared).look_every(&cfg, tz, now), LOOK_SOON);
+        cfg.days = [false; 7];
+        assert_eq!(rt(&shared).look_every(&cfg, tz, now), LOOK);
+        sport_setup(&shared);
+        assert_eq!(rt(&shared).look_every(&cfg, tz, now), LOOK_SETUP);
+        rt(&shared).fails = 40;
+        assert_eq!(rt(&shared).look_every(&cfg, tz, now), LOOK_MAX);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

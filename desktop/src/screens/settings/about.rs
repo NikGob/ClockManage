@@ -1,4 +1,4 @@
-//! The rest of Settings: Meals on or off, MCP for Claude, the system (language, autostart,
+//! The rest of Settings: Meals and Sport on or off, MCP for Claude, the system (language, autostart,
 //! administrator rights), the data folder, the version and updates, and the author's mark.
 
 use clockmanage_backend::app;
@@ -58,6 +58,28 @@ impl Settings {
             }
             if let Some(v) = flip {
                 cfg.meals.enabled = v;
+                self.save(c, cfg, None);
+            }
+        });
+    }
+
+    /// Sport is optional too: off, none of it runs and its screen is hidden.
+    pub(super) fn sport(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config) {
+        let on = cfg.sport.enabled;
+        section(ui, Some(tr("main_sport")), Some(tr("settings_optional_on_workout_days")), |ui| {
+            let desc = if on { tr("settings_on_the_sport_screen_is") } else { tr("settings_off_nothing_of_it_runs") };
+            let (mut flip, mut open) = (None, false);
+            badge_row(ui, Badge::soft(ui, Icon::Fitness), tr("settings_workout_reminders"), None, Some(desc), |ui| {
+                flip = switch(ui, "sport", on, tr("settings_workout_reminders"), None, true);
+                if on {
+                    open = btn(ui, tr("app_open"), None, Style::Text, true).clicked();
+                }
+            });
+            if open {
+                *c.navigate = Some(Route::Sport);
+            }
+            if let Some(v) = flip {
+                cfg.sport.enabled = v;
                 self.save(c, cfg, None);
             }
         });

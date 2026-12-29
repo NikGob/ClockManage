@@ -23,7 +23,7 @@ mod look;
 mod phone;
 mod segments;
 mod tz;
-mod week;
+pub(super) mod week;
 
 pub use tz::TimeZoneDialog;
 
@@ -147,6 +147,11 @@ impl Settings {
                     self.meals(ui, c, &mut cfg);
                     shown += 1;
                 }
+                if matches(&["спорт", "sport", "трениров", "workout", "зал", "gym", "напомин", "remind", "iphone", "айфон"]) {
+                    let _p = crate::perf::Span::new("s_sport");
+                    self.sport(ui, c, &mut cfg);
+                    shown += 1;
+                }
                 if matches(&["mcp", "claude", "клод", "агент", "agent", "порт", "port", "сервер", "server", "ии", "ai"]) {
                     let _p = crate::perf::Span::new("s_mcp");
                     self.mcp(ui, c, &mut cfg);
@@ -248,7 +253,7 @@ impl Settings {
 // ---- the page's layout: sections of rows, as the web UI's `.section`, `.surface` and `.setting` ----
 
 /// The widest the settings get (the web UI's `.readable`).
-const READABLE: f32 = 760.0;
+pub(super) const READABLE: f32 = 760.0;
 /// A row's padding and the gap between its parts.
 const PAD_X: f32 = 20.0;
 const PAD_Y: f32 = 16.0;
@@ -256,7 +261,7 @@ const GAP: f32 = 16.0;
 /// Narrower than this, a row's text goes above its controls instead of beside them.
 const MIN_TEXT: f32 = 180.0;
 
-fn sections_id() -> Id {
+pub(super) fn sections_id() -> Id {
     Id::new("cm-set-sections")
 }
 
@@ -272,7 +277,7 @@ fn tint(s: &ColorScheme, strong: bool) -> Color32 {
 
 /// A group of settings: its heading, a line about it and its rows on one surface, a thin line
 /// between the rows.
-fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnce(&mut Ui)) {
+pub(super) fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnce(&mut Ui)) {
     let _hp = crate::perf::Span::new("h_section_hdr");
     let s = Theme::get(ui.ctx()).scheme;
     let n = ui.data_mut(|d| {
@@ -302,7 +307,7 @@ fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnc
 
 /// One row of a section: its padding, the line above it and, for the options of the row above
 /// (`sub`), the indent with a guide line.
-fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let s = Theme::get(ui.ctx()).scheme;
     let idx = ui.data_mut(|d| {
         let n = d.get_temp_mut_or(row_index_id(), 0u32);
@@ -328,7 +333,7 @@ fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The square tile with an icon at the start of a row.
 #[derive(Clone, Copy)]
-struct Badge {
+pub(super) struct Badge {
     icon: Icon,
     fill: Color32,
     fg: Color32,
@@ -336,7 +341,7 @@ struct Badge {
 
 impl Badge {
     /// The usual one: a soft tint of the primary colour.
-    fn soft(ui: &Ui, icon: Icon) -> Self {
+    pub(super) fn soft(ui: &Ui, icon: Icon) -> Self {
         let s = Theme::get(ui.ctx()).scheme;
         Self { icon, fill: tint(&s, false), fg: s.on_surface_variant }
     }
@@ -423,12 +428,12 @@ fn texts(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, s
 }
 
 /// One setting: its name, a line under it, the controls on the right (added last first).
-fn row(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+pub(super) fn row(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
     item(ui, false, |ui| sides(ui, None, |ui| texts(ui, title, info_tip, desc, false), right));
 }
 
 /// A row with a tile in front.
-fn badge_row(ui: &mut Ui, badge: Badge, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+pub(super) fn badge_row(ui: &mut Ui, badge: Badge, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
     item(ui, false, |ui| sides(ui, Some(badge), |ui| texts(ui, title, info_tip, desc, false), right));
 }
 
@@ -484,7 +489,7 @@ fn galley(ui: &Ui, text: &str, style: nikgob_md3e::TypeStyle, color: Color32) ->
 }
 
 /// A switch; `Some(new)` when flipped.
-fn switch(ui: &mut Ui, salt: &str, on: bool, label: &str, tip_text: Option<&str>, enabled: bool) -> Option<bool> {
+pub(super) fn switch(ui: &mut Ui, salt: &str, on: bool, label: &str, tip_text: Option<&str>, enabled: bool) -> Option<bool> {
     let _hp = crate::perf::Span::new("h_switch");
     let mut v = on;
     let r = ui.add(Switch::new(&mut v).enabled(enabled).label(label).id_salt(("cm-set-sw", salt)));
@@ -532,12 +537,12 @@ fn snap(v: u32, up: bool, step: u32) -> i64 {
 
 /// The limits of a stepper; `ceil` caps growth (during the lock a segment with access can only
 /// get shorter).
-struct Step<'a> {
-    min: u32,
-    max: u32,
-    step: u32,
-    unit: &'a str,
-    ceil: u32,
+pub(super) struct Step<'a> {
+    pub(super) min: u32,
+    pub(super) max: u32,
+    pub(super) step: u32,
+    pub(super) unit: &'a str,
+    pub(super) ceil: u32,
 }
 
 /// The value's room in a minutes stepper.
@@ -572,7 +577,7 @@ fn pill(ui: &mut Ui, salt: &str, value: &str, unit: &str, value_w: f32, down: (b
 }
 
 /// − value + for minutes or seconds; `Some(new)` after a click.
-fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
+pub(super) fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
     let hi = st.max.min(st.ceil);
     let down = snap(v, false, st.step);
     let up = snap(v, true, st.step);
@@ -608,7 +613,7 @@ pub(crate) fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, op
 }
 
 /// A labelled button (the right side of a row, the dialogs' extras).
-fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool) -> Response {
+pub(super) fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool) -> Response {
     let _hp = crate::perf::Span::new("h_btn");
     let mut b = Button::new(label).style(style).size(Size::S).enabled(enabled);
     if let Some(i) = icon {
@@ -619,7 +624,7 @@ fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool
 
 /// An outlined text field 40 high (the web's `.field input`); `trailing` draws an icon at its
 /// end. Returns the text edit's response (it loses the focus on Enter too).
-fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Icon>, enabled: bool) -> Response {
+pub(super) fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Icon>, enabled: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, frame) = ui.allocate_exact_size(vec2(width, 40.0), if enabled { Sense::click() } else { Sense::hover() });
     let frame = if enabled { frame.on_hover_cursor(egui::CursorIcon::Text) } else { frame };
@@ -653,12 +658,12 @@ fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Ico
 }
 
 /// "13:45" of minutes since midnight.
-fn hm(min: u32) -> String {
+pub(super) fn hm(min: u32) -> String {
     format!("{:02}:{:02}", min / 60 % 24, min % 60)
 }
 
 /// A typed time: "14:30", "1430", "9:05", "9". `None` when it isn't one.
-fn parse_hm(text: &str) -> Option<u32> {
+pub(super) fn parse_hm(text: &str) -> Option<u32> {
     let t = text.trim();
     let (h, m) = match t.split_once(':') {
         Some((h, m)) => (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?),
@@ -674,7 +679,7 @@ fn parse_hm(text: &str) -> Option<u32> {
 /// A time field ("HH:MM", a clock at its end) that saves when it is left or on Enter, not on
 /// every typed digit. `Some(minutes)` once a new time was typed in; a wrong one shows the saved
 /// time again.
-fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
+pub(super) fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
     let buf = edits.entry(key.to_owned()).or_insert_with(|| hm(cur));
     let r = field(ui, Id::new(("cm-time", key)), buf, 112.0, Some(Icon::Schedule), enabled);
     if r.lost_focus() {
@@ -696,7 +701,7 @@ fn copy(ui: &Ui, c: &Ctx<'_>, text: &str) {
 
 /// A line of code (an address, a command) on a tinted box as wide as the row, and a button
 /// that copies it (the web's `.code`).
-fn code_line(ui: &mut Ui, c: &Ctx<'_>, text: &str, copy_tip: &str, salt: &str) {
+pub(super) fn code_line(ui: &mut Ui, c: &Ctx<'_>, text: &str, copy_tip: &str, salt: &str) {
     let s = Theme::get(ui.ctx()).scheme;
     let (_, copy_it) = sides(
         ui,

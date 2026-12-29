@@ -11,6 +11,7 @@ pub mod meals;
 pub mod phone;
 pub mod relay;
 pub mod segments;
+pub mod sport;
 pub mod stats;
 pub mod view;
 pub mod webpush;

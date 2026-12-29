@@ -677,14 +677,7 @@ pub fn open_link(url: &str) -> Result<(), String> {
     if !SERVICES.iter().any(|s| service(s.0).owns(url)) || url.contains(['"', '\'', ' ', '\n']) {
         return Err(tr("meals_only_delivery_service_links_open_from").to_string());
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(windows))]
-    Command::new("xdg-open").arg(url).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    crate::system::open_page(url)
 }
 
 #[cfg(test)]
