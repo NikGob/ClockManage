@@ -135,9 +135,9 @@ How does it know? The iPhone says so by itself: two automations in Apple's Short
   <img src="docs/media/sport.png" alt="Sport screen: at the gym since 17:22, the week, the iPhone's last signal and the recent workouts" width="80%">
 </div>
 
-The **Sport** screen counts the visit in a ring, then keeps it: when you came and left, how hard it was in one tap, the week's goal and how many weeks in a row you met it. *Log a workout* adds one without the gym, the pencil corrects the times, and the visits show in the day's **Log** too. A paired iPhone gets the reminders as notifications and has a **Sport** page with the same buttons.
+The **Sport** screen counts the visit in a ring, then keeps it: when you came and left, how hard it was in one tap, the week's goal and how many weeks in a row you met it. *Log a workout* adds one without the gym, or one that was missed in the last week, the pencil corrects the times, and the visits show in the day's **Log** too. A paired iPhone gets the reminders as notifications and has a **Sport** page with the same buttons.
 
-A stay of under 20 minutes doesn't count: that is a walk past the gym, or a test. A visit whose departure never came ends by itself with your usual length.
+A stay of under 20 minutes doesn't count: that is a walk past the gym (there and back, too), or a test. A visit whose departure never came ends by itself with your usual length.
 
 ## Claude runs your day (MCP)
 

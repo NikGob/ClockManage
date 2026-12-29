@@ -133,7 +133,7 @@ impl Setup {
                 }
             });
             row(ui, tr("sport_workout_length"), None, Some(tr("sport_the_ring_fills_in_this_time")), |ui| {
-                if let Some(n) = stepper(ui, "sport-min", cfg.minutes, &Step { min: 15, max: 240, step: 15, unit: tr("overlay_min"), ceil: 240 }) {
+                if let Some(n) = stepper(ui, "sport-min", cfg.minutes, &Step { min: 30, max: 240, step: 15, unit: tr("overlay_min"), ceil: 240 }) {
                     save(c, move |s| s.minutes = n);
                 }
             });

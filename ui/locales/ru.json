@@ -1168,6 +1168,7 @@
   "sport_in_min": "Через {min} мин",
   "sport_in_min_time_to_get_ready": "Через {min} мин. Пора собираться.",
   "sport_iphone_arrival_and_departure": "iPhone: приход и уход",
+  "sport_it_began_at_the_usual_time": "Она началась в обычное время, в {time}. Время потом можно исправить карандашом в списке.",
   "sport_it_cant_end_in_the_future": "Тренировка не может закончиться в будущем",
   "sport_it_ended_just_now": "Она закончилась только что. Время потом можно исправить карандашом в списке.",
   "sport_last_signal": "Последний сигнал: {time}",

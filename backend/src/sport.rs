@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 use std::time::Duration;
 
+use clockmanage_core::chrono::NaiveDate;
 use clockmanage_core::clock::{self, Ts, TzSpec, MIN, SEC};
 use clockmanage_core::i18n::{self, tr};
 use clockmanage_core::sport::{self, By, Journal, Line, Meant, Overview, Sport, State};
@@ -270,14 +271,14 @@ fn act(shared: &Shared, act: Act, at: Ts) {
     change(shared, |j, cfg, tz, _| {
         let date = clock::local_date(at, tz);
         match act {
-            Act::Going => j.going = Some(at),
+            Act::Going => j.going = j.going.max(Some(at)),
             Act::There => _ = j.arrive(cfg, at, By::Hand),
             Act::Done => _ = j.leave(cfg, tz, at, By::Hand),
-            Act::NotThere => j.not_there(),
+            Act::NotThere => j.not_there(at),
             Act::Skip => _ = j.skips.insert(date, String::new()),
             Act::Undo => j.going = None,
         }
-        if act != Act::Skip {
+        if !matches!(act, Act::Skip | Act::NotThere) {
             j.skips.remove(&date);
         }
     });
@@ -321,9 +322,12 @@ pub fn sport_act(s: &Shared, a: Act) {
     act(s, a, clock::now_ts());
 }
 
-/// A workout typed in: it ends now.
-pub fn sport_log(s: &Shared, name: &str, minutes: i64) -> Result<(), String> {
-    change(s, |j, _, _, now| j.log(name, minutes, now))
+/// A workout typed in: it ended just now, or on `day` it was at the usual time.
+pub fn sport_log(s: &Shared, name: &str, minutes: i64, day: Option<NaiveDate>) -> Result<(), String> {
+    change(s, |j, cfg, tz, now| {
+        let end = day.map_or(now, |d| now.min(clock::date_minute(d, tz, cfg.time_min) + minutes * MIN));
+        j.log(name, minutes, end)
+    })
 }
 
 /// How hard the workout that began at `from` was.
@@ -488,6 +492,30 @@ mod tests {
         shared.lock().cfg.sport.enabled = false;
         press(json!({ "t": "sport", "act": "skip", "at": now }));
         assert!(rt(&shared).journal.skips.is_empty() && for_phone(&shared, now).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_skipped_day_stays_skipped_after_a_walk_past_the_gym() {
+        let (shared, _, dir) = app("skip");
+        sport_act(&shared, Act::Skip);
+        take(&shared, &[line("a", "arrive", 1)], clock::now_ts());
+        assert_eq!(sport_state(&shared).now.state, State::Gym);
+        sport_act(&shared, Act::NotThere);
+        assert_eq!(sport_state(&shared).now.state, State::Skipped);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_workout_logged_for_another_day_leaves_today_alone() {
+        let (shared, _, dir) = app("logged");
+        let (_, tz) = settings(&shared);
+        let yesterday = clock::local_date(clock::now_ts(), tz).pred_opt();
+        sport_log(&shared, "", 60, yesterday).unwrap();
+        let v = sport_state(&shared);
+        assert_eq!((v.now.state, clock::hm(v.journal.visits[0].from, tz)), (State::Late, "11:50".into()));
+        sport_log(&shared, "", 60, None).unwrap();
+        assert_eq!(sport_state(&shared).now.state, State::Done);
         let _ = std::fs::remove_dir_all(dir);
     }
 

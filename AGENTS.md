@@ -44,7 +44,7 @@ For UI changes, look at the mock preview **in every language**:
 python -m http.server -d ui
 ```
 
-Open `index.html?state=work&route=<screen>&lang=en` for every screen you changed, then the same with every other language (`&lang=ru`, …). The screens are `today`, `plan`, `meals`, `block`, `log` and `settings`; Sport is only in `desktop/` (`--demo <folder> --shot out.png --steps "route:sport;wait:60"`) and in the web app (`scripts/media/iphone-day.mjs`). Check `overlay.html?demo=await` and `mini.html?state=work` the same way. Always pass `&lang=`: without it the mock follows the browser's language. Texts that differ in the Linux app show with `&os=linux` (`&admin=0`: an app that can't block sites): check those as well when you change them.
+Open `index.html?state=work&route=<screen>&lang=en` for every screen you changed, then the same with every other language (`&lang=ru`, …). The screens are `today`, `plan`, `meals`, `block`, `log` and `settings`; Sport is only in `desktop/` (`--demo <folder> --shot out.png --steps "route:sport;wait:60"`, with `{"sport":{"enabled":true}}` as the folder's `config.json`: it is off by default) and in the web app (`scripts/media/iphone-day.mjs`). Check `overlay.html?demo=await` and `mini.html?state=work` the same way. Always pass `&lang=`: without it the mock follows the browser's language. Texts that differ in the Linux app show with `&os=linux` (`&admin=0`: an app that can't block sites): check those as well when you change them.
 
 ## Localization: every language, every change
 

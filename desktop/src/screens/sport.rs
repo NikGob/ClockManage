@@ -449,10 +449,12 @@ fn week(ui: &mut Ui, o: &Overview, time: &str, s: &ColorScheme) {
     }
 }
 
-/// "Log a workout": what it was and how long; it ended just now.
+/// "Log a workout": what it was, how long and on which day; today's ended just now.
 #[derive(Default)]
 struct LogDialog {
     open: bool,
+    /// How many days ago it was.
+    ago: i64,
     name: String,
     minutes: String,
     focus: bool,
@@ -460,12 +462,24 @@ struct LogDialog {
 
 impl LogDialog {
     fn open(&mut self, cfg: &SportCfg) {
-        *self = Self { open: true, name: String::new(), minutes: cfg.minutes.to_string(), focus: true };
+        *self = Self { open: true, minutes: cfg.minutes.to_string(), focus: true, ..Self::default() };
     }
 
     fn show(&mut self, ctx: &Context, c: &Ctx<'_>) {
         let (shown, mut open, mut save) = (self.open, self.open, false);
-        let out = Dialog::new("cm-sport-log", tr("sport_log_a_workout")).supporting(tr("sport_it_ended_just_now")).show_with(ctx, &mut open, |ui| {
+        let day = |ago| clock::local_date(clock::now_ts(), c.cfg.tz_spec()) - Duration::days(ago);
+        let when = if self.ago == 0 { tr("sport_it_ended_just_now").into() } else { tr!("sport_it_began_at_the_usual_time", time = hm(c.cfg.sport.time_min)) };
+        let out = Dialog::new("cm-sport-log", tr("sport_log_a_workout")).supporting(when).show_with(ctx, &mut open, |ui| {
+            ui.add_space(16.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                for ago in 0..7 {
+                    let label = if ago == 0 { tr("main_today") } else { weekday(day(ago).weekday().num_days_from_monday() as usize) };
+                    if ui.add(FilterChip::new(label, self.ago == ago).one_of().id_salt(("cm-sport-ago", ago))).clicked() {
+                        self.ago = ago;
+                    }
+                }
+            });
             ui.add_space(16.0);
             let half = ((ui.available_width() - 16.0) * 0.5).max(120.0);
             ui.horizontal(|ui| {
@@ -487,8 +501,8 @@ impl LogDialog {
         if save {
             match self.minutes.trim().parse::<i64>().ok().filter(|m| sport::LOG_MIN.contains(m)) {
                 Some(m) => {
-                    let name = std::mem::take(&mut self.name);
-                    c.run(move |s| backend::sport_log(s, &name, m));
+                    let (name, day) = (std::mem::take(&mut self.name), (self.ago > 0).then(|| day(self.ago)));
+                    c.run(move |s| backend::sport_log(s, &name, m, day));
                     self.open = false;
                 }
                 None => c.say(tr("sport_a_workout_is_5_to_600")),

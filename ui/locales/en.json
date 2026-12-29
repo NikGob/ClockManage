@@ -1168,6 +1168,7 @@
   "sport_in_min": "In {min} min",
   "sport_in_min_time_to_get_ready": "In {min} min. Time to get ready.",
   "sport_iphone_arrival_and_departure": "iPhone: arrival and departure",
+  "sport_it_began_at_the_usual_time": "It began at the usual time, {time}. The pencil in the list corrects the times later.",
   "sport_it_cant_end_in_the_future": "A workout can’t end in the future",
   "sport_it_ended_just_now": "It ended just now. The pencil in the list corrects the times later.",
   "sport_last_signal": "Last signal: {time}",

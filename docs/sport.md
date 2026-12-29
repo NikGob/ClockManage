@@ -94,7 +94,7 @@ This test doesn't become a workout: a stay of under 20 minutes doesn't count. If
 
 Two more checks take a minute each and save a wasted trip:
 
-- **Without Wi-Fi.** Turn Wi-Fi off and press **▶** once more: at the gym the signal goes over the mobile network. Then turn Wi-Fi back on.
+- **Without Wi-Fi.** Turn Wi-Fi off and press **▶** in both once more, the arrival first: at the gym the signal goes over the mobile network. Then turn Wi-Fi back on.
 - **With a locked phone.** Make one more automation, with **Charger** instead of *Arrive* and the same link with `arrive`. Lock the iPhone, wait a minute and plug it in: the PC must show the signal. Then delete this automation, and press **I'm not there** on the PC.
 
 The first real visit shows the rest. Make the automations before you go: if you are inside already, the iPhone doesn't see you arrive.
@@ -116,7 +116,13 @@ The first real visit shows the rest. Make the automations before you go: if you 
 
 Nobody has published measurements for Shortcuts itself. These numbers come from other apps that use the same location service of the iPhone, so take them as what to expect, not as a promise. Now and then iOS misses an arrival or a departure altogether.
 
-ClockManage makes up for that: it takes the time the signal was sent, not the time the PC read it. A stay of under 20 minutes doesn't count. If you are back within 30 minutes, it is still the same visit. A visit without a departure ends by itself with your usual length, and a departure without an arrival on a workout day gets a likely start; both say *the time is a guess*. The pencil in *Recent workouts* corrects any visit.
+ClockManage makes up for that:
+
+- It takes the time the signal was sent, not the time the PC read it.
+- A stay of under 20 minutes doesn't count, so walking past the gym is no workout, not even there and back. Only **I'm done** ends a shorter one that counts.
+- Out and back within 30 minutes is still the same visit: indoors the iPhone loses its place now and then.
+- A visit without a departure ends by itself with your usual length. A departure without an arrival gets a likely start if it is a workout day and about the time of the workout. Both say *the time is a guess*.
+- The pencil in *Recent workouts* corrects any visit, and **Log a workout** adds one that was missed in the last seven days.
 
 **To the second** only an NFC sticker is exact: see [More ways to say it](#more-ways-to-say-it).
 
@@ -164,7 +170,7 @@ Any automation or button with the same action says the same thing. You can have 
 - **Your PC is the server.** There is no ClockManage server. Your visits, goals and settings are files on your PC: `sport.json` and `config.json` in `%APPDATA%\com.nikgob.clockmanage` (on Linux in `~/.local/share/com.nikgob.clockmanage`).
 - **The iPhone sends one word** to [ntfy.sh](https://ntfy.sh), a public mailbox, and the PC picks it up there. So the PC may be off while you are at the gym: it learns about the visit when you turn it on, up to three and a half days later.
 - **Where you are is never sent.** The circle stays in your iPhone.
-- The word isn't encrypted. What ntfy.sh sees is the word, the time, your secret link and the internet address of your phone. It keeps the word for three and a half days, its request log with the link for up to 60 days and backups for up to 14 days ([its privacy policy](https://docs.ntfy.sh/privacy/)), and it passes messages on to Google's push service, as it does for its own Android app. Nothing says whose link it is or where the gym is.
+- The word isn't encrypted. What ntfy.sh sees is the word, the time, your secret link and the internet address of your phone. It keeps the word for three and a half days, its request log, with the link and the word in it, for up to 60 days, and backups for up to 14 days ([its privacy policy](https://docs.ntfy.sh/privacy/)), and it passes messages on to Google's push service, as it does for its own Android app. Nothing says whose link it is or where the gym is.
 
 **A new link:** *Sport → Settings → New link*. The old one stops working at once: put the new one into both automations.
 
