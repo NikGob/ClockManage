@@ -79,7 +79,7 @@ pub struct Meta {
     pub phone: PhoneStatus,
     pub blocker_error: Option<String>,
     pub blocking_applied: bool,
-    /// Last disk write error (`config.json` / day log), shown in the problem banner so failures are never silent.
+    /// Last disk write error (`config.json` / day log / `sport.json`), shown in the problem banner so failures are never silent.
     pub store_error: Option<String>,
     /// Active browser without managed URL policies `(exe_name, display_name)` detected during a lock.
     pub unmanaged_browser: Option<(String, String)>,
@@ -353,8 +353,10 @@ impl Shared {
             return;
         }
         let (s, payload) = (self.clone(), json!({ "title": title, "body": body, "tag": tag }).to_string());
+        // A phone without a network at the gym doesn't get the reminders after the workout.
+        let ttl = if tag == "sport" { 900 } else { 7200 };
         std::thread::spawn(move || {
-            if let Err(e) = crate::iphone::push(&s, &payload) {
+            if let Err(e) = crate::iphone::push(&s, &payload, ttl) {
                 eprintln!("iphone push: {e}");
             }
         });
@@ -1902,7 +1904,7 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         crate::meals::wake(&shared);
     }
     if sport_changed {
-        crate::sport::wake(&shared);
+        crate::sport::switched(&shared);
     }
     shared.host.event(UiEvent::Config);
     shared.host.state(&shared.snapshot());

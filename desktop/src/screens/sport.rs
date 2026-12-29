@@ -39,6 +39,9 @@ pub struct Sport {
     setup: setup::Setup,
     log: LogDialog,
     fix: FixDialog,
+    /// What the card showed last, and when that changed (egui's clock).
+    state: Option<State>,
+    changed: f64,
 }
 
 /// A press on the card.
@@ -312,7 +315,8 @@ impl Sport {
                 ui.set_min_height(40.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(Icon::Fitness.widget(false, fg, 20.0));
-                ui.label(TypeRole::LabelLarge.emphasized().rich(tr!("sport_place_days_at", place = cfg.place, days = days.join(", "), time = hm(cfg.time_min)), fg));
+                let line = tr!("sport_place_days_at", place = cfg.place, days = days.join(", "), time = hm(cfg.time_min));
+                ui.add(egui::Label::new(TypeRole::LabelLarge.emphasized().rich(line, fg)).wrap());
             });
             ui.add_space(20.0);
             let d = ui.available_width().min(340.0);
@@ -357,7 +361,13 @@ impl Sport {
         });
         let points = paint::rounded_rect_points(resp.response.rect, Radii::all(radius));
         ui.painter().set(back, Shape::Path(PathShape::convex_polygon(points, bg, Stroke::NONE)));
-        match pressed {
+        // The second click of a double one isn't meant for the button that has just come in place
+        // of the first.
+        let time = ctx.input(|i| i.time);
+        if self.state.replace(o.state).is_some_and(|was| was != o.state) {
+            self.changed = time;
+        }
+        match pressed.filter(|_| time - self.changed > 0.5) {
             Some(Press::Act(a)) => c.run(move |s| {
                 backend::sport_act(s, a);
                 Ok(())
@@ -560,7 +570,6 @@ impl FixDialog {
             ui.horizontal_wrapped(|ui| {
                 if let Some(n) = effort(ui, self.visit.effort) {
                     self.visit.effort = Some(n);
-                    c.run(move |s| backend::sport_rate(s, from, n));
                 }
             });
             let acts = [(tr("plan_remove"), Some(Icon::Delete), Look::Text, true), (tr("ui_cancel"), None, Look::Text, true), (tr("overlay_save"), Some(Icon::Check), Look::Filled, true)];
@@ -581,12 +590,18 @@ impl FixDialog {
             return;
         }
         if save {
-            match self.times(c.cfg.tz_spec()) {
-                Some((start, end)) => {
-                    c.run(move |s| backend::sport_correct(s, from, start, end));
+            let times = self.times(c.cfg.tz_spec()).ok_or_else(|| tr("sport_times_look_like").to_owned());
+            match times.and_then(|(start, end)| self.visit.corrected(start, end, clock::now_ts())) {
+                Ok(v) => {
+                    c.run(move |s| {
+                        if let Some(n) = v.effort {
+                            backend::sport_rate(s, from, n)?;
+                        }
+                        backend::sport_correct(s, from, v.from, v.to.unwrap_or(v.from))
+                    });
                     self.open = false;
                 }
-                None => c.say(tr("sport_times_look_like")),
+                Err(e) => c.say(e),
             }
         }
         self.open &= !out.dismissed;

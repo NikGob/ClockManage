@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="300" height="300" role="img" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
-<title>The circle on the map: 100–150 m around the gym, its edge on the street</title>
+<title>The circle on the map: about 150 m around the gym, its edge on the street</title>
 <rect x="1.5" y="1.5" width="297" height="297" rx="26" fill="#F2F2F7" stroke="#C7C7CC" stroke-width="2"/>
 <clipPath id="c"><rect x="3" y="3" width="294" height="294" rx="25"/></clipPath><g clip-path="url(#c)"><rect width="300" height="300" fill="#EAF1E4"/><path d="M-10 62h320M-10 244h320M52 -10v320M250 -10v320" stroke="#fff" stroke-width="17"/><path d="M150 -10v72M150 244v70" stroke="#fff" stroke-width="10"/>
 <rect x="72" y="82" width="44" height="34" rx="4" fill="#D7DDCF"/>
@@ -19,7 +19,7 @@
 <text x="150" y="157" font-size="15" fill="#fff" font-weight="700" text-anchor="middle">Gym</text>
 <path d="M150 184L224 226" stroke="#1C1C1E" stroke-width="1.6"/>
 <rect x="96" y="196" width="108" height="26" rx="13" fill="#fff"/>
-<text x="150" y="214" font-size="14" fill="#1C1C1E" font-weight="700" text-anchor="middle">100–150 m</text>
+<text x="150" y="214" font-size="14" fill="#1C1C1E" font-weight="700" text-anchor="middle">about 150 m</text>
 <circle cx="240.5" cy="204" r="7" fill="#0A6CFF" stroke="#fff" stroke-width="2.5"/>
 <rect x="58" y="262" width="184" height="26" rx="13" fill="#fff"/>
 <text x="150" y="280" font-size="13" fill="#1C1C1E" text-anchor="middle">the edge: on the street</text>

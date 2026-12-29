@@ -388,7 +388,7 @@ pub fn set_meal_options(shared: &Shared, picks: Vec<MealPick>) -> Result<Value, 
     let title = meals::picks_title(&picks);
     let body = picks.venues.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(" · ");
     shared.notify(&title, &body);
-    let pushed = match crate::iphone::push(shared, &meals::push_payload(&picks, &title)) {
+    let pushed = match crate::iphone::push(shared, &meals::push_payload(&picks, &title), 7200) {
         Ok(sent) => sent,
         Err(e) => {
             rt(shared).error = Some(e.clone());
@@ -408,7 +408,7 @@ fn now_kind(shared: &Shared) -> &'static str {
 
 /// A notification on the iPhone that its pick failed (it would wait for nothing otherwise).
 fn push_failure(shared: &Shared, error: &str) {
-    let _ = crate::iphone::push(shared, &json!({ "title": tr("meals_couldnt_pick_food"), "body": error }).to_string());
+    let _ = crate::iphone::push(shared, &json!({ "title": tr("meals_couldnt_pick_food"), "body": error }).to_string(), 7200);
 }
 
 pub fn run_agent(shared: Arc<Shared>, meal: Option<u32>, kind: &str, from_phone: bool) -> Result<(), String> {

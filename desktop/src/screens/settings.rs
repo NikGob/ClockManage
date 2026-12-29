@@ -147,7 +147,8 @@ impl Settings {
                     self.meals(ui, c, &mut cfg);
                     shown += 1;
                 }
-                if matches(&["спорт", "sport", "трениров", "workout", "зал", "gym", "напомин", "remind", "iphone", "айфон"]) {
+                // "порт" and "port" inside "спорт" and "sport" are not meant: that's MCP's.
+                if matches(&["напоминания о тренировках", "тренировки", "workout reminders", "workouts", "зал", "gym", "iphone", "айфон"]) || ["спорт", "sport"].iter().any(|k| k.starts_with(&q)) {
                     let _p = crate::perf::Span::new("s_sport");
                     self.sport(ui, c, &mut cfg);
                     shown += 1;

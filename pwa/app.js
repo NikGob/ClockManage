@@ -715,8 +715,12 @@ function sportHero(sp, state, now) {
 }
 
 function sportHtml(sp, h) {
-  const marks = { done: 'check', skipped: 'close', planned: 'fitness' };
-  const week = sp.now.week.map((mark, i) => `<div class="wd ${mark}${i === sp.now.today ? ' now' : ''}"><span>${esc(new Date(2024, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: 'short' }))}</span>${marks[mark] ? icon(marks[mark]) : '<i></i>'}</div>`).join('');
+  const marks = { done: ['check', tr('art_done')], skipped: ['close', tr('sport_skipped')], planned: ['fitness', clockAt(sp.now.starts)] };
+  const week = sp.now.week.map((mark, i) => {
+    const day = esc(new Date(2024, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: 'short' }));
+    const [ic, says] = marks[mark] || [];
+    return `<div class="wd ${mark}${i === sp.now.today ? ' now' : ''}" role="img" aria-label="${day} ${says || ''}"><span>${day}</span>${ic ? icon(ic) : '<i></i>'}</div>`;
+  }).join('');
   const chosen = sp.now.visit?.effort;
   const effort = EFFORTS().map(([v, label]) => `<button class="chip${chosen === v ? ' on' : ''}" aria-pressed="${chosen === v}" data-effort="${v}">${label}</button>`).join('');
   const steps = [tr('sport_step_new'), tr('sport_step_run'), tr('pwa_sport_step_paste'), tr('pwa_sport_step_leave')];

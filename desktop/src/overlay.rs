@@ -360,9 +360,8 @@ pub(crate) enum Act {
     Seg(usize),
     Note,
     Skip,
-    /// Sport's reminder: on the way, or not today.
-    GymGoing,
-    GymSkip,
+    /// Sport's reminder: on the way, remind again later, or not today.
+    Gym(sport::Act),
 }
 
 /// A spring's way from 0 to 1 (with its overshoot) `t` seconds after it set off.
@@ -750,7 +749,7 @@ fn waiting_card(ui: &mut Ui, c: &Value, kind: &str, st: &mut State, bridge: &Bri
             let focus = if s_bool(c, "ask_note") {
                 None
             } else {
-                actions.iter().position(|a| matches!(a.0, Act::Start | Act::GymGoing)).or_else(|| actions.iter().position(|a| a.0 == Act::Hide))
+                actions.iter().position(|a| matches!(a.0, Act::Start | Act::Gym(sport::Act::Going))).or_else(|| actions.iter().position(|a| a.0 == Act::Hide))
             };
             if let Some(a) = button_rows(ui, &actions, w, first_focus.then_some(focus).flatten()) {
                 if armed {
@@ -1019,8 +1018,8 @@ pub(crate) fn run(a: Act, c: &Value, note: String, shared: &Arc<Shared>) {
             let note = (a == Act::Note && !note.is_empty()).then_some(note);
             Box::new(move || app::set_block_note(&sh, b, note))
         }),
-        Act::GymGoing | Act::GymSkip => Some(Box::new(move || {
-            sport::sport_act(&sh, if a == Act::GymGoing { sport::Act::Going } else { sport::Act::Skip });
+        Act::Gym(said) => Some(Box::new(move || {
+            sport::sport_act(&sh, said);
             Ok(())
         })),
     };
@@ -1087,10 +1086,12 @@ fn actions(c: &Value, kind: &str) -> Vec<Action> {
         }
         // The next reminder comes by itself; it stops at the gym, or for today with "Skip today".
         "gym" => {
-            out.push((Act::GymGoing, tr("sport_im_going").into(), Some(Icon::Run), Style::Filled, true));
-            let min = c.get("repeat_min").and_then(Value::as_u64).unwrap_or(10);
-            out.push((Act::Hide, tr!("sport_in_min", min = min), None, Style::Text, false));
-            out.push((Act::GymSkip, tr("sport_skip_today").into(), None, Style::Text, false));
+            out.push((Act::Gym(sport::Act::Going), tr("sport_im_going").into(), Some(Icon::Run), Style::Filled, true));
+            out.push(match c.get("repeat_min").and_then(Value::as_u64) {
+                Some(min) => (Act::Gym(sport::Act::Later), tr!("sport_in_min", min = min), None, Style::Text, false),
+                None => (Act::Hide, tr("overlay_got_it").into(), None, Style::Text, false),
+            });
+            out.push((Act::Gym(sport::Act::Skip), tr("sport_skip_today").into(), None, Style::Text, false));
         }
         _ => out.push((Act::Hide, tr("overlay_got_it").into(), Some(Icon::Check), Style::Filled, false)),
     }

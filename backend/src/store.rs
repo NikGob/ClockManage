@@ -1,17 +1,19 @@
-//! Files on disk: config.json, days/YYYY-MM-DD.json (the log), exports.
+//! Files on disk: config.json, days/YYYY-MM-DD.json (the log), sport.json, exports.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use clockmanage_core::sport::Journal;
 use clockmanage_core::{Config, DayState};
 
 pub struct Store {
     pub dir: PathBuf,
-    /// Last write error of `config.json` and of the day log, kept apart: a good write of one
-    /// must not hide the other's failure.
+    /// Last write error of `config.json`, of the day log and of `sport.json`, kept apart: a good
+    /// write of one must not hide the other's failure.
     config_error: Mutex<Option<String>>,
     day_error: Mutex<Option<String>>,
+    sport_error: Mutex<Option<String>>,
 }
 
 fn bak_path(path: &Path) -> PathBuf {
@@ -90,13 +92,13 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(dir.join("days"));
-        Self { dir, config_error: Mutex::new(None), day_error: Mutex::new(None) }
+        Self { dir, config_error: Mutex::new(None), day_error: Mutex::new(None), sport_error: Mutex::new(None) }
     }
 
     /// The write errors still standing (config first), joined.
     pub fn last_error(&self) -> Option<String> {
         let get = |m: &Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let all: Vec<String> = [get(&self.config_error), get(&self.day_error)].into_iter().flatten().collect();
+        let all: Vec<String> = [get(&self.config_error), get(&self.day_error), get(&self.sport_error)].into_iter().flatten().collect();
         (!all.is_empty()).then(|| all.join("; "))
     }
 
@@ -140,6 +142,18 @@ impl Store {
         match serde_json::to_string_pretty(day) {
             Ok(s) => Self::record(&self.day_error, write_atomic(&self.day_path(&day.date.format("%Y-%m-%d").to_string()), &s)),
             Err(e) => Self::record(&self.day_error, Err(std::io::Error::other(e))),
+        }
+    }
+
+    /// The visits to the gym.
+    pub fn load_sport(&self) -> Journal {
+        read_json(&self.dir.join("sport.json")).unwrap_or_default()
+    }
+
+    pub fn save_sport(&self, journal: &Journal) {
+        match serde_json::to_string_pretty(journal) {
+            Ok(s) => Self::record(&self.sport_error, write_atomic(&self.dir.join("sport.json"), &s)),
+            Err(e) => Self::record(&self.sport_error, Err(std::io::Error::other(e))),
         }
     }
 
@@ -216,6 +230,18 @@ mod tests {
         // Writing over the broken file keeps the good backup.
         write_atomic(&p, "{\"v\":3}").unwrap();
         assert_eq!(std::fs::read_to_string(bak_path(&p)).unwrap(), "{\"v\":1}");
+    }
+
+    #[test]
+    fn a_failed_save_is_told_until_one_works() {
+        let store = Store::new(dir("told"));
+        let blocked = store.dir.join("sport.json");
+        std::fs::create_dir(&blocked).unwrap();
+        store.save_sport(&Journal::default());
+        assert!(store.last_error().is_some());
+        std::fs::remove_dir(&blocked).unwrap();
+        store.save_sport(&Journal::default());
+        assert!(store.last_error().is_none());
     }
 
     #[test]

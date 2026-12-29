@@ -163,8 +163,9 @@ fn vapid_key(shared: &Shared) -> String {
     key
 }
 
-/// Sends a push to the paired iPhone; `Ok(false)` when there is none.
-pub fn push(shared: &Shared, payload: &str) -> Result<bool, String> {
+/// Sends a push to the paired iPhone; `Ok(false)` when there is none. Apple keeps it for `ttl`
+/// seconds while the iPhone is off.
+pub fn push(shared: &Shared, payload: &str, ttl: u32) -> Result<bool, String> {
     let Some(sub) = shared.lock().cfg.iphone.subscription.clone() else { return Ok(false) };
     let key = vapid_key(shared);
     let body = webpush::encrypt(&sub, payload.as_bytes()).map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e))?;
@@ -175,7 +176,7 @@ pub fn push(shared: &Shared, payload: &str) -> Result<bool, String> {
         .header("Authorization", auth)
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
-        .header("TTL", "7200")
+        .header("TTL", ttl)
         .header("Urgency", "high")
         .body(body)
         .send()
@@ -360,11 +361,12 @@ fn listen(shared: &Arc<Shared>, line: &mut Line) {
 }
 
 /// One sent while the PC slept can come minutes after a newer one of its kind: the older doesn't
-/// win. A time still to come is a clock set wrong, and mustn't shut out what is sent later.
+/// win. Only "I'm there" and "I'm done" of the Sport page count both, by when they were pressed. A
+/// time still to come is a clock set wrong, and mustn't shut out what is sent later.
 fn in_order(written: &mut HashMap<String, i64>, msg: &Value, now: Ts) -> bool {
     let at = msg["at"].as_i64().unwrap_or(0).min(now);
     let last = written.entry(msg["t"].to_string()).or_default();
-    let in_order = at >= *last;
+    let in_order = at >= *last || matches!(msg["act"].as_str(), Some("there" | "done"));
     *last = at.max(*last);
     in_order
 }
@@ -387,7 +389,7 @@ fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<S
         let body = tr("iphone_it_shows_the_day_now_the");
         shared.notify(title, body);
         let hello = json!({ "title": title, "body": body }).to_string();
-        if let Err(e) = push(shared, &hello) {
+        if let Err(e) = push(shared, &hello, 7200) {
             rt(shared).error = Some(e);
             emit(shared);
         }
@@ -425,5 +427,8 @@ mod tests {
         assert!(comes("pick", 400), "another kind");
         assert!(comes("diet", 90_000), "from a clock set wrong");
         assert!(comes("diet", 1_000), "and set right again");
+        let mut press = |act: &str, at: Ts| in_order(&mut written, &json!({ "t": "sport", "act": act, "at": at }), 1_000);
+        assert!(press("done", 800) && press("there", 300), "both happened");
+        assert!(!press("skip", 700));
     }
 }

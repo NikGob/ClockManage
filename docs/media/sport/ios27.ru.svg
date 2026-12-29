@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 258" width="300" height="258" role="img" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
-<title>Блок «Прибытие» на iOS 27: место, стрелка, «Автоматизация» включена, «Подтверждать перед запуском» выключено</title>
+<title>Блок «Прибытие» на iOS 27: место, стрелка, «Автоматизация» включена, «Подтверждение перед запуском» выключено</title>
 <rect x="1.5" y="1.5" width="297" height="255" rx="26" fill="#F2F2F7" stroke="#C7C7CC" stroke-width="2"/>
 <rect x="16" y="20" width="268" height="220" rx="16" fill="#fff"/>
 <path d="M42 56c-6-7-9-11-9-15a9 9 0 0 1 18 0c0 4-3 8-9 15z" fill="#0A6CFF"/><circle cx="42" cy="41" r="3.2" fill="#fff"/>
@@ -20,7 +20,8 @@
 <rect x="20" y="132" width="260" height="44" rx="12" fill="none" stroke="#D9480F" stroke-width="3"/>
 <circle cx="280" cy="132" r="11" fill="#D9480F"/>
 <text x="280" y="137" font-size="13" fill="#fff" font-weight="700" text-anchor="middle">3</text>
-<text x="32" y="217" font-size="13" fill="#1C1C1E">Подтверждать перед запуском</text>
+<text x="32" y="208" font-size="14" fill="#1C1C1E">Подтверждение перед</text>
+<text x="32" y="226" font-size="14" fill="#1C1C1E">запуском</text>
 <rect x="222" y="199" width="46" height="26" rx="13" fill="#D1D1D6"/>
 <circle cx="235" cy="212" r="11" fill="#fff"/>
 </svg>
