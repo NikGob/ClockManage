@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clockmanage_core::chrono::NaiveDate;
 use clockmanage_core::clock::{self, Ts, TzSpec, MIN, SEC};
-use clockmanage_core::i18n::{self, tr};
+use clockmanage_core::i18n::tr;
 use clockmanage_core::sport::{self, By, Journal, Line, Meant, Overview, Sport, State};
 use clockmanage_core::tr;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ const NEWS: i64 = 15 * MIN;
 
 pub struct SportRt {
     journal: Journal,
-    /// The last look that worked; why the last one didn't, and how many failed in a row.
+    /// The last look that worked; what is wrong, for the settings, and how many failed in a row.
     looked: Option<Ts>,
     error: Option<String>,
     fails: u32,
@@ -167,12 +167,17 @@ fn is_due(journal: &Journal, cfg: &Sport, tz: TzSpec, now: Ts) -> bool {
 fn look(shared: &Arc<Shared>, cfg: &Sport) {
     let ask = || crate::meals::http().get(cfg.poll_url()).timeout(Duration::from_secs(10)).send()?.error_for_status()?.text();
     // The address is the secret: it doesn't go into a message.
-    let got = ask().map_err(|e| e.without_url().to_string());
+    let got = ask().map(|body| sport::lines(&body)).map_err(|e| tr!("sport_ntfy_doesnt_answer", error = e.without_url()));
+    let now = clock::now_ts();
+    let error = match &got {
+        Ok(lines) => lines.iter().any(|l| l.ahead(now)).then(|| tr("sport_this_pcs_clock_is_slow").to_owned()),
+        Err(e) => Some(e.clone()),
+    };
     let changed = {
         let mut r = rt(shared);
-        let had = std::mem::replace(&mut r.error, got.as_ref().err().cloned());
+        let had = std::mem::replace(&mut r.error, error);
         if got.is_ok() {
-            (r.looked, r.fails) = (Some(clock::now_ts()), 0);
+            (r.looked, r.fails) = (Some(now), 0);
         } else {
             r.fails += 1;
         }
@@ -181,8 +186,8 @@ fn look(shared: &Arc<Shared>, cfg: &Sport) {
     if changed {
         emit(shared);
     }
-    if let Ok(body) = got {
-        take(shared, &sport::lines(&body), clock::now_ts());
+    if let Ok(lines) = got {
+        take(shared, &lines, now);
     }
 }
 
@@ -274,15 +279,15 @@ pub enum Act {
 
 /// `at`: when it was pressed. The web app's press may get here hours later.
 fn act(shared: &Shared, act: Act, at: Ts) {
-    change(shared, |j, cfg, tz, _| {
+    change(shared, |j, cfg, tz, now| {
         let date = clock::local_date(at, tz);
         match act {
-            Act::Going => j.going = j.going.max(Some(at)),
+            Act::Going => j.going = sport::later(j.going, at, now),
             Act::There => _ = j.arrive(cfg, at, By::Hand),
             Act::Done => _ = j.leave(cfg, tz, at, By::Hand),
             Act::NotThere => j.not_there(at),
             Act::Skip => _ = j.skips.insert(date, String::new()),
-            Act::Later => j.reminded = j.reminded.max(Some(at)),
+            Act::Later => j.reminded = sport::later(j.reminded, at, now),
             Act::Undo => j.going = None,
         }
         if !matches!(act, Act::Skip | Act::NotThere) {
@@ -363,11 +368,7 @@ pub fn sport_setup(s: &Shared) {
 
 /// Opens the guide: how to set the iPhone up, step by step.
 pub fn sport_guide() -> Result<(), String> {
-    let page = match i18n::get() {
-        i18n::Lang::Ru => "sport.ru.md",
-        i18n::Lang::En => "sport.md",
-    };
-    crate::system::open_page(&format!("https://github.com/NikGob/ClockManage/blob/main/docs/{page}"))
+    crate::system::open_page("https://github.com/NikGob/ClockManage/blob/main/docs/sport.md")
 }
 
 /// A new link; the old one goes nowhere from now on.

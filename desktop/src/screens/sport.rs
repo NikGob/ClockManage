@@ -348,7 +348,8 @@ impl Sport {
                 } else {
                     middle(ui, id.with("effort"), |ui| ground.show(ui, |ui| effort(ui, v.effort)).inner)
                 };
-                if let Some(n) = picked {
+                // Not the second click of a double one on "I'm done", as below.
+                if let Some(n) = picked.filter(|_| ui.input(|i| i.time) - self.changed > 0.5) {
                     let from = v.from;
                     c.run(move |s| backend::sport_rate(s, from, n));
                 }

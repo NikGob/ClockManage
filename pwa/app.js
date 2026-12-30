@@ -680,7 +680,7 @@ function renderMeals(s) {
 // ---- Sport ----
 // The PC sends today's workout with the day; the buttons send it back what the user says.
 
-const GUIDE = 'https://github.com/NikGob/ClockManage/blob/main/docs/sport';
+const GUIDE = 'https://github.com/NikGob/ClockManage/blob/main/docs/sport.md';
 const EFFORTS = () => [[2, tr('sport_easy')], [4, tr('sport_normal')], [7, tr('sport_hard')], [10, tr('sport_all_out')]];
 
 /** Where today's workout stands. The PC may sleep by then and send nothing new: the clock moves on
@@ -736,7 +736,7 @@ function sportHtml(sp, h) {
     <div class="card"><p>${tr('sport_two_automations_tell_the_pc')}</p>
       <ol class="steps">${steps.map((step) => `<li>${step}</li>`).join('')}</ol>
       <div class="row"><button class="btn" data-copy="arrive">${icon('copy')}${tr('pwa_sport_arrival_link')}</button><button class="btn tonal" data-copy="leave">${icon('copy')}${tr('pwa_sport_departure_link')}</button></div>
-      <div class="row"><a class="btn text" href="${GUIDE}${lang === 'ru' ? '.ru' : ''}.md" target="_blank" rel="noopener">${icon('open')}${tr('sport_step_by_step_guide')}</a></div></div>`;
+      <div class="row"><a class="btn text" href="${GUIDE}" target="_blank" rel="noopener">${icon('open')}${tr('sport_step_by_step_guide')}</a></div></div>`;
 }
 
 function renderSport(s) {

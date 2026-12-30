@@ -96,7 +96,7 @@ Check those yourself.
 - **MCP tool descriptions and server instructions** in `core/src/mcp.rs`: English only, because the model reads them. MCP *results* do go through `tr`. `core/tests/english.rs` rejects Cyrillic in `tools/list` only, so keep the `initialize` instructions English yourself.
 - **User data**: block and segment names, the emergency phrase, the diet. Defaults are written in the system language on the first run; while the user hasn't changed them, they follow the interface language (`Config::follow_lang`). A new default name needs its key in the lists there.
 - **Fixed strings**: config and JSON keys, the brand name, the author's signature *Made by NikGob* at the end of Settings, and the language names in the picker (each written in its own language).
-- **`README.md` and its pictures** in `docs/media/`: English.
+- **Documentation**: `README.md`, the guides in `docs/` and their pictures: English.
 
 ### Formats and traps
 
@@ -153,8 +153,8 @@ Sport is off by default too (`Config::sport.enabled`, *Settings → Sport*), und
 
 - **The iPhone's words come late, twice or not at all.** Go by the time ntfy.sh got a message, not by when the PC read it, and never take the same message id twice.
 - **The link is a secret** (`Config::sport.topic`): whoever has it can say "arrive". Keep it out of logs, error texts and what MCP reads (`AGENT_HIDDEN`). Its format is inside people's automations: the PC must go on understanding every link it ever gave out.
-- **`docs/sport.md` and `docs/sport.ru.md`** are the guide for the iPhone, one per language, with the same content. The names of buttons there and in the `sport_step_*` texts are Apple's own words in that language: check them on Apple's site, don't translate them.
-- **Its pictures** are in `docs/media/sport/`, one per language. The iPhone's are drawings, not screenshots: SVG files to edit by hand. `signals.*.png` and the README's `docs/media/sport.png` are taken from `desktop/` with `--demo … --shot`, not by the scripts under [Pictures](#pictures).
+- **`docs/sport.md`** is the guide for the iPhone, in English like all documentation. The names of buttons there and in the `sport_step_*` texts are Apple's own words in each text's language: check them on Apple's site, don't translate them.
+- **Its pictures** are in `docs/media/sport/`. The iPhone's are drawings, not screenshots: SVG files to edit by hand. `signals.png` and the README's `docs/media/sport.png` are taken from `desktop/` with `--demo … --shot`, not by the scripts under [Pictures](#pictures).
 
 ## README: keep it up to date
 
@@ -175,7 +175,7 @@ Sport is off by default too (`Config::sport.enabled`, *Settings → Sport*), und
 | the i18n machinery or a language | the Languages badge, Good to know, the localization paragraph in Development |
 | the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
 | meals, delivery services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`) | Food that fits your diet, the MCP tool table, Good to know (internet requests) |
-| Sport (`core/src/sport.rs`, `backend/src/sport.rs`, `desktop/src/screens/sport.rs`) | Get to the gym, Good to know (internet requests, the data files), the guides `docs/sport.md` and `docs/sport.ru.md` |
+| Sport (`core/src/sport.rs`, `backend/src/sport.rs`, `desktop/src/screens/sport.rs`) | Get to the gym, Good to know (internet requests, the data files), the guide `docs/sport.md` |
 | the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `backend/src/inbox.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |
 

@@ -256,7 +256,7 @@ impl Setup {
         item(ui, false, |ui| {
             ui.label(TypeRole::BodyLarge.style().rich(tr("sport_what_came_from_the_iphone"), s.on_surface));
             match (&seen.error, seen.looked) {
-                (Some(e), _) => _ = widgets::text(ui, TypeRole::BodyMedium, &tr!("sport_ntfy_doesnt_answer", error = e), s.error),
+                (Some(e), _) => _ = widgets::text(ui, TypeRole::BodyMedium, e, s.error),
                 (None, Some(at)) => _ = widgets::muted(ui, &tr!("sport_checked_at", time = moment(at, now, tz))),
                 (None, None) => _ = widgets::muted(ui, tr("sport_not_checked_yet")),
             }

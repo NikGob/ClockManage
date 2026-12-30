@@ -246,6 +246,18 @@ pub struct Line {
     pub at: Ts,
 }
 
+impl Line {
+    /// Sent later than it is now: the PC's clock is slow.
+    pub fn ahead(&self, now: Ts) -> bool {
+        self.at > now + 5 * MIN
+    }
+}
+
+/// The later of the two. One from the future was noted while the PC's clock was fast.
+pub fn later(was: Option<Ts>, at: Ts, now: Ts) -> Option<Ts> {
+    was.filter(|t| *t <= now).max(Some(at))
+}
+
 /// What the service answers to `Sport::poll_url`, in the order it was sent.
 pub fn lines(body: &str) -> Vec<Line> {
     let line = |l: &str| {
@@ -312,18 +324,18 @@ impl Journal {
             return None;
         }
         // The PC's clock is wrong, as after a start with an empty battery. The line comes again.
-        if line.at > now + 5 * MIN {
+        if line.ahead(now) || line.at < now - KEPT {
             return None;
         }
         // A little behind the service's it may be: nothing happens in the future.
-        let at = line.at.clamp(now - KEPT, now);
+        let at = line.at.min(now);
         let word: String = line.text.trim().chars().take(24).collect();
         let meant = match word.to_ascii_lowercase().as_str() {
             "arrive" if self.arrive(cfg, at, By::Iphone) => Meant::Arrived,
             "arrive" => Meant::Same,
             "leave" => self.leave(cfg, tz, at, By::Iphone),
             "going" => {
-                self.going = self.going.max(Some(at));
+                self.going = later(self.going, at, now);
                 Meant::Going
             }
             // What ntfy.sh makes of an empty message.
@@ -376,17 +388,20 @@ impl Journal {
                 return guess;
             }
             if at - to <= FLAP {
-                // After "I'm done" the phone may say it once more on the way out.
-                let again = v.inside(at) >= MIN_VISIT || at - to <= FLAP_SHORT && v.counts(at);
-                if v.end == By::Hand && by == By::Iphone && again {
+                // After "I'm done" the phone may say it once more on the way out. But a short one may
+                // have been a mistake: then this is a visit of its own.
+                let done = v.end == By::Hand && by == By::Iphone && v.counts(at);
+                if done && v.inside(at) >= MIN_VISIT {
                     return false;
                 }
-                if at - to <= v.flap() {
+                if !done && at - to <= v.flap() {
                     (v.back, v.to) = (Some((to, at)), None);
-                } else {
-                    *v = Visit { from: at, start: by, away: -v.inside(at), ..Visit::default() };
+                    return true;
                 }
-                return true;
+                if !v.counts(at) {
+                    *v = Visit { from: at, start: by, away: -v.inside(at), ..Visit::default() };
+                    return true;
+                }
             }
         }
         // "I'm there" was pressed before the signal got here: the door knows better. And anybody
@@ -460,9 +475,15 @@ impl Journal {
         let once = |v: &Visit| v.away == 0 && v.back.is_none() && matches!(v.end, By::Iphone | By::Guess);
         let on = |v: &Visit| v.from <= at && v.to.is_none_or(|to| at < to && once(v));
         if let Some(i) = self.visits.iter().rposition(on) {
-            match self.visits[i].back.take() {
-                Some((out, _)) => self.visits[i].to = Some(out),
-                None => _ = self.visits.remove(i),
+            // Or after the real arrival, which didn't begin a visit then.
+            let during = at..self.visits[i].to.unwrap_or(Ts::MAX);
+            let came = |s: &&Signal| s.word.eq_ignore_ascii_case("arrive") && during.contains(&s.at) && self.visits.iter().all(|v| v.from != s.at);
+            let came = self.signals.iter().find(came).map(|s| s.at);
+            let v = &mut self.visits[i];
+            match (v.back.take(), came) {
+                (Some((out, _)), _) => v.to = Some(out),
+                (None, Some(from)) => (v.from, v.start) = (from, By::Iphone),
+                (None, None) => _ = self.visits.remove(i),
             }
         }
     }
@@ -709,7 +730,9 @@ mod tests {
         assert_eq!(reminders(&mut Journal::default(), 0, skip), all[..2]);
         // The PC's clock was hours ahead, and is set right.
         let mut j = Journal { reminded: Some(t(0, "19:30")), going: Some(t(0, "19:35")), ..Journal::default() };
-        assert_eq!(reminders(&mut j, 0, |_, _| ())[..3], all[..3]);
+        assert_eq!(reminders(&mut j.clone(), 0, |_, _| ())[..3], all[..3]);
+        say(&mut j, "going", t(0, "18:12"));
+        assert_eq!((state(&j, t(0, "18:41")), state(&j, t(0, "18:42"))), (State::Going, State::Late));
     }
 
     #[test]
@@ -790,6 +813,28 @@ mod tests {
         assert_eq!(state(&j, t(2, "18:01")), State::Gym);
         j.not_there(t(2, "18:01"));
         assert_eq!(j.visits.len(), 1);
+        // Pressed at 18:00 after a button or a walk past, it gets here after the real arrival:
+        // during the workout, or later.
+        for by in [By::Hand, By::Iphone] {
+            let mut j = Journal::default();
+            j.arrive(&cfg(), t(0, "17:55"), by);
+            assert_eq!(say(&mut j, "arrive", t(0, "18:20")), Meant::Same);
+            let mut later = j.clone();
+            j.not_there(t(0, "18:00"));
+            for j in [&mut j, &mut later] {
+                assert_eq!(say(j, "leave", t(0, "19:50")), Meant::Left);
+            }
+            later.not_there(t(0, "18:00"));
+            // Both buttons may be late.
+            let mut both = Journal::default();
+            say(&mut both, "arrive", t(0, "18:20"));
+            say(&mut both, "leave", t(0, "19:50"));
+            both.arrive(&cfg(), t(0, "17:55"), by);
+            both.not_there(t(0, "18:00"));
+            for j in [j, later, both] {
+                assert_eq!((spans(&j), j.visits[0].start), (vec![(t(0, "18:20"), t(0, "19:50"))], By::Iphone));
+            }
+        }
     }
 
     #[test]
@@ -852,10 +897,20 @@ mod tests {
         let mut j = Journal::default();
         say(&mut j, "arrive", t(0, "18:40"));
         assert_eq!(j.leave(&c, TZ, t(0, "18:55"), By::Hand), Meant::Left);
-        // The phone says once more that it is there, on the way home.
-        assert_eq!(say(&mut j, "arrive", t(0, "18:58")), Meant::Same);
-        assert_eq!(say(&mut j, "leave", t(0, "18:59")), Meant::Same);
-        assert_eq!((j.settle(&c, t(0, "23:00")), d(&j)), (false, 1));
+        // The phone says once more that it is there, on the way home, and is gone at once.
+        for (back, gone) in [("18:58", "18:59"), ("19:06", "19:08"), ("19:24", "19:26")] {
+            let mut j = j.clone();
+            say(&mut j, "arrive", t(0, back));
+            assert_eq!(say(&mut j, "leave", t(0, gone)), Meant::Passed);
+            assert_eq!(state(&j, t(0, "19:30")), State::Done);
+            j.settle(&c, t(0, "23:00"));
+            assert_eq!((spans(&j), d(&j)), (vec![(t(0, "18:40"), t(0, "18:55"))], 1));
+        }
+        // Or that was a mistake, and now begins the workout.
+        say(&mut j, "arrive", t(0, "19:00"));
+        assert_eq!(state(&j, t(0, "19:01")), State::Gym);
+        say(&mut j, "leave", t(0, "20:15"));
+        assert_eq!(spans(&j), [(t(0, "18:40"), t(0, "18:55")), (t(0, "19:00"), t(0, "20:15"))]);
         // Pressed at 19:12, it gets here after a return that was none.
         let mut j = Journal::default();
         for (word, at) in [("arrive", "18:40"), ("leave", "19:10"), ("arrive", "19:38")] {
@@ -951,6 +1006,7 @@ mod tests {
         // Hours ahead: the PC's is wrong. The line is taken once it is right.
         let line = Line { id: "b".into(), text: "arrive".into(), at: t(0, "22:00") };
         assert_eq!(j.signal(&cfg(), TZ, &line, t(0, "20:06")), None);
+        assert_eq!(j.signal(&cfg(), TZ, &line, t(10, "22:01")), None);
         assert_eq!(j.signal(&cfg(), TZ, &line, t(0, "22:01")), Some(Meant::Arrived));
         j.not_there(t(0, "22:02"));
         // The ids the service may still send are kept, and the last few for good.

@@ -129,7 +129,7 @@ Wolt has no public API for customers: ClockManage reads the same pages wolt.com 
 
 Sport is optional too: off until you turn on *Settings → Sport → Workout reminders*, and until then none of it runs or goes online. Pick your workout days, the time, how long a workout takes and how many a week you want. On a workout day the PC reminds you from half an hour before, every 10 minutes, with a card over everything — **I'm going**, **In 10 min** or **Skip today** — until you are at the gym.
 
-How does it know? The iPhone says so by itself: two automations in Apple's Shortcuts app send one word when you **arrive** at the gym and one when you **leave**. Nothing to install and no account, your phone stays in your pocket, and no location ever leaves it. The [step-by-step guide](docs/sport.md) ([по-русски](docs/sport.ru.md)) sets them up in about ten minutes; **Sport → Settings** has your link, a QR code and a live list of what came from the iPhone, so you see at once that it works. Without an iPhone, press **I'm there** and **I'm done**.
+How does it know? The iPhone says so by itself: two automations in Apple's Shortcuts app send one word when you **arrive** at the gym and one when you **leave**. Nothing to install and no account, your phone stays in your pocket, and no location ever leaves it. The [step-by-step guide](docs/sport.md) sets them up in about ten minutes; **Sport → Settings** has your link, a QR code and a live list of what came from the iPhone, so you see at once that it works. Without an iPhone, press **I'm there** and **I'm done**.
 
 <div align="center">
   <img src="docs/media/sport.png" alt="Sport screen: at the gym since 17:22, the week, the iPhone's last signal and the recent workouts" width="80%">
