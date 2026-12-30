@@ -321,7 +321,7 @@ impl Look<'_, '_> {
                 for (col, item) in store.items.iter().skip(row * cols).take(cols).enumerate() {
                     let name = &names[row * cols + col];
                     let r = Rect::from_min_size(pos2(rect.left() + WHO + cell * col as f32, y), vec2(cell, tile(name)));
-                    let resp = self.product(ui, r, store, item, 18);
+                    let resp = self.product(ui, r, store, item, 18, true);
                     let photo = Rect::from_min_size(r.min + vec2(pad, 6.0), vec2(shot, shot));
                     self.shot(ui, photo, 14, store, item);
                     name.paint(ui.painter(), photo.left_bottom() + vec2(0.0, 3.0), s.on_surface);
@@ -361,7 +361,7 @@ impl Look<'_, '_> {
             let at = pos2(rect.left() + PAD + (shot + 4.0) * (i % cols) as f32, y + (shot + 4.0) * (i / cols) as f32);
             let r = Rect::from_min_size(at, vec2(shot, shot));
             self.shot(ui, r, 10, store, item);
-            let resp = self.product(ui, r, store, item, 10);
+            let resp = self.product(ui, r, store, item, 10, false);
             self.copy_food(ui, r, &resp, item);
         }
         y += shots_h + 6.0;
@@ -508,19 +508,22 @@ impl Look<'_, '_> {
 
     /// A small photo and lines of text beside it; the first is the product's name.
     fn food(&self, ui: &mut Ui, rect: Rect, store: &Store, item: &Item, lines: &[Text]) {
-        let resp = self.product(ui, rect, store, item, 14);
+        let resp = self.product(ui, rect, store, item, 14, true);
         let pic = Rect::from_min_size(pos2(rect.left() + FOOD_PAD, rect.center().y - SHOT / 2.0), vec2(SHOT, SHOT));
         self.shot(ui, pic, 10, store, item);
         self.copy_food(ui, pic, &resp, item);
         paint_lines(ui, lines, pos2(pic.right() + FOOD_GAP, (rect.center().y - height(lines) / 2.0).round()));
     }
 
-    /// Where a press opens the product on the service. Its hint says why it is on the list.
-    fn product(&self, ui: &Ui, rect: Rect, store: &Store, item: &Item, radius: u8) -> Response {
+    /// Where a press opens the product on the service. Its hint says why it is on the list, and
+    /// what it is where the product isn't `named` beside its photo.
+    fn product(&self, ui: &Ui, rect: Rect, store: &Store, item: &Item, radius: u8, named: bool) -> Response {
         let resp = self.press(ui, rect, food_id(store, item), CornerRadius::same(radius), &label(item));
         // On the copy button, which lies over it, the hint is the button's.
         if resp.hovered() || !resp.contains_pointer() {
-            tip(&resp, format!("{}\n{} · {}", self.list.why(item), sold_as(item), price(item)).trim_start());
+            let name = if named { String::new() } else { label(item) };
+            let lines = [&name, self.list.why(item), &format!("{} · {}", sold_as(item), price(item))];
+            tip(&resp, &lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n"));
         }
         if resp.clicked() {
             open(ui, self.c, &item.pack.url);
@@ -648,11 +651,12 @@ fn round_icon(ui: &Ui, rect: Rect, id: Id, icon: Icon, size: f32, sense: Sense, 
 /// The button that copies a name: there while the pointer is `over` what it belongs to, or on the
 /// button itself, which lies on top of that. The ⋯ menu of a product has the same for the keyboard.
 fn copy_button(ui: &Ui, rect: Rect, over: &Response) -> bool {
-    if !over.hovered() && !ui.rect_contains_pointer(rect) {
+    let id = over.id.with("copy");
+    if !over.hovered() && !ui.ctx().read_response(id).is_some_and(|button| button.hovered()) {
         return false;
     }
     ui.painter().circle_filled(rect.center(), rect.width() / 2.0, Theme::get(ui.ctx()).scheme.secondary_container);
-    round_icon(ui, rect, over.id.with("copy"), Icon::Copy, (rect.width() * 0.64).round(), Sense::CLICK, tr("meals_copy_name")).clicked()
+    round_icon(ui, rect, id, Icon::Copy, (rect.width() * 0.64).round(), Sense::CLICK, tr("meals_copy_name")).clicked()
 }
 
 /// The place of that button on a photo: clear of its middle, where a press opens the product.
@@ -866,6 +870,8 @@ mod tests {
             let input = RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), events, ..Default::default() };
             let mut got = [vec![], vec![], vec![]];
             let mut out = ctx.run_ui(input, |ui| {
+                // The list is scrolled a little: its edge cuts the photos off.
+                ui.set_clip_rect(Rect::everything_below(6.0));
                 got = [vec![], vec![], vec![]];
                 for (i, tile) in tiles.into_iter().enumerate() {
                     let over = ui.interact(tile, Id::new(("tile", i)), Sense::click());
@@ -896,6 +902,7 @@ mod tests {
         assert_eq!(click(corner(tiles[1]).center()), (vec![1], vec![1], vec![]));
         assert_eq!(click(tiles[1].right_top() + vec2(2.0, 8.0)), (vec![1], vec![], vec![1]), "beside the corner");
         assert_eq!(click(pos2(SHOT + 2.0, 30.0)).0.len(), 1, "between the two");
+        assert_eq!(click(pos2(corner(tiles[1]).center().x, 3.0)).0, [1], "over the edge of the list");
         assert_eq!(click(pos2(250.0, 150.0)), (vec![], vec![], vec![]));
     }
 

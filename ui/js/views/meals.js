@@ -151,9 +151,9 @@ export function mountMeals(root, ctx) {
   /** Why a food is on the list: one without words of its own is there for what its group is there for. */
   const whyOf = ({ why, group }) => why || st.list.groups.find((g) => g.name === group)?.why || '';
 
-  /** A photo and a name; a press opens the product where it is sold. */
+  /** A photo and a name; a press opens the product where it is sold. A tile has no name in a narrow window: its hint does. */
   const product = (item, cls, text = `<span class="name">${nameOf(item)}</span>`) => `<button class="${cls} interactive${has(st.have, item.name) ? ' have' : ''}" data-open="${esc(item.pack.url)}"
-      data-tip="${esc(`${whyOf(item)}\n${facts(item.pack.title, priceOf(item.pack), item.season && tr('meals_in_season'))}`.trim())}">${shot(item)}${text}</button>`;
+      data-tip="${esc(`${cls === 'tile' ? item.name : ''}\n${whyOf(item)}\n${facts(item.pack.title, priceOf(item.pack), item.season && tr('meals_in_season'))}`.trim())}">${shot(item)}${text}</button>`;
 
   /** The store itself: a press shows its details in place. The photo and the words are for narrow windows. */
   const who = (store) => `<button class="who interactive" data-pick="${esc(store.slug)}" aria-expanded="false">${picOf(store)}${storeName(store)}
