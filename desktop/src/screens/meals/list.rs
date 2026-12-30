@@ -655,11 +655,11 @@ fn copy_button(ui: &Ui, rect: Rect, over: &Response) -> bool {
     round_icon(ui, rect, over.id.with("copy"), Icon::Copy, (rect.width() * 0.64).round(), Sense::CLICK, tr("meals_copy_name")).clicked()
 }
 
-/// The place of that button on a photo: half of a small one at most, the rest opens the product.
+/// The place of that button on a photo: clear of its middle, where a press opens the product.
 /// It is a little inside: egui gives the pointer beside the corner to what is nearest, and with the
 /// button as near as the photo each of them would take it in turn, and the button would blink.
 fn corner(photo: Rect) -> Rect {
-    let size = COPY.min(photo.width() / 2.0);
+    let size = COPY.min(photo.width() / 2.0 - 3.0);
     Rect::from_min_size(photo.right_top() + vec2(-size - 2.0, 2.0), Vec2::splat(size))
 }
 
@@ -858,7 +858,7 @@ mod tests {
         ctx.set_fonts(fonts);
         nikgob_md3e::icons::install(&ctx);
         Theme::default().install(&ctx);
-        let tiles = [0.0, 100.0].map(|x| Rect::from_min_size(pos2(x, 0.0), vec2(100.0, 60.0)));
+        let tiles = [0.0, SHOT + 4.0].map(|x| Rect::from_min_size(pos2(x, 0.0), Vec2::splat(SHOT)));
         let mut time = 0.0;
         // What a frame gave: the tiles with the button, the ones it copied and the ones that opened.
         let mut frame = |events: Vec<Event>| {
@@ -891,11 +891,11 @@ mod tests {
             let [_, copied, opened] = frame(vec![press(false)]);
             (there, copied, opened)
         };
-        assert_eq!(click(pos2(20.0, 40.0)), (vec![0], vec![], vec![0]));
+        assert_eq!(click(tiles[0].center()), (vec![0], vec![], vec![0]));
         assert_eq!(click(corner(tiles[0]).center()), (vec![0], vec![0], vec![]));
         assert_eq!(click(corner(tiles[1]).center()), (vec![1], vec![1], vec![]));
         assert_eq!(click(tiles[1].right_top() + vec2(2.0, 8.0)), (vec![1], vec![], vec![1]), "beside the corner");
-        assert_eq!(click(pos2(100.0, 40.0)).0.len(), 1, "on the border of two");
+        assert_eq!(click(pos2(SHOT + 2.0, 30.0)).0.len(), 1, "between the two");
         assert_eq!(click(pos2(250.0, 150.0)), (vec![], vec![], vec![]));
     }
 
