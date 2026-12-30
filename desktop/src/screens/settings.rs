@@ -459,7 +459,7 @@ fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
 }
 
 /// A tooltip that wraps (the explanations are paragraphs), shown while hovered.
-fn tip(r: &Response, text: &str) {
+pub(super) fn tip(r: &Response, text: &str) {
     let _hp = crate::perf::Span::new("h_tip");
     if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(Id::new("md3e-tooltips"))).unwrap_or(true) {
         return;

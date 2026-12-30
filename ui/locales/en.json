@@ -708,6 +708,8 @@
   "meals_clockmanage_makes_the_list_itself": "ClockManage makes the list itself, without Claude Code. You pay the service for each list: about $0.50 with Claude Sonnet, other models have their own prices.",
   "meals_closed_now": "Closed now",
   "meals_comes_on": "Comes on",
+  "meals_copied": "Copied: {name}",
+  "meals_copy_name": "Copy name",
   "meals_couldnt_make_the_list": "Couldn’t make the list",
   "meals_couldnt_send_to_the_iphone": "Couldn’t send to the iPhone: {error}",
   "meals_couldnt_start_the_agent": "Couldn’t start the agent: {error}",

@@ -269,6 +269,8 @@ pub struct Item {
     /// The food in a word or two: marks and later lists know it by this name.
     pub name: String,
     pub group: String,
+    /// Why the user should buy it, in the agent's words. See `GroceryList::why`.
+    pub why: String,
     /// Packs (or pieces) to buy.
     pub amount: u32,
     pub pack: Pack,
@@ -442,6 +444,8 @@ pub struct DraftItem {
     pub store: String,
     pub id: String,
     #[serde(default)]
+    pub why: String,
+    #[serde(default)]
     pub amount: u32,
     #[serde(default)]
     pub others: Vec<String>,
@@ -475,6 +479,13 @@ fn is_a(name: &str, kind: &str) -> bool {
 }
 
 impl GroceryList {
+    /// Why a food is on the list: one without words of its own is there for what its group
+    /// is there for.
+    pub fn why<'a>(&'a self, item: &'a Item) -> &'a str {
+        let group = || self.groups.iter().find(|g| g.name == item.group).map_or("", |g| &g.why);
+        if item.why.is_empty() { group() } else { &item.why }
+    }
+
     pub fn items(&self) -> impl Iterator<Item = &Item> {
         self.stores.iter().flat_map(|s| &s.items)
     }
@@ -571,7 +582,7 @@ impl Groceries {
                         others.push(o);
                     }
                 }
-                stores[i].items.push(Item { name, group: group.clone(), amount: it.amount.clamp(1, 9), pack: p, others, new: false, season: it.in_season });
+                stores[i].items.push(Item { name, group: group.clone(), why: short(&it.why, 200), amount: it.amount.clamp(1, 9), pack: p, others, new: false, season: it.in_season });
             }
             if !groups.iter().any(|g| g.name == group) {
                 groups.push(Group { name: group, why: short(&g.why, 90) });
@@ -1280,12 +1291,16 @@ mod tests {
         let mut d = draft(&[("Tempeh", "b", "2"), ("Kale", "a", "1"), ("Oats", "a", "3")]);
         d.groups[0].items[1].others = ["1", "9", "9", "gone", "10", "11", "12"].map(String::from).to_vec();
         d.groups[0].items[1].in_season = true;
+        d.groups[0].items[1].why = " Vitamin K\n for memory ".into();
         d.store_to_try = Some("b".into());
         let (groups, stores) = check(&g, d).unwrap();
         assert_eq!(groups, [Group { name: "Greens".into(), why: "every day".into() }]);
         assert_eq!(stores.iter().map(|s| (s.slug.as_str(), s.to_try, s.items.len())).collect::<Vec<_>>(), [("a", false, 2), ("b", true, 1)]);
         let kale = &stores[0].items[0];
         assert_eq!((kale.amount, kale.season, kale.others.iter().map(|p| p.id.as_str()).collect::<Vec<_>>()), (1, true, vec!["9", "10", "11"]));
+        // A food the agent gave no reason for has the one of its group.
+        let saved = GroceryList { groups: groups.clone(), ..GroceryList::default() };
+        assert_eq!([kale, &stores[0].items[1]].map(|i| saved.why(i)), ["Vitamin K for memory", "every day"]);
         assert!(check(&g, draft(&[("Oats", "a", "3"), ("Oatmeal", "a", "3")])).is_err(), "one product under two names");
 
         // Every problem at once.

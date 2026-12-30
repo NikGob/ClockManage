@@ -416,7 +416,7 @@ fn meal_tools() -> Value {
         {
             "name": "get_shopping_list",
             "title": "Shopping list",
-            "description": "The user's shopping list and what the next one has to know. covers {from, to} — the days a list made now is for. current — the list on the screen (null before the first one): made, from, to, store_to_try, stores[] (slug, kind, special), groups[] (name, why) and items[] as set_shopping_list takes them (name, group, amount, store, id, others, in_season) with product (the store's name for it) and price in minor units of currency. recent — the last lists, newest first, the current one included: from (the first day it was for) and foods. recent_stores — slugs of their stores. on_every_list — foods the user wants on every list; not_for_me — foods never to offer; have_it — foods they have at home: leave them out this time.",
+            "description": "The user's shopping list and what the next one has to know. covers {from, to} — the days a list made now is for. current — the list on the screen (null before the first one): made, from, to, store_to_try, stores[] (slug, kind, special), groups[] (name, why) and items[] as set_shopping_list takes them (name, group, amount, store, id, why, others, in_season) with product (the store's name for it) and price in minor units of currency. recent — the last lists, newest first, the current one included: from (the first day it was for) and foods. recent_stores — slugs of their stores. on_every_list — foods the user wants on every list; not_for_me — foods never to offer; have_it — foods they have at home: leave them out this time.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
         },
@@ -455,11 +455,12 @@ fn meal_tools() -> Value {
                                             "name": { "type": "string", "maxLength": 40, "description": "The food in one or two words, in the user's language: no brand, size, percentage or flavour; exactly as in recent, on_every_list, not_for_me and have_it if it is there" },
                                             "store": { "type": "string", "description": "Store slug" },
                                             "id": { "type": "string", "description": "Product id" },
+                                            "why": { "type": "string", "maxLength": 140, "description": "Why the user should eat this one, read under its name. One sentence: always what in it serves the goal of their diet, never only how it tastes or how quick it is, then what speaks for it rather than for another food of its group (a wish of the diet, the season, a change from the last lists, no cooking), e.g. \"Omega-3 for memory, and smoked it needs no cooking on a study day\". Don't repeat the group's why; it has to be true of the packs in `others` too; only what is common knowledge of the food, no figures, no promises to treat or prevent anything" },
                                             "amount": { "type": "integer", "minimum": 1, "maximum": 9, "description": "How many times to put it in the basket. With per_kg one is a piece of about the weight in its name (~N g), not a kilogram; if the name has no weight, search for it in the store itself" },
                                             "others": { "type": "array", "maxItems": 3, "items": { "type": "string" }, "description": "Ids of other packs of the same food in the same store (another brand, organic), of about the same size: the user can swap the product for one of them" },
                                             "in_season": { "type": "boolean", "description": "Fresh produce in season there now" }
                                         },
-                                        "required": ["name", "store", "id", "amount"]
+                                        "required": ["name", "store", "id", "why", "amount"]
                                     }
                                 }
                             },
@@ -870,7 +871,7 @@ mod tests {
         }
         fn set_shopping_list(&self, d: Draft) -> Result<Value, String> {
             let stores: Vec<_> = d.stores.iter().map(|s| (s.slug.clone(), s.kind.clone(), s.special)).collect();
-            self.1.borrow_mut().push(json!({ "list": d.groups[0].items.iter().map(|i| (i.name.clone(), i.amount, i.others.len())).collect::<Vec<_>>(), "to_try": d.store_to_try, "excluded": d.excluded.len(), "stores": stores }));
+            self.1.borrow_mut().push(json!({ "list": d.groups[0].items.iter().map(|i| (i.name.clone(), i.why.clone(), i.amount, i.others.len())).collect::<Vec<_>>(), "to_try": d.store_to_try, "excluded": d.excluded.len(), "stores": stores }));
             Ok(json!({"ok": true}))
         }
         fn set_autolock(&self, k: DayKind, min: Option<u32>) -> Result<Value, String> {
@@ -952,12 +953,12 @@ mod tests {
         let h = Fake(RefCell::new(vec![]), RefCell::new(vec![]));
         let r = call(&h, "food_search", json!({ "query": "  ", "store": "albert" }));
         assert!(r["content"][0]["text"].as_str().unwrap().contains(r#""query": null"#), "{r}");
-        let items = json!([{ "name": "Kale", "store": "albert", "id": "a1", "amount": 2, "others": ["a2"], "in_season": true }, { "name": "Oats", "store": "albert", "id": "a3" }]);
+        let items = json!([{ "name": "Kale", "store": "albert", "id": "a1", "why": "Vitamin K", "amount": 2, "others": ["a2"], "in_season": true }, { "name": "Oats", "store": "albert", "id": "a3" }]);
         let stores = json!([{ "slug": "albert", "kind": "Supermarket", "special": false }, { "slug": "delmart", "kind": "Italian deli", "special": true }]);
         let args = json!({ "groups": [{ "name": "Greens", "why": "every day", "items": items }], "store_to_try": "delmart", "excluded": [{ "diet_says": "no eggs", "foods": ["eggs"] }], "stores": stores });
         assert_eq!(call(&h, "set_shopping_list", args)["isError"], false);
         let stores = json!([["albert", "Supermarket", false], ["delmart", "Italian deli", true]]);
-        assert_eq!(h.1.borrow().last().unwrap(), &json!({ "list": [["Kale", 2, 1], ["Oats", 0, 0]], "to_try": "delmart", "excluded": 1, "stores": stores }));
+        assert_eq!(h.1.borrow().last().unwrap(), &json!({ "list": [["Kale", "Vitamin K", 2, 1], ["Oats", "", 0, 0]], "to_try": "delmart", "excluded": 1, "stores": stores }));
         // What is missing is named.
         let r = call(&h, "set_shopping_list", json!({ "groups": [{ "name": "Greens", "items": [{ "name": "Kale", "store": "albert" }] }] }));
         assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("`id`"), "{r}");

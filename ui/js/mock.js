@@ -75,6 +75,17 @@ function shoppingList() {
     [L('Шоколад', 'Chocolate'), L('почаще · от 70 %', 'often · 70% or more')],
   ].map(([name, why]) => ({ name, why }));
   const [greens, berries, nuts, protein, carbs, fish, chocolate] = groups.map((g) => g.name);
+  // Why the main store's foods were picked. The others have none of their own.
+  const why = [
+    L('Лютеин и фолаты для мозга: листовая зелень, которую диета просит каждый день', 'Lutein and folate for the brain: the leafy green your diet wants every day'),
+    L('Ягоды для памяти, а их клетчатка держит сахар ровным', 'Berries for memory, and their fibre keeps sugar steady'),
+    L('Горсть в день: полезные жиры и витамин E вместо сладкого перекуса', 'A handful a day: healthy fats and vitamin E instead of a sweet snack'),
+    L('Белок для быстрого завтрака, без добавленного сахара', 'Protein for a quick breakfast, with no added sugar'),
+    L('Медленные углеводы: энергия на всё утро без скачка сахара', 'Slow carbs: energy for the whole morning without a sugar spike'),
+    L('Цельное зерно вместо белого хлеба, к обеду', 'Whole grain instead of white bread, for lunch'),
+    L('Омега-3 для мозга: один из двух-трёх рыбных дней недели', 'Omega-3 for the brain: one of the two or three fish days of the week'),
+    L('Какао почти без сахара: 85 % — больше, чем просит диета', 'Cocoa with little sugar: 85% is more than your diet asks for'),
+  ];
   // ?closed=1: one of the stores is closed now.
   return {
     at: Date.UTC(2026, 11, 14, 13, 47), from: '2026-12-15', to: '2026-12-17', service: 'Wolt', groups, skipped: [L('Оливковое масло', 'Olive oil')],
@@ -88,7 +99,7 @@ function shoppingList() {
         food(carbs, L('Ржаной хлеб', 'Rye bread'), '🍞', 1, '', ['Žitný chléb celozrnný 500 g', 4490]),
         food(fish, L('Лосось', 'Salmon'), '🍣', 1, '', ['Losos filet s kůží 250 g', 18990]),
         food(chocolate, L('Тёмный шоколад', 'Dark chocolate'), '🍫', 1, '', ['Hořká čokoláda 85 % 100 g', 4990]),
-      ] },
+      ].map((item, i) => ({ ...item, why: why[i] })) },
       { slug: 'korean', name: 'Seoul Pantry Karlín', url: `${WOLT}korean`, km: 2.6, eta: '20-30', closed: false, image: pic('🏮'), kind: L('Корейский магазин', 'Korean shop'), special: true, to_try: false, items: [
         food(protein, L('Тофу', 'Tofu'), '🍢', 2, '', ['Tofu natural 300 g', 4990]),
         food(greens, L('Кимчи', 'Kimchi'), '🌶️', 1, 'new', ['Kimči z čínského zelí 300 g', 10990]),

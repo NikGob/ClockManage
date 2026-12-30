@@ -565,7 +565,7 @@ pre.code { margin: 0; white-space: pre-wrap; }
 .groceries .pic { flex: none; width: 48px; height: 48px; border-radius: 12px; object-fit: cover; background: var(--md-sys-color-surface-container-highest); }
 .groceries span.pic { display: grid; place-items: center; }
 .groceries :is(.closed, .have) :is(.shot, .pic) { opacity: .45; }
-.groceries :is(.closed b, .closed .food, .closed .tile, .have, .have b) { color: var(--md-sys-color-on-surface-variant); }
+.groceries :is(.closed :is(b, .reason, .food, .tile), .have, .have :is(b, .reason)) { color: var(--md-sys-color-on-surface-variant); }
 
 /* A store: who on the left (a press shows its details in place), its foods on the right. */
 .groceries .line { display: grid; grid-template-columns: 244px minmax(0, 1fr) 40px; align-items: center; min-height: 51px; padding-right: 8px; }
@@ -639,6 +639,7 @@ pre.code { margin: 0; white-space: pre-wrap; }
 .product .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
 .product .nm { display: flex; flex-wrap: wrap; gap: 0 8px; }
 .product b { font: 600 16px/24px var(--font); color: var(--md-sys-color-on-surface); }
+.product .reason { color: var(--md-sys-color-on-surface); }
 .product .tnum { font-weight: 500; }
 .tag { flex: none; height: 20px; margin-top: 2px; padding: 2px 6px; border-radius: 6px; font: 500 11px/16px var(--font); letter-spacing: .3px; box-shadow: inset 0 0 0 1px var(--md-sys-color-outline); color: var(--md-sys-color-on-surface-variant); }
 .pair-box { align-items: flex-start; gap: 8px; }

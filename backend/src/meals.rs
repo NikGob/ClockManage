@@ -446,7 +446,7 @@ pub fn get_shopping_list(shared: &Shared) -> Result<Value, String> {
                 .flat_map(|s| {
                     s.items.iter().map(move |i| {
                         let others: Vec<&String> = i.others.iter().map(|p| &p.id).collect();
-                        json!({ "name": i.name, "group": i.group, "amount": i.amount, "store": s.slug, "id": i.pack.id, "others": others, "in_season": i.season, "product": i.pack.title, "price": i.pack.price, "currency": i.pack.currency })
+                        json!({ "name": i.name, "group": i.group, "amount": i.amount, "store": s.slug, "id": i.pack.id, "why": i.why, "others": others, "in_season": i.season, "product": i.pack.title, "price": i.pack.price, "currency": i.pack.currency })
                     })
                 })
                 .collect();

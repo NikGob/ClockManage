@@ -148,9 +148,12 @@ export function mountMeals(root, ctx) {
     }).join('');
   }
 
+  /** Why a food is on the list: one without words of its own is there for what its group is there for. */
+  const whyOf = ({ why, group }) => why || st.list.groups.find((g) => g.name === group)?.why || '';
+
   /** A photo and a name; a press opens the product where it is sold. */
   const product = (item, cls, text = `<span class="name">${nameOf(item)}</span>`) => `<button class="${cls} interactive${has(st.have, item.name) ? ' have' : ''}" data-open="${esc(item.pack.url)}"
-      data-tip="${esc(facts(item.pack.title, priceOf(item.pack), item.season && tr('meals_in_season')))}">${shot(item)}${text}</button>`;
+      data-tip="${esc(`${whyOf(item)}\n${facts(item.pack.title, priceOf(item.pack), item.season && tr('meals_in_season'))}`.trim())}">${shot(item)}${text}</button>`;
 
   /** The store itself: a press shows its details in place. The photo and the words are for narrow windows. */
   const who = (store) => `<button class="who interactive" data-pick="${esc(store.slug)}" aria-expanded="false">${picOf(store)}${storeName(store)}
@@ -177,7 +180,7 @@ export function mountMeals(root, ctx) {
     const tag = have ? tr('meals_at_home') : has(st.pins, name) ? tr('meals_every_list') : season ? tr('meals_in_season') : '';
     return `<div class="product${have ? ' have' : ''}">
         <button class="interactive" data-open="${esc(pack.url)}">${shot(item)}
-          <span class="txt"><span class="nm"><b>${esc(name)}</b>${tag ? `<span class="tag">${tag}</span>` : ''}</span><span>${esc(facts(plainName(group) !== plainName(name) && group, pack.title, priceOf(pack)))}</span></span><span class="tnum">${amount > 1 ? `×${amount}` : ''}</span></button>
+          <span class="txt"><span class="nm"><b>${esc(name)}</b>${tag ? `<span class="tag">${tag}</span>` : ''}</span><span class="reason">${esc(whyOf(item))}</span><span>${esc(facts(plainName(group) !== plainName(name) && group, pack.title, priceOf(pack)))}</span></span><span class="tnum">${amount > 1 ? `×${amount}` : ''}</span></button>
         <button class="icon-btn sm interactive" data-more="${esc(name)}" aria-label="${tr('today_more')}: ${esc(name)}">${icon('more_horiz')}</button></div>`;
   }
 
@@ -422,7 +425,7 @@ export function mountMeals(root, ctx) {
     else { delete typed[id]; render(); }
   }
 
-  /** The ⋯ menu of a product: what the next lists do with this food. */
+  /** The ⋯ menu of a product: what the next lists do with this food, and its name to copy. */
   async function more(b, name) {
     const item = st.list.stores.flatMap((s) => s.items).find((i) => i.name === name);
     const have = has(st.have, name);
@@ -433,6 +436,8 @@ export function mountMeals(root, ctx) {
       { value: 'pin', label: tr('meals_on_every_list'), sub: tr('meals_keep_it_from_list_to'), icon: icon('push_pin'), selected: pinned },
       { value: 'never', label: tr('meals_not_for_me'), sub: tr('meals_never_offer_it_again'), icon: icon('block') },
       { value: 'another', label: tr('meals_find_another_in_this_store'), sub: item.others.length ? '' : tr('meals_nothing_like_it_here'), icon: icon('search'), disabled: !item.others.length },
+      '-',
+      { value: 'copy', label: tr('meals_copy_name'), icon: icon('copy') },
     ]);
     menuOpen = false;
     b.focus({ preventScroll: true });
@@ -454,6 +459,8 @@ export function mountMeals(root, ctx) {
     } else if (picked === 'another') {
       const title = await run(() => call('meals_another', { name }));
       if (title) snack(tr('meals_swapped_for', { title }));
+    } else if (picked === 'copy') {
+      try { await navigator.clipboard.writeText(name); snack(tr('meals_copied', { name })); } catch { snack(tr('log_couldnt_copy')); }
     }
   }
 

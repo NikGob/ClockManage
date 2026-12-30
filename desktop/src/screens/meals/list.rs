@@ -9,7 +9,7 @@ use clockmanage_core::i18n::tr;
 use clockmanage_core::meals::{has, GroceryList, Item, Mark, Store};
 use clockmanage_core::tr;
 use egui::text::LayoutJob;
-use egui::{pos2, vec2, Color32, CornerRadius, Id, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType};
+use egui::{pos2, vec2, Color32, Context, CornerRadius, Id, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType};
 use nikgob_md3e::components::{paint, tooltip, Button, Menu, MenuItem, Radii, Size, Style};
 use nikgob_md3e::{ColorScheme, Icon, Theme, TypeStyle};
 
@@ -17,6 +17,7 @@ use super::money::money;
 use super::{divider, open, para, D_STYLE};
 use crate::app::{Ctx, Undo};
 use crate::screens::log::seg::{lay, state_layer, text, Text};
+use crate::screens::settings::tip;
 use crate::widgets;
 
 /// The list's width at most, and from where a store's products stand beside its name.
@@ -34,6 +35,8 @@ const RADIUS: u8 = 24;
 const SHOT: f32 = 40.0;
 const FOOD_PAD: f32 = 6.0;
 const FOOD_GAP: f32 = 10.0;
+/// The button that copies a name.
+const COPY: f32 = 22.0;
 
 const NAME: TypeStyle = TypeStyle::new(14.0, 20.0, 600, 0.0);
 const TITLE: TypeStyle = TypeStyle::new(18.0, 24.0, 500, 0.0);
@@ -61,6 +64,7 @@ pub struct List {
 struct Look<'a, 'b> {
     c: &'a Ctx<'b>,
     st: &'a MealsView,
+    list: &'a GroceryList,
     s: ColorScheme,
     /// The list is about to scroll (`List::shift`): nothing else moves it.
     moving: bool,
@@ -68,7 +72,7 @@ struct Look<'a, 'b> {
 
 impl List {
     pub fn by_store(&mut self, ui: &mut Ui, c: &Ctx<'_>, st: &MealsView, list: &GroceryList) {
-        let look = Look { c, st, s: Theme::get(ui.ctx()).scheme, moving: matches!(self.hold, Some((_, Some(_)))) };
+        let look = Look { c, st, list, s: Theme::get(ui.ctx()).scheme, moving: matches!(self.hold, Some((_, Some(_)))) };
         let open = self.open.take().filter(|slug| list.stores.iter().any(|s| s.slug == *slug));
         let main = usize::from(!list.stores.is_empty());
         let special = list.stores[main..].iter().take_while(|s| s.special).count();
@@ -153,7 +157,7 @@ impl List {
 pub fn by_food(ui: &mut Ui, c: &Ctx<'_>, st: &MealsView, list: &GroceryList) {
     const SIDE: f32 = 164.0;
     const GRID: f32 = 4.0;
-    let look = Look { c, st, s: Theme::get(ui.ctx()).scheme, moving: false };
+    let look = Look { c, st, list, s: Theme::get(ui.ctx()).scheme, moving: false };
     let s = look.s;
     let full = ui.available_width();
     let wide = full >= WIDE;
@@ -235,12 +239,27 @@ impl Look<'_, '_> {
     }
 
     /// The part of a store that opens and closes it.
-    fn who(&self, ui: &Ui, rect: Rect, store: &Store, open: bool) -> bool {
+    fn who(&self, ui: &Ui, rect: Rect, store: &Store, open: bool) -> Response {
         let id = store_id(&store.slug);
         let label = dots([&store.name, &facts(store)]);
-        let clicked = self.press(ui, rect, id, CornerRadius::same(14), &label).clicked();
+        let resp = self.press(ui, rect, id, CornerRadius::same(14), &label);
         ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(open));
-        clicked
+        resp
+    }
+
+    /// Copies the store's name, painted at `at`: beside it, or over its end in a row without room.
+    fn copy_store(&self, ui: &Ui, who: &Response, at: Pos2, name: Vec2, store: &Store) {
+        let x = (at.x + name.x + 6.0 + COPY / 2.0).min(who.rect.right() - 2.0 - COPY / 2.0);
+        if copy_button(ui, Rect::from_center_size(pos2(x, at.y + name.y / 2.0), Vec2::splat(COPY)), who) {
+            copy(ui.ctx(), self.c, &store.name);
+        }
+    }
+
+    /// Copies the name of the food on this photo.
+    fn copy_food(&self, ui: &Ui, photo: Rect, over: &Response, item: &Item) {
+        if copy_button(ui, corner(photo), over) {
+            copy(ui.ctx(), self.c, &item.name);
+        }
     }
 
     /// The chevron at the end of a store. The keyboard has the store itself for that.
@@ -288,22 +307,25 @@ impl Look<'_, '_> {
             fill(ui, rect);
 
             let y = (rect.center().y - left_h / 2.0).round();
-            let mut pressed = self.who(ui, Rect::from_min_size(pos2(rect.left() + 6.0, y), vec2(WHO - 12.0, head_h)), store, false);
-            paint_lines(ui, &head, pos2(rect.left() + PAD, y + 4.0));
+            let who = self.who(ui, Rect::from_min_size(pos2(rect.left() + 6.0, y), vec2(WHO - 12.0, head_h)), store, false);
+            let at = pos2(rect.left() + PAD, y + 4.0);
+            paint_lines(ui, &head, at);
+            self.copy_store(ui, &who, at, head[0].size(), store);
             let button = pos2(rect.left() + PAD, y + head_h + 6.0);
             self.open_button(ui, button, 0.0, store, bright);
             let end = button.x + open_store(bright).natural_width(ui) + 4.0 + CHEVRON / 2.0;
-            pressed |= self.chevron(ui, pos2(end, button.y + 20.0), store, false);
+            let pressed = who.clicked() | self.chevron(ui, pos2(end, button.y + 20.0), store, false);
 
             let mut y = (rect.center().y - tiles_h / 2.0).round();
             for (row, h) in heights.iter().enumerate() {
                 for (col, item) in store.items.iter().skip(row * cols).take(cols).enumerate() {
                     let name = &names[row * cols + col];
                     let r = Rect::from_min_size(pos2(rect.left() + WHO + cell * col as f32, y), vec2(cell, tile(name)));
-                    self.product(ui, r, store, item, 18);
-                    let at = r.min + vec2(pad, 6.0);
-                    self.shot(ui, Rect::from_min_size(at, vec2(shot, shot)), 14, store, item);
-                    name.paint(ui.painter(), at + vec2(0.0, shot + 3.0), s.on_surface);
+                    let resp = self.product(ui, r, store, item, 18);
+                    let photo = Rect::from_min_size(r.min + vec2(pad, 6.0), vec2(shot, shot));
+                    self.shot(ui, photo, 14, store, item);
+                    name.paint(ui.painter(), photo.left_bottom() + vec2(0.0, 3.0), s.on_surface);
+                    self.copy_food(ui, photo, &resp, item);
                 }
                 y += h;
             }
@@ -325,19 +347,22 @@ impl Look<'_, '_> {
         let (rect, _) = ui.allocate_exact_size(vec2(full, h.round()), Sense::hover());
         fill(ui, rect);
         let mut y = rect.top() + 10.0;
-        let mut pressed = self.who(ui, Rect::from_min_size(pos2(rect.left() + 6.0, y), vec2(PAD - 6.0 + who_w, head_h)), store, false);
-        paint_lines(ui, &head, pos2(rect.left() + PAD, y + (head_h - height(&head)) / 2.0));
+        let who = self.who(ui, Rect::from_min_size(pos2(rect.left() + 6.0, y), vec2(PAD - 6.0 + who_w, head_h)), store, false);
+        let at = pos2(rect.left() + PAD, y + (head_h - height(&head)) / 2.0);
+        paint_lines(ui, &head, at);
+        self.copy_store(ui, &who, at, head[0].size(), store);
         let middle = y + head_h / 2.0;
         if !small {
             self.open_button(ui, pos2(rect.right() - END - CHEVRON - button_w, middle - 20.0), 0.0, store, bright);
         }
-        pressed |= self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, middle), store, false);
+        let pressed = who.clicked() | self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, middle), store, false);
         y += head_h + 8.0;
         for (i, item) in store.items.iter().enumerate() {
             let at = pos2(rect.left() + PAD + (shot + 4.0) * (i % cols) as f32, y + (shot + 4.0) * (i / cols) as f32);
             let r = Rect::from_min_size(at, vec2(shot, shot));
             self.shot(ui, r, 10, store, item);
-            self.product(ui, r, store, item, 10);
+            let resp = self.product(ui, r, store, item, 10);
+            self.copy_food(ui, r, &resp, item);
         }
         y += shots_h + 6.0;
         words.paint(ui.painter(), pos2(rect.left() + PAD, y), s.on_surface_variant);
@@ -362,10 +387,11 @@ impl Look<'_, '_> {
             let heights: Vec<f32> = names.chunks(COLS).map(|row| row.iter().map(|n| food_height(std::slice::from_ref(n))).fold(0.0, f32::max)).collect();
             let foods_h = heights.iter().sum::<f32>();
             let (rect, _) = ui.allocate_exact_size(vec2(full, 50.0_f32.max(who_h + 8.0).max(foods_h).round()), Sense::hover());
-            let mut pressed = self.who(ui, Rect::from_min_size(rect.min + vec2(6.0, 2.0), vec2(WHO - 12.0, rect.height() - 4.0)), store, false);
+            let who = self.who(ui, Rect::from_min_size(rect.min + vec2(6.0, 2.0), vec2(WHO - 12.0, rect.height() - 4.0)), store, false);
             let at = pos2(rect.left() + PAD, (rect.center().y - who_h / 2.0).round());
             title.paint(ui, &s, at);
             facts.paint(ui.painter(), at + vec2(0.0, title.height()), s.on_surface_variant);
+            self.copy_store(ui, &who, at, title.line(), store);
             let mut y = (rect.center().y - foods_h / 2.0).round();
             for (row, h) in heights.iter().enumerate() {
                 for (col, item) in store.items.iter().skip(row * COLS).take(COLS).enumerate() {
@@ -374,8 +400,7 @@ impl Look<'_, '_> {
                 }
                 y += h;
             }
-            pressed |= self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, rect.center().y), store, false);
-            return pressed;
+            return who.clicked() | self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, rect.center().y), store, false);
         }
 
         const PIC: f32 = 44.0;
@@ -387,14 +412,15 @@ impl Look<'_, '_> {
         let words = self.words(ui, store, width);
         let text_h = title.height() + words.size().y;
         let (rect, _) = ui.allocate_exact_size(vec2(full, (text_h.max(PIC) + 16.0).max(64.0).round()), Sense::hover());
-        let mut pressed = self.who(ui, Rect::from_min_max(rect.min + vec2(4.0, 3.0), pos2(rect.left() + x + width + 4.0, rect.bottom() - 3.0)), store, false);
+        let who = self.who(ui, Rect::from_min_max(rect.min + vec2(4.0, 3.0), pos2(rect.left() + x + width + 4.0, rect.bottom() - 3.0)), store, false);
         photo(ui, Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - PIC / 2.0), vec2(PIC, PIC)), 12, &store.image, store.closed);
         let at = pos2(rect.left() + x, (rect.center().y - text_h / 2.0).round());
         title.paint(ui, &s, at);
         time.paint(ui.painter(), at + vec2(width - time.size().x, 1.0), s.on_surface_variant);
         words.paint(ui.painter(), at + vec2(0.0, title.height()), s.on_surface_variant);
-        pressed |= self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, rect.center().y), store, false);
-        pressed
+        // Not over the time, which stands where a long name ends.
+        self.copy_store(ui, &who, at, title.line().min(vec2(width - time_w - 20.0, f32::INFINITY)), store);
+        who.clicked() | self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, rect.center().y), store, false)
     }
 
     /// The store open in place: its photo, "Open store", then a row for each product.
@@ -415,17 +441,18 @@ impl Look<'_, '_> {
         let head_h = text_h.max(PIC) + 24.0;
         let (rect, _) = ui.allocate_exact_size(vec2(full, (head_h + if small { 40.0 + 12.0 } else { 0.0 }).round()), Sense::hover());
         let middle = rect.top() + head_h / 2.0;
-        let mut pressed = self.who(ui, Rect::from_min_max(rect.min + vec2(8.0, 4.0), pos2(rect.left() + x + width + 6.0, rect.top() + head_h - 4.0)), store, true);
+        let who = self.who(ui, Rect::from_min_max(rect.min + vec2(8.0, 4.0), pos2(rect.left() + x + width + 6.0, rect.top() + head_h - 4.0)), store, true);
         photo(ui, Rect::from_min_size(pos2(rect.left() + PAD, middle - PIC / 2.0), vec2(PIC, PIC)), 12, &store.image, store.closed);
         let at = pos2(rect.left() + x, (middle - text_h / 2.0).round());
         title.paint(ui, &s, at);
         facts.paint(ui.painter(), at + vec2(0.0, title.height()), s.on_surface_variant);
+        self.copy_store(ui, &who, at, title.line(), store);
         if small {
             self.open_button(ui, pos2(rect.left() + PAD, rect.top() + head_h), full - PAD * 2.0, store, true);
         } else {
             self.open_button(ui, pos2(rect.right() - END - CHEVRON - button_w, middle - 20.0), 0.0, store, true);
         }
-        pressed |= self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, middle), store, true);
+        let pressed = who.clicked() | self.chevron(ui, pos2(rect.right() - END - CHEVRON / 2.0, middle), store, true);
         for (i, item) in store.items.iter().enumerate() {
             divider(ui);
             let last = if i + 1 == store.items.len() { CornerRadius { nw: 0, ne: 0, ..radius } } else { CornerRadius::ZERO };
@@ -436,8 +463,8 @@ impl Look<'_, '_> {
         pressed
     }
 
-    /// A product of the open store: its photo, the food with its tag, its group, the store's name
-    /// for it and the price, how many to buy and ⋯. The row opens it on the service.
+    /// A product of the open store: its photo, the food with its tag, why it is there, its group,
+    /// the store's name for it and the price, how many to buy and ⋯. The row opens it on the service.
     fn product_row(&self, ui: &mut Ui, store: &Store, item: &Item, radius: CornerRadius) {
         const EDGE: f32 = 20.0;
         const MORE: f32 = 32.0;
@@ -450,7 +477,6 @@ impl Look<'_, '_> {
         } else {
             item.season.then(|| tr("meals_in_season"))
         };
-        let group = if item.group == item.name { "" } else { &item.group };
         let full = ui.available_width();
         let amount = text(ui, TypeStyle::new(14.0, 20.0, 500, 0.0), times(item).trim_start(), s.on_surface, f32::INFINITY);
         let amount_w = if item.amount > 1 { amount.size().x + PAD } else { 0.0 };
@@ -458,14 +484,18 @@ impl Look<'_, '_> {
         let width = (full - x - amount_w - 8.0 - MORE - EDGE).max(40.0);
         let color = if have { s.on_surface_variant } else { s.on_surface };
         let title = Titled::new(ui, &s, TypeStyle::new(16.0, 24.0, 600, 0.0), &item.name, color, tag, width);
-        let line = clamp(ui, D_STYLE, &dots([group, &item.pack.title]), &format!(" · {}", price(item)), s.on_surface_variant, width, 3);
-        let text_h = title.height() + line.size().y;
+        let why = clamp(ui, D_STYLE, self.list.why(item), "", color, width, usize::MAX);
+        let line = clamp(ui, D_STYLE, &sold_as(item), &format!(" · {}", price(item)), s.on_surface_variant, width, 3);
+        let text_h = title.height() + tall(&why) + line.size().y;
         let (rect, _) = ui.allocate_exact_size(vec2(full, text_h.max(SHOT) + 12.0), Sense::hover());
         let resp = self.press(ui, rect, food_id(store, item), radius, &label(item));
-        self.shot(ui, Rect::from_min_size(pos2(rect.left() + EDGE, rect.center().y - SHOT / 2.0), vec2(SHOT, SHOT)), 10, store, item);
+        let photo = Rect::from_min_size(pos2(rect.left() + EDGE, rect.center().y - SHOT / 2.0), vec2(SHOT, SHOT));
+        self.shot(ui, photo, 10, store, item);
+        self.copy_food(ui, photo, &resp, item);
         let at = pos2(rect.left() + x, (rect.center().y - text_h / 2.0).round());
         title.paint(ui, &s, at);
-        line.paint(ui.painter(), at + vec2(0.0, title.height()), s.on_surface_variant);
+        why.paint(ui.painter(), at + vec2(0.0, title.height()), color);
+        line.paint(ui.painter(), at + vec2(0.0, title.height() + tall(&why)), s.on_surface_variant);
         let more = Rect::from_center_size(pos2(rect.right() - EDGE - MORE / 2.0, rect.center().y), vec2(MORE, MORE));
         amount.paint(ui.painter(), pos2(more.left() - 8.0 - amount.size().x, rect.center().y - 10.0), s.on_surface);
         let tip = format!("{}: {}", tr("today_more"), item.name);
@@ -478,18 +508,24 @@ impl Look<'_, '_> {
 
     /// A small photo and lines of text beside it; the first is the product's name.
     fn food(&self, ui: &mut Ui, rect: Rect, store: &Store, item: &Item, lines: &[Text]) {
-        self.product(ui, rect, store, item, 14);
+        let resp = self.product(ui, rect, store, item, 14);
         let pic = Rect::from_min_size(pos2(rect.left() + FOOD_PAD, rect.center().y - SHOT / 2.0), vec2(SHOT, SHOT));
         self.shot(ui, pic, 10, store, item);
+        self.copy_food(ui, pic, &resp, item);
         paint_lines(ui, lines, pos2(pic.right() + FOOD_GAP, (rect.center().y - height(lines) / 2.0).round()));
     }
 
-    /// Where a press opens the product on the service.
-    fn product(&self, ui: &Ui, rect: Rect, store: &Store, item: &Item, radius: u8) {
+    /// Where a press opens the product on the service. Its hint says why it is on the list.
+    fn product(&self, ui: &Ui, rect: Rect, store: &Store, item: &Item, radius: u8) -> Response {
         let resp = self.press(ui, rect, food_id(store, item), CornerRadius::same(radius), &label(item));
-        if tooltip(resp, &format!("{} · {}", item.pack.title, price(item)), None).clicked() {
+        // On the copy button, which lies over it, the hint is the button's.
+        if resp.hovered() || !resp.contains_pointer() {
+            tip(&resp, format!("{}\n{} · {}", self.list.why(item), sold_as(item), price(item)).trim_start());
+        }
+        if resp.clicked() {
             open(ui, self.c, &item.pack.url);
         }
+        resp
     }
 
     /// A product's photo: a leaf on what is in season, fainter at home or in a closed store.
@@ -529,6 +565,12 @@ impl Titled {
 
     fn height(&self) -> f32 {
         self.name.size().y + if matches!(self.tag, Some((_, true))) { 24.0 } else { 0.0 }
+    }
+
+    /// The name with the tag that stands after it.
+    fn line(&self) -> Vec2 {
+        let tag = self.tag.iter().filter(|(_, under)| !under).map(|(t, _)| 8.0 + t.size().x + 12.0).sum::<f32>();
+        self.name.size() + vec2(tag, 0.0)
     }
 
     fn paint(&self, ui: &Ui, s: &ColorScheme, at: Pos2) {
@@ -601,6 +643,29 @@ fn round_icon(ui: &Ui, rect: Rect, id: Id, icon: Icon, size: f32, sense: Sense, 
     icon.widget(false, s.on_surface_variant, size).paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
     tooltip(resp, tip, None)
+}
+
+/// The button that copies a name: there while the pointer is `over` what it belongs to, or on the
+/// button itself, which lies on top of that. The ⋯ menu of a product has the same for the keyboard.
+fn copy_button(ui: &Ui, rect: Rect, over: &Response) -> bool {
+    if !over.hovered() && !ui.rect_contains_pointer(rect) {
+        return false;
+    }
+    ui.painter().circle_filled(rect.center(), rect.width() / 2.0, Theme::get(ui.ctx()).scheme.secondary_container);
+    round_icon(ui, rect, over.id.with("copy"), Icon::Copy, (rect.width() * 0.64).round(), Sense::CLICK, tr("meals_copy_name")).clicked()
+}
+
+/// The place of that button on a photo: half of a small one at most, the rest opens the product.
+/// It is a little inside: egui gives the pointer beside the corner to what is nearest, and with the
+/// button as near as the photo each of them would take it in turn, and the button would blink.
+fn corner(photo: Rect) -> Rect {
+    let size = COPY.min(photo.width() / 2.0);
+    Rect::from_min_size(photo.right_top() + vec2(-size - 2.0, 2.0), Vec2::splat(size))
+}
+
+fn copy(ctx: &Context, c: &Ctx<'_>, name: &str) {
+    ctx.copy_text(name.to_owned());
+    c.say(tr!("meals_copied", name = name));
 }
 
 /// A photo; a quiet square until it is there, or when there is none.
@@ -729,12 +794,17 @@ fn label(item: &Item) -> String {
     item.name.clone() + &times(item)
 }
 
+/// The store's name for a product, after the food's group.
+fn sold_as(item: &Item) -> String {
+    dots([if item.group == item.name { "" } else { &item.group }, &item.pack.title])
+}
+
 fn price(item: &Item) -> String {
     let price = money(item.pack.price, &item.pack.currency);
     if item.pack.by_weight { tr!("meals_per_kg", price = price) } else { price }
 }
 
-/// The ⋯ menu of a product: what the next lists do with this food.
+/// The ⋯ menu of a product: what the next lists do with this food, and its name to copy.
 fn product_menu(c: &Ctx<'_>, item: &Item, (have, pinned): (bool, bool), dots: &Response) {
     let another = MenuItem::new(tr("meals_find_another_in_this_store")).icon(Icon::Search);
     let another = if item.others.is_empty() { another.sub(tr("meals_nothing_like_it_here")).enabled(false) } else { another };
@@ -743,6 +813,8 @@ fn product_menu(c: &Ctx<'_>, item: &Item, (have, pinned): (bool, bool), dots: &R
         .item(MenuItem::new(tr("meals_on_every_list")).sub(tr("meals_keep_it_from_list_to")).icon(Icon::PushPin).selected(pinned))
         .item(MenuItem::new(tr("meals_not_for_me")).sub(tr("meals_never_offer_it_again")).icon(Icon::Block))
         .item(another)
+        .divider()
+        .item(MenuItem::new(tr("meals_copy_name")).icon(Icon::Copy))
         .align_right(true)
         .attach(dots);
     let food = item.name.clone();
@@ -764,14 +836,68 @@ fn product_menu(c: &Ctx<'_>, item: &Item, (have, pinned): (bool, bool), dots: &R
             let never = move |s: &Arc<Shared>| meals::meals_mark(s, &food, Mark::Never, true).map(|()| tr!("meals_wont_be_offered_again", name = food));
             c.run_undoable(never, 10.0, Undo { label: tr("blocking_undo"), run: Box::new(undo) });
         }
-        Some(_) => c.run_say(move |s| meals::meals_another(s, &food).map(|title| tr!("meals_swapped_for", title = title))),
+        Some(3) => c.run_say(move |s| meals::meals_another(s, &food).map(|title| tr!("meals_swapped_for", title = title))),
+        Some(_) => copy(&dots.ctx, c, &food),
         None => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use egui::{Event, Modifiers, RawInput};
+
     use super::*;
+
+    /// Two products side by side: the button is on the one under the pointer and never on both, a
+    /// press on it copies and opens nothing, and it stays while the pointer is on it or beside it.
+    #[test]
+    fn the_copy_button_takes_its_own_presses() {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        nikgob_md3e::typography::install_fonts(&mut fonts);
+        ctx.set_fonts(fonts);
+        nikgob_md3e::icons::install(&ctx);
+        Theme::default().install(&ctx);
+        let tiles = [0.0, 100.0].map(|x| Rect::from_min_size(pos2(x, 0.0), vec2(100.0, 60.0)));
+        let mut time = 0.0;
+        // What a frame gave: the tiles with the button, the ones it copied and the ones that opened.
+        let mut frame = |events: Vec<Event>| {
+            time += 0.05;
+            let input = RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), events, ..Default::default() };
+            let mut got = [vec![], vec![], vec![]];
+            let mut out = ctx.run_ui(input, |ui| {
+                got = [vec![], vec![], vec![]];
+                for (i, tile) in tiles.into_iter().enumerate() {
+                    let over = ui.interact(tile, Id::new(("tile", i)), Sense::click());
+                    if copy_button(ui, corner(tile), &over) {
+                        got[1].push(i);
+                    }
+                    if ui.ctx().viewport(|v| v.this_pass.widgets.contains(over.id.with("copy"))) {
+                        got[0].push(i);
+                    }
+                    if over.clicked() {
+                        got[2].push(i);
+                    }
+                }
+            });
+            out.textures_delta.clear();
+            got
+        };
+        let mut click = |at: Pos2| {
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(vec![Event::PointerMoved(at)]);
+            let there = frame(vec![])[0].clone();
+            assert_eq!(frame(vec![press(true)])[0], there, "it stays while pressed");
+            let [_, copied, opened] = frame(vec![press(false)]);
+            (there, copied, opened)
+        };
+        assert_eq!(click(pos2(20.0, 40.0)), (vec![0], vec![], vec![0]));
+        assert_eq!(click(corner(tiles[0]).center()), (vec![0], vec![0], vec![]));
+        assert_eq!(click(corner(tiles[1]).center()), (vec![1], vec![1], vec![]));
+        assert_eq!(click(tiles[1].right_top() + vec2(2.0, 8.0)), (vec![1], vec![], vec![1]), "beside the corner");
+        assert_eq!(click(pos2(100.0, 40.0)).0.len(), 1, "on the border of two");
+        assert_eq!(click(pos2(250.0, 150.0)), (vec![], vec![], vec![]));
+    }
 
     #[test]
     fn long_names_end_with_dots() {

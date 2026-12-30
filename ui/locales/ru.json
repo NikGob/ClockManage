@@ -708,6 +708,8 @@
   "meals_clockmanage_makes_the_list_itself": "ClockManage составляет список сам, без Claude Code. За каждый список вы платите сервису: около 0,50 $ с Claude Sonnet, у других моделей свои цены.",
   "meals_closed_now": "Сейчас закрыт",
   "meals_comes_on": "Дни",
+  "meals_copied": "Скопировано: {name}",
+  "meals_copy_name": "Скопировать название",
   "meals_couldnt_make_the_list": "Не удалось составить список",
   "meals_couldnt_send_to_the_iphone": "Не удалось отправить на iPhone: {error}",
   "meals_couldnt_start_the_agent": "Не удалось запустить агента: {error}",
