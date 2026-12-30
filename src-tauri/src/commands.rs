@@ -298,6 +298,17 @@ pub fn meals_another(s: S, name: String) -> Result<String, String> {
     meals::meals_another(&s, &name)
 }
 
+#[tauri::command(async)]
+pub fn meals_refresh(s: S) {
+    meals::meals_refresh(&s)
+}
+
+#[tauri::command]
+pub async fn meals_set_key(s: S<'_>, provider: String, key: String) -> Result<String, String> {
+    let shared = s.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || meals::meals_set_key(&shared, clockmanage_core::meals::provider(&provider), &key)).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn meals_geocode(s: S<'_>, address: String) -> Result<Value, String> {
     let shared = s.inner().clone();

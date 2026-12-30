@@ -1,5 +1,8 @@
 //! The main window's screens, one per destination of the rail.
 
+use std::sync::Arc;
+
+use clockmanage_backend::Shared;
 use clockmanage_core::i18n::tr;
 use egui::Ui;
 use nikgob_md3e::Icon;
@@ -80,10 +83,10 @@ impl Screens {
     }
 
     /// A screen was opened from the rail: it reloads what it fetched.
-    pub fn entered(&mut self, route: Route) {
+    pub fn entered(&mut self, route: Route, shared: &Arc<Shared>) {
         match route {
             Route::Plan => self.plan.entered(),
-            Route::Meals => self.meals.entered(),
+            Route::Meals => self.meals.entered(shared),
             Route::Block => self.block.entered(),
             Route::Log => self.log.entered(),
             Route::Settings => self.settings.entered(),

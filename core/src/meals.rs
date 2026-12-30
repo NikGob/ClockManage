@@ -6,6 +6,8 @@
 //! The delivery services are listed in `SERVICES`; each one parses its own data (`crate::wolt`)
 //! and is wired in by the app (`Service` in `backend/src/meals.rs`).
 
+use std::collections::BTreeMap;
+
 use chrono::{Datelike, Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,18 +22,17 @@ use crate::webpush::{Subscription, MAX_PLAINTEXT};
 
 /// The MCP tools the agent may call: the meal ones only.
 pub const AGENT_TOOLS: &str = "mcp__clockmanage__get_diet mcp__clockmanage__food_search mcp__clockmanage__get_shopping_list mcp__clockmanage__set_shopping_list";
-/// What Claude Code is asked to use. Its default and the `sonnet` alias still name
-/// `claude-sonnet-4-5-20250929`, retired on 2026-11-30: the API answers 404 and the run dies.
-/// The full id is sent as-is; an alias would keep asking for the retired model.
-pub const CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+/// What Claude Code is asked to use, by its full id: an alias or the default of an older version may
+/// name a retired model (`claude-sonnet-4-5-20250929` until 2026-11-30), and the run dies of a 404.
+pub const CLAUDE_MODEL: &str = "claude-sonnet-5-6";
 /// The command of 0.5 builds, before the agent picker: a config holding it means Claude Code.
 const OLD_DEFAULT_AGENT: &str = "claude -p --mcp-config \"{mcp_config}\" --strict-mcp-config --allowedTools \"mcp__clockmanage__get_diet mcp__clockmanage__wolt_search mcp__clockmanage__wolt_menu mcp__clockmanage__set_meal_options\"";
 /// Stores farther than this from the address are left out, whatever the service says.
 pub const MAX_KM: f64 = 15.0;
 /// The longest list, products.
-const MAX_ITEMS: usize = 30;
+const MAX_ITEMS: usize = 46;
 /// A list is from at least this many stores: the user chooses where to buy this time.
-const MIN_STORES: usize = 5;
+const MIN_STORES: usize = 10;
 /// From this many products on a store counts: fewer aren't worth an order of their own.
 const STORE_ITEMS: usize = 3;
 /// How many foods may be on every list: more would leave no room for anything new.
@@ -44,6 +45,39 @@ const KEEP_PAST: usize = 8;
 /// Delivery services food can come from: (id in the config, the brand name shown). A new one
 /// (Yandex Eda, Samokat, Kuper…) gets its id here and its `Service` in the app.
 pub const SERVICES: [(&str, &str); 1] = [("wolt", "Wolt")];
+
+/// A language model service the app can ask with the user's own API key.
+#[derive(Debug, Serialize)]
+pub struct Provider {
+    pub id: &'static str,
+    /// The brand name.
+    pub name: &'static str,
+    /// Where its API is.
+    pub url: &'static str,
+    /// What it is asked for unless the user names another one.
+    pub model: &'static str,
+    /// The page where a key is created.
+    pub key_page: &'static str,
+}
+
+/// The id of a service of the user's own choice: they give its address and the model.
+pub const OWN_SERVICE: &str = "other";
+
+/// The services a key can be for. How each of them is asked is in the app (`backend/src/agent.rs`).
+/// The models are the middle ones: good with tools, not the dearest.
+pub static PROVIDERS: [Provider; 6] = [
+    Provider { id: "anthropic", name: "Anthropic", url: "https://api.anthropic.com/v1", model: CLAUDE_MODEL, key_page: "https://platform.claude.com/keys/api-keys" },
+    Provider { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-6.2-sol", key_page: "https://platform.openai.com/settings/organization/api-keys" },
+    Provider { id: "gemini", name: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-helium", key_page: "https://aistudio.google.com/apikey" },
+    Provider { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com", model: "deepseek-flash", key_page: "https://platform.deepseek.com/api_keys" },
+    Provider { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-5.6", key_page: "https://openrouter.ai/settings/keys" },
+    Provider { id: OWN_SERVICE, name: "", url: "", model: "", key_page: "" },
+];
+
+/// The service of an id of `PROVIDERS`.
+pub fn provider(id: &str) -> &'static Provider {
+    PROVIDERS.iter().find(|p| p.id == id).unwrap_or(&PROVIDERS[0])
+}
 
 /// The brand name of a service id.
 pub fn service_name(id: &str) -> &'static str {
@@ -68,8 +102,15 @@ pub struct Meals {
     pub list_days: [bool; 7],
     /// …or at this time on a day without study, minutes after midnight.
     pub list_min: u32,
-    /// "claude" (Claude Code, found by itself) or "custom" (`agent_cmd`).
+    /// Who makes the list: "claude" (Claude Code, found by itself), "api" (the app itself asks a
+    /// language model, with the user's key to `provider`) or "custom" (`agent_cmd`).
     pub agent: String,
+    /// Whose API key it is: an id of `PROVIDERS`.
+    pub provider: String,
+    /// The model to ask, for each service the user named one for; the others get that of `PROVIDERS`.
+    pub models: BTreeMap<String, String>,
+    /// The address of the user's own service (`OWN_SERVICE`).
+    pub api_url: String,
     /// The custom agent's shell command: the prompt comes on stdin, `{mcp_url}` is the MCP
     /// address and `{mcp_config}` a Claude-style config file.
     pub agent_cmd: String,
@@ -105,6 +146,9 @@ impl Default for Meals {
             list_days: [true, false, false, true, false, false, false],
             list_min: 18 * 60,
             agent: "claude".into(),
+            provider: PROVIDERS[0].id.into(),
+            models: BTreeMap::new(),
+            api_url: String::new(),
             agent_cmd: String::new(),
             old_pwa_url: None,
             old_vapid_key: None,
@@ -124,9 +168,11 @@ impl Meals {
         if self.agent_cmd == OLD_DEFAULT_AGENT {
             self.agent_cmd.clear();
         }
-        if self.agent != "custom" {
+        if !["api", "custom"].contains(&self.agent.as_str()) {
             self.agent = "claude".into();
         }
+        self.provider = provider(&self.provider).id.into();
+        self.models.retain(|_, model| !model.is_empty());
         if !SERVICES.iter().any(|s| s.0 == self.service) {
             self.service = SERVICES[0].0.into();
         }
@@ -144,6 +190,8 @@ pub struct Venue {
     pub name: String,
     pub km: f64,
     pub eta: String,
+    /// Now: the user orders later.
+    pub closed: bool,
     /// How many people rated it: the well-known stores have the wide choice.
     pub votes: i64,
     pub tags: Vec<String>,
@@ -246,11 +294,40 @@ pub struct Store {
     pub name: String,
     pub url: String,
     pub km: f64,
+    /// Minutes, "20-30".
     pub eta: String,
+    /// Only after a `refresh`: by the time the list is looked at it would be old news.
+    pub closed: bool,
     pub image: String,
+    /// "Fish shop", "Supermarket": in the agent's words.
+    pub kind: String,
+    /// It has a range of its own (a national food shop, a butcher, a deli): the user goes there
+    /// for a change.
+    pub special: bool,
     /// Not on the last lists: a few of its products to get to know it.
     pub to_try: bool,
     pub items: Vec<Item>,
+}
+
+impl Store {
+    /// In how many minutes it delivers at the soonest; one that doesn't say comes last.
+    fn soonest(&self) -> u32 {
+        self.eta.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse().ok()).unwrap_or(u32::MAX)
+    }
+}
+
+/// The main store first: it has the most products.
+fn sort(stores: &mut [Store]) {
+    stores.sort_by_key(|s| (s.to_try, std::cmp::Reverse(s.items.len())));
+    sort_others(stores);
+}
+
+/// After the main store the special shops, then the everyday stores: of both kinds the soonest
+/// first and those closed now last.
+fn sort_others(stores: &mut [Store]) {
+    if let Some((_, others)) = stores.split_first_mut() {
+        others.sort_by(|a, b| (!a.special, a.closed, a.soonest()).cmp(&(!b.special, b.closed, b.soonest())).then(a.km.total_cmp(&b.km)));
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -263,7 +340,7 @@ pub struct GroceryList {
     /// The brand name of the delivery service.
     pub service: String,
     pub groups: Vec<Group>,
-    /// The main store first, the one to try last.
+    /// In the order of `sort`: the main store first.
     pub stores: Vec<Store>,
     /// Foods left out because they were at home.
     pub skipped: Vec<String>,
@@ -327,6 +404,8 @@ pub struct Draft {
     pub excluded: Vec<Excluded>,
     pub groups: Vec<DraftGroup>,
     #[serde(default)]
+    pub stores: Vec<DraftStore>,
+    #[serde(default)]
     pub store_to_try: Option<String>,
     /// The list on the screen with something changed, not a new one.
     #[serde(default)]
@@ -338,6 +417,15 @@ pub struct Excluded {
     #[serde(default)]
     pub diet_says: String,
     pub foods: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct DraftStore {
+    pub slug: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub special: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -371,6 +459,13 @@ pub fn has(foods: &[String], name: &str) -> bool {
     foods.iter().any(|f| same(f, name))
 }
 
+/// A short name as it stands on the screens: some languages make the agent write foods in lower case.
+fn label(s: &str, max: usize) -> String {
+    let name = short(s, max);
+    let mut letters = name.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 /// Whether a food is one of a kind: "Baby spinach" is "spinach", "Eggplant" isn't "egg" and
 /// "Lamb's lettuce" isn't "lamb".
 fn is_a(name: &str, kind: &str) -> bool {
@@ -392,12 +487,34 @@ impl GroceryList {
             lacks.push(tr!("mcp_meals_too_few_stores", products = STORE_ITEMS, count = count, min = min));
         }
         if let Some(main) = self.stores.first() {
-            let groups: Vec<&str> = self.groups.iter().filter(|g| main.items.iter().all(|i| i.group != g.name)).map(|g| g.name.as_str()).collect();
+            let groups = self.not_in(main);
             if !groups.is_empty() {
                 lacks.push(tr!("mcp_meals_the_main_store_has_nothing", store = main.slug, groups = groups.join(", ")));
             }
         }
         lacks
+    }
+
+    /// The food groups a store has nothing of.
+    fn not_in(&self, store: &Store) -> Vec<&str> {
+        self.groups.iter().filter(|g| store.items.iter().all(|i| i.group != g.name)).map(|g| g.name.as_str()).collect()
+    }
+
+    /// Whether one order in the main store is enough for the diet.
+    pub fn covers_diet(&self) -> bool {
+        self.stores.first().is_some_and(|main| self.not_in(main).is_empty())
+    }
+
+    /// Brings the delivery times, what is closed and the order up to date: the list is days old,
+    /// `venues` are the stores that deliver now. One that isn't there any more counts as closed.
+    pub fn refresh(&mut self, venues: &[Venue]) {
+        for s in &mut self.stores {
+            match venues.iter().find(|v| v.slug == s.slug) {
+                Some(v) => (s.km, s.eta, s.closed) = (v.km, v.eta.clone(), v.closed),
+                None => s.closed = true,
+            }
+        }
+        sort_others(&mut self.stores);
     }
 
     fn past(&self) -> Past {
@@ -424,9 +541,9 @@ impl Groceries {
         let (mut groups, mut stores, mut bad) = (Vec::<Group>::new(), Vec::<Store>::new(), Vec::<String>::new());
         let mut names = Vec::<String>::new();
         for g in draft.groups {
-            let group = short(&g.name, 40);
+            let group = label(&g.name, 40);
             for it in g.items {
-                let name = short(&it.name, 40);
+                let name = label(&it.name, 40);
                 let product_twice = stores.iter().any(|s| s.slug == it.store && s.items.iter().any(|i| i.pack.id == it.id));
                 if product_twice || has(&names, &name) {
                     bad.push(tr!("mcp_meals_is_on_the_list_twice", name = name));
@@ -466,6 +583,11 @@ impl Groceries {
         if names.len() > MAX_ITEMS {
             bad.push(tr!("mcp_meals_too_many_products", count = names.len(), max = MAX_ITEMS));
         }
+        for s in &mut stores {
+            if let Some(said) = draft.stores.iter().find(|d| d.slug == s.slug) {
+                (s.kind, s.special) = (label(&said.kind, 28), said.special);
+            }
+        }
         if let Some(slug) = draft.store_to_try.filter(|s| !s.trim().is_empty()) {
             let before = if draft.change { self.past.clone() } else { self.recent() };
             if before.iter().any(|p| p.stores.contains(&slug)) {
@@ -483,7 +605,7 @@ impl Groceries {
         if let [only] = &mut stores[..] {
             only.to_try = false;
         }
-        stores.sort_by_key(|s| (s.to_try, std::cmp::Reverse(s.items.len())));
+        sort(&mut stores);
         Ok((groups, stores))
     }
 
@@ -691,9 +813,9 @@ pub struct Lines {
     pub title: String,
     /// When it was made and when the next one comes.
     pub note: String,
-    /// "New: Kale, Raspberries, Almonds, Oats +6".
+    /// "New: Kale, Raspberries, Almonds, Oats +6", for the notification only.
+    #[serde(skip)]
     pub new: String,
-    pub season: String,
     pub skipped: String,
     /// "Couldn’t make the list · Thu 17 Dec, 18:40": the last run gave none.
     pub failed: String,
@@ -738,7 +860,6 @@ pub fn lines(cfg: &Config, day: &DayState, g: &Groceries) -> Lines {
             None => tr!("meals_made", made = made),
         },
         new: said(some_names(list.items().filter(|i| i.new).map(|i| &i.name)), |names| tr!("meals_new_names", names = names)),
-        season: said(some_names(list.items().filter(|i| i.season).map(|i| &i.name)), |names| tr!("meals_in_season_now", names = names)),
         skipped: said(some_names(list.skipped.iter()), |names| tr!("meals_skipped_already_at_home", names = names)),
         failed,
     }
@@ -751,24 +872,30 @@ pub fn lines(cfg: &Config, day: &DayState, g: &Groceries) -> Lines {
 /// list as the products of stores and would leave out its days and the amounts.
 pub fn for_phone(g: &Groceries, lines: &Lines) -> Value {
     let list = g.shown().unwrap_or_default();
-    let dish = |s: &Store, i: &Item| {
-        let mut dish = json!({
+    // A push is small: what isn't there isn't said.
+    let brief = |mut v: Value| {
+        v.as_object_mut().unwrap().retain(|_, v| *v != json!(false) && *v != json!(""));
+        v
+    };
+    let dish = |i: &Item| {
+        brief(json!({
             "name": i.name, "amount": i.amount, "title": i.pack.title, "why": format!("×{} · {}", i.amount, i.pack.title),
             "price": i.pack.price, "currency": i.pack.currency, "by_weight": i.pack.by_weight, "url": i.pack.url, "image": i.pack.image, "group": i.group,
-            // Everything from a store to try is new.
-            "new": i.new && !s.to_try, "pin": has(&g.pins, &i.name), "have": has(&g.have, &i.name), "another": !i.others.is_empty()
-        });
-        // A push is small: what isn't there isn't said.
-        dish.as_object_mut().unwrap().retain(|_, v| *v != json!(false) && *v != json!(""));
-        dish
+            "season": i.season, "pin": has(&g.pins, &i.name), "have": has(&g.have, &i.name), "another": !i.others.is_empty()
+        }))
     };
     let venues: Vec<Value> = list
         .stores
         .iter()
-        .map(|s| json!({ "name": s.name, "store": true, "to_try": s.to_try, "url": s.url, "km": s.km, "eta": s.eta, "image": s.image, "dishes": s.items.iter().map(|i| dish(s, i)).collect::<Vec<_>>() }))
+        .map(|s| {
+            brief(json!({
+                "name": s.name, "store": true, "kind": s.kind, "special": s.special, "to_try": s.to_try, "url": s.url, "km": s.km, "eta": s.eta, "image": s.image,
+                "dishes": s.items.iter().map(dish).collect::<Vec<_>>()
+            }))
+        })
         .collect();
     let mut out = json!({
-        "at": list.at, "service": list.service, "meal": lines.title, "groups": list.groups, "venues": venues,
+        "at": list.at, "service": list.service, "meal": lines.title, "groups": list.groups, "venues": venues, "covers_diet": list.covers_diet(),
         "failed_at": g.failed.as_ref().map(|f| f.at), "failed_text": g.failed.as_ref().map(|f| &f.text),
         // Why one more food can't be on every list, once it can't.
         "pins_full": if g.pins.len() < MAX_PINS { String::new() } else { tr!("meals_at_most_on_every_list", max = MAX_PINS) }
@@ -778,16 +905,19 @@ pub fn for_phone(g: &Groceries, lines: &Lines) -> Value {
 }
 
 /// The push for the iPhone: what the notification shows, and the list for a web app opened after
-/// the relay has forgotten it (12 h). It has no pictures and links there, a long one no prices
-/// either, and it is left out if it still doesn't fit one push.
+/// the relay has forgotten it (12 h). It has no pictures and links of products there, a long one no
+/// prices, names in the store and links either, and it is left out if it still doesn't fit one push.
 pub fn push_payload(body: &str, mut list: Value) -> String {
     let mut push = json!({ "title": list["title"], "body": body, "tag": "meals" });
     list.as_object_mut().into_iter().for_each(|l| l.retain(|k, _| k != "groups" && k != "meal"));
-    for left_out in [&["image", "url", "why"][..], &["price", "currency", "by_weight"], &["group"], &["another"], &["title"]] {
-        for venue in list["venues"].as_array_mut().into_iter().flatten() {
-            venue["image"] = json!("");
+    let steps: [(&[&str], &[&str]); 6] =
+        [(&["image", "store"], &["image", "url", "why"]), (&[], &["price", "currency", "by_weight"]), (&[], &["group"]), (&[], &["another"]), (&[], &["title"]), (&["url", "km"], &[])];
+    for (of_store, of_product) in steps {
+        for venue in list["venues"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            venue.retain(|k, _| !of_store.contains(&k.as_str()));
             for dish in venue["dishes"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
-                dish.retain(|k, _| !left_out.contains(&k.as_str()));
+                // One of each is the rule: only more is said.
+                dish.retain(|k, v| !of_product.contains(&k.as_str()) && !(k == "amount" && *v == json!(1)));
             }
         }
         push["list"] = list.clone();
@@ -802,10 +932,14 @@ pub fn push_payload(body: &str, mut list: Value) -> String {
 // ---- the agent ----
 
 /// Why there is no list when the agent ended without one; what it printed goes under "Details".
-/// A retired model comes back as a raw API 404; that is said in words.
+/// What Claude Code prints about itself, and a raw API 404 of a retired model, are said in words.
 pub fn agent_gave_up(output: &str) -> &'static str {
     if output.contains("not_found_error") && output.contains("model") {
         tr("meals_claudes_model_is_no_longer_available")
+    } else if output.contains("unknown option '--tools'") {
+        tr("meals_this_claude_code_is_too_old")
+    } else if output.contains("Please run /login") {
+        tr("meals_claude_code_isnt_logged_in")
     } else {
         tr("meals_the_agent_ended_without_a_list")
     }
@@ -832,7 +966,7 @@ pub fn agent_prompt(today: NaiveDate, (from, to): (NaiveDate, NaiveDate), lang: 
          2) Before you search, write down the foods the diet rules out or doesn't want on their own, of a kind of food every one, not only the example: \
          that is `excluded` when you save, and you don't search for any of them. Turn the rest of the diet into food groups, the ones it asks for most often first. The list is from at least {MIN_STORES} stores (all of them where fewer deliver), each worth an order of its own: \
          the user chooses where to buy this time. The main store alone has what these days need: every food group, about {products} products. \
-         Each of the others has 4-5 products, never fewer than {STORE_ITEMS}, of two food groups or more unless it sells one kind of food. \
+         Each of the others has 3-4 products, never fewer than {STORE_ITEMS}, of two food groups or more unless it sells one kind of food. \
          A food is on the list once, so every store brings something else; at most {MAX_ITEMS} products in all. \
          Amounts last one person until {to}: buy more of a product before you add another one.\n\
          3) Every list is different. These rules come after the diet; where they can't all be kept, an earlier one wins, and repeating a food is better than leaving a group empty. \
@@ -846,21 +980,22 @@ pub fn agent_prompt(today: NaiveDate, (from, to): (NaiveDate, NaiveDate), lang: 
          f) The best foods for the diet come back on every second or third list. \
          g) Of foods that fit as well as each other take the fresh produce that is in season there this month, and mark it in_season. \
          Call a food what the earlier lists call it.\n\
-         4) food_search without arguments lists the stores. The main store is close, with a wide choice, and another one than most of the current list came from \
+         4) food_search without arguments lists the stores. The main store is one of the first there, with a wide choice, and another one than most of the current list came from \
          when it has about as much of what you need. The others are different kinds of shops, never two branches of one chain, and none of them is on the current list while enough other shops have what fits. \
          One of these is a store to try: none of recent_stores and no other branch of a chain that is there. \
          Take a shop with a range of its own (see its name and tags) and search it for what such a shop is known for. \
          When a store has too little that fits, take another one. After two shops to try with too little take the one with the most votes of all that are left, a supermarket too; \
          if that one is no use either, leave store_to_try out: a store from an older list makes up the number.\n\
          5) Find the products with food_search: one food per query, in the main language of the country the stores are in, whatever language the names come in. Name the store: \
-         about 10 searches in the main one, at least one for every food group, and 5 in each of the others; a query without a store shows which stores have a food. Send up to 10 searches in one turn. \
-         The run is cut off after 10 minutes and a list that isn't saved is lost: be done searching after about 6 turns of searches. \
+         about 10 searches in the main one, at least one for every food group, and 4 in each of the others; a query without a store shows which stores have a food. Send up to 10 searches in one turn. \
+         The run is cut off after 10 minutes and a list that isn't saved is lost: be done searching after about 8 turns of searches. \
          Take packs one person can eat up, none whose description says it expires before {to}. For each product also note the other packs of the same food the search showed in the same store (another brand, organic), up to 3, \
          of about the same size, so that the name and the amount still hold: the user can swap the product for them. None only when there is none.\n\
          6) Before saving, check every product and the packs in `others` against `excluded` and every other rule of the diet, and drop the ones that break any (foods of on_every_list stay). \
          Then check that the main store alone has a food of every group on the list, count the stores and their products and what 3 d) and e) say, \
          and search, swap or add foods until all of it holds.\n\
-         7) Call set_shopping_list, with what the stores call a food translated into the user's language (\"{lang}\"). \
+         7) Call set_shopping_list, with what the stores call a food translated into the user's language (\"{lang}\"), \
+         and in `stores` what kind of shop each of them is. \
          If it refuses, fix what it says and call it again. Once the list is saved, act on the answer: put right what it `lacks`, \
          compare the foods with the diet as `look_again` asks, and add foods that are `missing` if a store sells them. If something has to change, save the whole list again: it takes the place of the first. Then stop."
     )
@@ -947,8 +1082,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_for_a_service_the_app_knows() {
+        let mut m = Meals { agent: "api".into(), provider: "nobody".into(), ..Meals::default() };
+        m.normalize();
+        assert_eq!((m.agent.as_str(), m.provider.as_str()), ("api", "anthropic"));
+        m.provider = OWN_SERVICE.into();
+        m.models = [("openai", "gpt"), ("other", "")].map(|(id, model)| (id.to_owned(), model.to_owned())).into();
+        m.normalize();
+        assert_eq!((m.provider.as_str(), m.models.into_iter().collect::<Vec<_>>()), ("other", vec![("openai".into(), "gpt".into())]));
+    }
+
+    #[test]
     fn known_and_near_stores_come_first_and_branches_last() {
-        let v = |name: &str, km: f64, votes: i64| Venue { slug: String::new(), name: name.into(), km, eta: String::new(), votes, tags: vec![], url: String::new(), currency: String::new(), image: String::new() };
+        let v = |name: &str, km: f64, votes: i64| Venue { slug: String::new(), name: name.into(), km, eta: String::new(), closed: false, votes, tags: vec![], url: String::new(), currency: String::new(), image: String::new() };
         let all = [v("Albert Centre", 0.4, 100), v("Corner", 0.5, 3), v("albert West", 3.0, 200), v("Tesco", 1.0, 900)];
         assert_eq!(best_stores(&all).iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Tesco", "Albert Centre", "Corner", "albert West"]);
         let many: Vec<Venue> = (0..70).map(|n| v(&format!("Shop{n}"), 1.0, n)).collect();
@@ -1144,12 +1290,16 @@ mod tests {
 
         // Every problem at once.
         let e = check(&g, draft(&[("Kale", "a", "1"), ("kale", "a", "2"), ("Sardines", "a", "3"), ("Olive oil", "a", "4"), ("Oats", "nowhere", "5"), ("Rice", "a", "99")])).unwrap_err();
-        for name in ["kale", "Sardines", "Olive oil", "nowhere", "99"] {
+        for name in ["Kale", "Sardines", "Olive oil", "nowhere", "99"] {
             assert!(e.contains(name), "{name}: {e}");
         }
         assert!(check(&g, draft(&[])).is_err());
-        let names: Vec<String> = (0..31).map(|n| format!("food {n}")).collect();
-        assert!(check(&g, draft(&names.iter().map(|n| (n.as_str(), "a", "1")).collect::<Vec<_>>())).unwrap_err().contains("Продуктов: 31"), "too long");
+        let names: Vec<String> = (0..=MAX_ITEMS).map(|n| format!("food {n}")).collect();
+        assert!(check(&g, draft(&names.iter().map(|n| (n.as_str(), "a", "1")).collect::<Vec<_>>())).unwrap_err().contains("Продуктов: 47"), "too long");
+        // What the agent says of a store; one it says nothing of is an everyday one.
+        let kinds = vec![DraftStore { slug: "b".into(), kind: "  fish\n shop ".into(), special: true }, DraftStore { slug: "gone".into(), ..DraftStore::default() }];
+        let (_, stores) = check(&g, Draft { stores: kinds, ..draft(&[("Kale", "a", "1"), ("Eggs", "a", "2"), ("Herring", "b", "3")]) }).unwrap();
+        assert_eq!(stores.iter().map(|s| (s.kind.as_str(), s.special)).collect::<Vec<_>>(), [("", false), ("Fish shop", true)]);
         // A store to try needs products and must not be on a recent list.
         let to_try = |g: &Groceries, slug: &str| check(g, Draft { store_to_try: Some(slug.into()), ..draft(&[("Kale", "a", "1"), ("Tempeh", "b", "3")]) });
         assert!(to_try(&g, "b").is_ok() && to_try(&g, "c").is_err());
@@ -1185,8 +1335,37 @@ mod tests {
         // Two products aren't worth an order.
         let three = list(&[(3, 1), (3, 0), (0, 3), (1, 1)]);
         assert_eq!(three.lacks(3), [""; 0], "where only three deliver");
-        assert!(three.lacks(40).concat().contains("не меньше 3 продуктов: 3, а нужно не меньше 5"));
-        assert!(list(&[(4, 0), (0, 3), (3, 0)]).lacks(3).concat().contains("a, нет ничего из групп: Рыба"));
+        assert!(three.lacks(40).concat().contains("не меньше 3 продуктов: 3, а нужно не меньше 10"));
+        let no_fish = list(&[(4, 0), (0, 3), (3, 0)]);
+        assert!(no_fish.lacks(3).concat().contains("a, нет ничего из групп: Рыба"));
+        assert!(three.covers_diet() && !no_fish.covers_diet() && !GroceryList::default().covers_diet());
+    }
+
+    #[test]
+    fn special_shops_come_after_the_main_store_and_the_soonest_first() {
+        let store = |slug: &str, products: usize, eta: &str, special: bool| Store { slug: slug.into(), eta: eta.into(), special, km: 1.0, items: vec![Item::default(); products], ..Store::default() };
+        let slugs = |stores: &[Store]| stores.iter().map(|s| s.slug.clone()).collect::<Vec<_>>().join(" ");
+        let mut stores = vec![
+            store("penny", 3, "45-55", false),
+            store("minimarket", 3, "15-25", false),
+            Store { to_try: true, ..store("fish", 9, "40-50", true) },
+            store("silent", 3, "", false),
+            store("billa", 8, "85-95", false),
+            store("korean", 3, "20-30", true),
+            Store { km: 0.4, ..store("near", 3, "45-55", false) },
+        ];
+        sort(&mut stores);
+        assert_eq!(slugs(&stores), "billa korean fish minimarket near penny silent");
+
+        // Hours later: other times, one is closed and one is gone. The main store stays on top,
+        // however many of its products the user has refused.
+        let mut list = GroceryList { stores, ..GroceryList::default() };
+        list.stores[0].items.truncate(1);
+        let venue = |slug: &str, eta: &str, closed: bool| Venue { slug: slug.into(), name: String::new(), km: 2.0, eta: eta.into(), closed, votes: 0, tags: vec![], url: String::new(), currency: String::new(), image: String::new() };
+        list.refresh(&[venue("billa", "30-40", true), venue("korean", "60-70", false), venue("fish", "25-35", false), venue("minimarket", "15-25", true), venue("near", "50-60", false), venue("silent", "35-45", false)]);
+        assert_eq!(slugs(&list.stores), "billa fish korean silent near minimarket penny");
+        assert_eq!(list.stores.iter().filter(|s| s.closed).count(), 3);
+        assert_eq!((list.stores[1].eta.as_str(), list.stores[1].km), ("25-35", 2.0));
     }
 
     #[test]
@@ -1205,7 +1384,7 @@ mod tests {
         g.put(list_to("2026-12-14", &["a", "b", "c", "d", "e", "f"]), Some(date("2026-12-14")));
         g.put(list(&["1", "2", "3", "4", "5", "6"]), Some(date("2026-12-14")));
         let l = lines(&c, &day, &g);
-        assert_eq!((l.new.as_str(), l.season.as_str()), ("Новое: 1, 2, 3, 4 +2", ""));
+        assert_eq!(l.new, "Новое: 1, 2, 3, 4 +2");
         assert_eq!(news(&g, &l), l.new);
         assert_eq!(news(&g, &Lines::default()), "1, 2, 3, 4 +2");
         assert!(l.title.contains("вт 15 – чт 17 дек"));
@@ -1213,10 +1392,12 @@ mod tests {
     }
 
     #[test]
-    fn a_retired_model_is_said_in_words() {
+    fn what_claude_code_ends_with_is_said_in_words() {
         let raw = r#"API Error 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-4-5-20250929"}}"#;
         assert_eq!(agent_gave_up(raw), "Модель Claude больше недоступна. Обновите Claude Code и попробуйте ещё раз.");
         assert_ne!(agent_gave_up("stopped"), agent_gave_up(raw));
+        assert!(agent_gave_up("error: unknown option '--tools'").contains("claude update"));
+        assert!(agent_gave_up("Not logged in · Please run /login").contains("API-ключ"));
     }
 
     #[test]
@@ -1225,7 +1406,7 @@ mod tests {
         assert!(!p.contains("leafy greens") && !p.contains("eggs"), "{p}");
         assert!(p.contains("excludes or limits wins over what it recommends"));
         assert!(p.contains("from 2026-12-15 to 2026-12-17 (3 days") && p.contains("the code \"en\""), "{p}");
-        assert!(p.contains("at least 5 stores") && p.contains("never fewer than 3"), "{p}");
+        assert!(p.contains("at least 10 stores") && p.contains("never fewer than 3"), "{p}");
         assert!(!p.contains("restaurant") && !p.contains("  "), "{p}");
     }
 
@@ -1250,7 +1431,7 @@ mod tests {
         g.mark("Продукт 0", Mark::Have, true).unwrap();
         let v = for_phone(&g, &lines(&c, &day, &g));
         let dish = &v["venues"][0]["dishes"][0];
-        assert_eq!((&dish["pin"], &dish["have"], dish.get("new")), (&json!(true), &json!(true), None));
+        assert_eq!((&dish["pin"], &dish["have"], dish.get("season")), (&json!(true), &json!(true), None));
         // The web app from before the shopping list shows these.
         assert_eq!((&v["venues"][0]["store"], &dish["why"], &v["meal"]), (&json!(true), &json!("×1 · Kadeřávek čerstvý 200 g"), &v["title"]));
 
@@ -1261,18 +1442,26 @@ mod tests {
         let dishes = push["list"]["venues"][0]["dishes"].as_array().unwrap();
         assert_eq!((dishes.len(), &dishes[14]["title"]), (15, &json!("Kadeřávek čerstvý 200 g")));
 
-        // The longest list, from six stores, still comes with its foods and amounts.
+        // A list from ten stores still comes with its foods, amounts and kinds of shops; where that
+        // is short enough, with links to the stores too.
         let l = g.list.as_mut().unwrap();
         let (mut store, mut item) = (l.stores[0].clone(), l.stores[0].items[0].clone());
-        (store.name, store.url, store.eta) = ("Супермаркет на Виноградах".into(), format!("https://wolt.com/en/cze/prague/venue/{}", "x".repeat(24)), "40-50".into());
-        item.name = "Брюссельская капуста".into();
-        store.items = vec![item; MAX_ITEMS / 6];
-        l.stores = vec![store; 6];
-        let out = push_payload("body", for_phone(&g, &lines(&c, &day, &g)));
-        assert!(out.len() <= MAX_PLAINTEXT, "{}", out.len());
-        let push: Value = serde_json::from_str(&out).unwrap();
-        let venue = &push["list"]["venues"][5];
-        assert_eq!((venue["dishes"].as_array().unwrap().len(), &venue["dishes"][4]["name"], &venue["dishes"][4]["amount"]), (5, &json!("Брюссельская капуста"), &json!(1)));
+        (store.name, store.url, store.eta) = ("Wolt Market Holešovice".into(), format!("https://wolt.com/en/cze/prague/venue/{}", "x".repeat(24)), "40-50".into());
+        (store.kind, store.special) = ("Супермаркет".into(), true);
+        let mut push_of = |name: &str| {
+            item.name = name.into();
+            store.items = vec![item.clone(); 4];
+            store.items[3].amount = 2;
+            g.list.as_mut().unwrap().stores = vec![store.clone(); MIN_STORES];
+            let out = push_payload("body", for_phone(&g, &lines(&c, &day, &g)));
+            assert!(out.len() <= MAX_PLAINTEXT, "{}", out.len());
+            serde_json::from_str::<Value>(&out).unwrap()["list"]["venues"][9].clone()
+        };
+        let venue = push_of("Чечевица");
+        assert_eq!((&venue["dishes"][3]["name"], &venue["dishes"][3]["amount"], venue["dishes"][0].get("amount")), (&json!("Чечевица"), &json!(2), None));
+        assert!(venue["url"].is_string() && venue["kind"] == json!("Супермаркет") && venue["special"] == json!(true), "{venue}");
+        let venue = push_of("Брюссельская капуста");
+        assert_eq!((venue["dishes"].as_array().unwrap().len(), venue.get("url"), &venue["name"]), (4, None, &json!("Wolt Market Holešovice")));
 
         for i in g.list.as_mut().unwrap().stores.iter_mut().flat_map(|s| &mut s.items) {
             i.name = "Название продукта".repeat(12);

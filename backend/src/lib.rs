@@ -3,6 +3,8 @@
 //! show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`iphone`]) for
 //! what the user does.
 
+mod agent;
+mod api_key;
 pub mod app;
 pub mod blocker;
 #[cfg(target_os = "linux")]

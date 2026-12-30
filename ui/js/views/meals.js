@@ -32,8 +32,18 @@ function money(minor, currency) {
 const plainName = (name) => name.toLowerCase().replaceAll('ё', 'е').replace(/[^\p{L}\p{N}]/gu, '');
 const has = (foods, name) => foods.some((f) => plainName(f) === plainName(name));
 
-/** An icon and a line that wraps beside it. */
-const iconLine = (name, text, cls = '') => (text ? `<div class="about ${cls}">${icon(name, 's18')}<span>${esc(text)}</span></div>` : '');
+/** The no-break space keeps a dot off the start of a line. */
+const facts = (...parts) => parts.filter(Boolean).join('\u00a0· ');
+const priceOf = ({ price, currency, by_weight }) => (by_weight ? tr('meals_per_kg', { price: money(price, currency) }) : money(price, currency));
+const timeOf = ({ closed, eta }) => (closed ? tr('meals_closed_now') : eta ? tr('meals_eta_min', { eta: eta.replace('-', '–') }) : '');
+/** For sorting: the soonest first, then the ones without a time, then the closed ones. */
+const wait = ({ closed, eta }) => (closed ? 1e6 : 0) + (parseInt(eta, 10) || 1e5);
+
+const nameOf = ({ name, amount }) => `${esc(name)}${amount > 1 ? ` <span class="times">×${amount}</span>` : ''}`;
+const shot = ({ pack, season }) => `<span class="shot">${pack.image ? `<img src="${esc(pack.image)}" alt="" loading="lazy">` : ''}${season ? icon('eco') : ''}</span>`;
+const picOf = ({ image }) => (image ? `<img class="pic" src="${esc(image)}" alt="" loading="lazy">` : `<span class="pic">${icon('cart')}</span>`);
+const storeName = ({ name, to_try }) => `<b><span>${esc(name)}</span>${to_try ? `<span class="tag">${tr('meals_to_try')}</span>` : ''}</b>`;
+const openStore = ({ name, url }, look) => `<button class="btn ${look} interactive" data-open="${esc(url)}" aria-label="${tr('meals_open_store')}: ${esc(name)}">${icon('open')}${tr('meals_open_store')}</button>`;
 
 /** A selector that finds "the same" control after a redraw. */
 const keyOf = (el) => (el.id ? `#${el.id}` : [...el.attributes].filter((a) => a.name.startsWith('data-'))
@@ -59,33 +69,40 @@ function patch(el, next) {
   now.slice(want.length).forEach((a) => a.remove());
 }
 
-/** What is typed and not saved yet, by the field's id: an unsaved diet waits here while another
- *  screen shows. */
+/** What is typed and not saved yet, by the field's id, and the AI service just picked (`provider`):
+ *  an unsaved diet waits here while another screen shows. */
 const typed = {};
 
 export function mountMeals(root, ctx) {
   let cfg = null;
   let st = null;
   let tab = null;
+  let opened = null; // the store whose details show
   let details = false; // what the agent printed before it failed shows
   let asking = false;
   let finding = false;
   let menuOpen = false;
+  const checking = new Set(); // the AI services that are looking at a key
+  // A key typed and left unsaved doesn't outlive the screen.
+  delete typed['api-key'];
 
-  root.innerHTML = `<div class="readable" id="meals"></div>`;
+  root.innerHTML = `<div id="meals"></div>`;
   const box = root.querySelector('#meals');
   ctx.setActions(`<button class="btn tonal interactive" data-top="new-list" disabled>${icon('cart')}${tr('meals_new_list')}</button>`);
   const newBtn = document.querySelector('[data-top="new-list"]');
   ctx.onAction = (e) => { if (e.target.closest('[data-top="new-list"]')) newList(); };
 
   const ready = () => cfg.meals.lat != null && cfg.meals.lon != null;
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const unsavedDiet = () => typed.diet != null && typed.diet !== cfg.meals.diet;
+  /** The AI service on the screen: a picked one shows at once, the config has it a moment later. */
+  const aiService = () => typed.provider ?? cfg.meals.provider;
 
   /** The agent is at work, or its last run failed. */
   function statusCard() {
     if (st.running) {
       return `<div class="surface"><div class="setting"><span class="badge spin">${icon('refresh')}</span>
-        <div class="grow"><div class="t">${tr('meals_the_agent_is_making_a_new_list')}</div><div class="d">${tr('meals_usually_1_3_minutes_10_at')}</div></div></div></div>`;
+        <div class="grow"><div class="t">${tr('meals_the_agent_is_making_a_new_list')}</div><div class="d">${tr('meals_usually_2_4_minutes_10_at')}</div></div></div></div>`;
     }
     const f = st.failed;
     return `<div class="surface"><div class="setting fold"><span class="badge">${icon('warning')}</span>
@@ -104,49 +121,70 @@ export function mountMeals(root, ctx) {
       return status + (running ? '' : `<div class="surface"><div class="setting fold"><div class="grow"><div class="d">${esc(hint)}</div></div>
         ${ready() ? '' : `<button class="btn tonal interactive" data-tab="settings">${icon('settings')}${tr('main_settings')}</button>`}</div></div>`);
     }
-    return `${status}<section class="section"><h2>${esc(lines.title)}</h2>
-      <p class="section-d">${esc(lines.note)}<br>${esc(tr('meals_press_a_product_to_open_it', { service: list.service }))}${list.stores.length > 1 ? ` ${esc(tr('meals_choose_where_to_buy_the'))}` : ''}</p>
-      ${iconLine('history', lines.new)}${iconLine('eco', lines.season)}${iconLine('home', lines.skipped, 'quiet')}
-      ${list.stores.map(storeCard).join('')}</section>`;
+    return `${status}<div class="groceries">${tab === 'foods' ? byFood() : byStore()}${lines.skipped ? `<p class="last">${esc(lines.skipped)}</p>` : ''}</div>`;
   }
 
-  /** The main store's products stand under what the diet asks for; the others' name it themselves,
-   *  and the store to try has an outline instead of a fill. */
-  function storeCard(store, i) {
-    const main = i === 0 && !store.to_try;
-    const title = store.to_try ? tr('meals_a_store_to_try', { store: store.name }) : store.name;
-    const km = dec(Math.round(store.km * 10) / 10);
-    const facts = store.eta ? tr('meals_km_min', { km, eta: store.eta }) : tr('meals_km_away', { km });
-    const rows = (items) => items.map((item) => product(item, store, main)).join('');
-    const groups = () => st.list.groups.map((g) => {
-      const items = store.items.filter((item) => item.group === g.name);
-      return items.length ? `<h3 class="food-group"><b>${esc(g.name)}</b>${g.why ? ` · ${esc(g.why)}` : ''}</h3>${rows(items)}` : '';
+  /** The stores come in the order they are shown in: the main one, the special shops, the others. */
+  function byStore() {
+    const [main, ...others] = st.list.stores;
+    const open = st.list.stores.find((store) => store.slug === opened);
+    const card = (store) => (store === open ? openedStore(store) : store === main ? mainStore(store, !open) : storeRow(store));
+    const part = (title, about, stores) => (stores.length ? `<section><h3 class="why"><b>${title}</b> · ${about}</h3>
+      <div class="surface">${stores.map(card).join('')}</div></section>` : '');
+    return (st.covers_diet ? part(tr('meals_all_in_one_order'), tr('meals_covers_the_whole_diet'), [main])
+      : part(tr('meals_the_main_store'), tr('meals_most_of_the_diet_in_one'), main ? [main] : []))
+      + part(tr('meals_special_shops'), tr('meals_for_a_change_soonest_first'), others.filter((store) => store.special))
+      + part(tr('meals_everyday_stores'), tr('meals_a_small_order_soonest_first'), others.filter((store) => !store.special));
+  }
+
+  /** The same products by what the diet asks for. */
+  function byFood() {
+    const stores = [...st.list.stores].sort((a, b) => wait(a) - wait(b));
+    return st.list.groups.map((group) => {
+      const foods = stores.flatMap((store) => store.items.filter((item) => item.group === group.name)
+        .map((item) => product(item, 'food', `<span><b>${nameOf(item)}</b><small>${esc(store.name)}</small><small class="tnum">${esc(timeOf(store))}</small></span>`)));
+      return foods.length ? `<section class="kinds"><div><h3>${esc(group.name)}</h3><p>${esc(group.why)}</p></div>
+        <div class="surface"><div class="foods">${foods.join('')}</div></div></section>` : '';
     }).join('');
-    return `<div class="surface store${store.to_try ? ' to-try' : ''}">
-        <div class="setting fold">${store.image ? `<img class="photo" src="${esc(store.image)}" alt="" loading="lazy">` : `<span class="badge">${icon('cart')}</span>`}
-          <div class="grow"><div class="t">${esc(title)}</div><div class="d">${esc(facts)}${main ? ` · ${tr('meals_main_store')}` : ''}</div></div>
-          <button class="btn text interactive" data-open="${esc(store.url)}" aria-label="${tr('meals_open_store')}: ${esc(store.name)}">${icon('open')}${tr('meals_open_store')}</button></div>
-        ${main ? groups() : rows(store.items)}</div>`;
   }
 
-  function product({ name, group, amount, new: isNew, pack }, store, grouped) {
+  /** A photo and a name; a press opens the product where it is sold. */
+  const product = (item, cls, text = `<span class="name">${nameOf(item)}</span>`) => `<button class="${cls} interactive${has(st.have, item.name) ? ' have' : ''}" data-open="${esc(item.pack.url)}"
+      data-tip="${esc(facts(item.pack.title, priceOf(item.pack), item.season && tr('meals_in_season')))}">${shot(item)}${text}</button>`;
+
+  /** The store itself: a press shows its details in place. The photo and the words are for narrow windows. */
+  const who = (store) => `<button class="who interactive" data-pick="${esc(store.slug)}" aria-expanded="false">${picOf(store)}${storeName(store)}
+      <span class="tnum">${esc(timeOf(store))}<span class="kind">${timeOf(store) && store.kind ? ' · ' : ''}${esc(store.kind)}</span></span>${words(store)}</button>`;
+  const words = (store) => `<span class="words">${store.items.map(nameOf).join(', ')}</span>`;
+  /** Beside a store's own button the chevron is for the mouse; alone it is also the keyboard's stop. */
+  const chevron = (store, open) => `<button class="icon-btn interactive${open ? ' up' : ''}" data-pick="${esc(store.slug)}" ${open ? 'aria-expanded="true"' : 'tabindex="-1"'} aria-label="${esc(tr('meals_details_store', { store: store.name }))}">${icon('expand_more')}</button>`;
+  const cardOf = (store, cls) => `data-store="${esc(store.slug)}" class="${cls}${store.closed ? ' closed' : ''}"`;
+
+  const mainStore = (store, bright) => `<div ${cardOf(store, 'whole')}>${who(store)}<div class="do">${openStore(store, bright ? 'filled' : 'tonal')}${chevron(store)}</div>
+      <div class="tiles">${store.items.map((item) => product(item, 'tile')).join('')}</div>${words(store)}</div>`;
+
+  const storeRow = (store) => `<div ${cardOf(store, 'line')}>${who(store)}<div class="foods">${store.items.map((item) => product(item, 'food')).join('')}</div>${chevron(store)}</div>`;
+
+  function openedStore(store) {
+    const km = tr('meals_km_away', { km: dec(Math.round(store.km * 10) / 10) }).replace(' ', '\u00a0');
+    return `<div ${cardOf(store, 'opened')}><div class="shead">${picOf(store)}<div class="who">${storeName(store)}<span class="tnum">${esc(facts(timeOf(store), km, store.kind))}</span></div>
+        ${openStore(store, 'filled')}${chevron(store, true)}</div>${store.items.map(productLine).join('')}</div>`;
+  }
+
+  function productLine(item) {
+    const { name, group, amount, season, pack } = item;
     const have = has(st.have, name);
-    // Everything from a store to try is new.
-    const tag = have ? `<span class="tag">${tr('meals_at_home')}</span>`
-      : has(st.pins, name) ? `<span class="tag">${tr('meals_every_list')}</span>`
-        : isNew && !store.to_try ? `<span class="tag new">${tr('meals_new')}</span>` : '';
-    const price = money(pack.price, pack.currency);
-    const line = [grouped ? '' : group, pack.title, pack.by_weight ? tr('meals_per_kg', { price }) : price].filter(Boolean).join(' · ');
+    const tag = have ? tr('meals_at_home') : has(st.pins, name) ? tr('meals_every_list') : season ? tr('meals_in_season') : '';
     return `<div class="product${have ? ' have' : ''}">
-        <button class="interactive" data-open="${esc(pack.url)}"><img class="photo" src="${esc(pack.image)}" alt="" loading="lazy">
-          <span class="txt"><span class="nm"><b>${esc(name)}</b>${tag}</span><span>${esc(line)}</span></span><span class="tnum">×${amount}</span></button>
+        <button class="interactive" data-open="${esc(pack.url)}">${shot(item)}
+          <span class="txt"><span class="nm"><b>${esc(name)}</b>${tag ? `<span class="tag">${tag}</span>` : ''}</span><span>${esc(facts(plainName(group) !== plainName(name) && group, pack.title, priceOf(pack)))}</span></span><span class="tnum">${amount > 1 ? `×${amount}` : ''}</span></button>
         <button class="icon-btn sm interactive" data-more="${esc(name)}" aria-label="${tr('today_more')}: ${esc(name)}">${icon('more_horiz')}</button></div>`;
   }
 
   function settingsTab() {
     const m = cfg.meals;
     const diet = typed.diet ?? m.diet;
-    const foods = (title, about, names, mark) => `<div class="setting col"><div><div class="t">${title}</div><div class="d">${about}</div></div>
+    const foods = (title, about, names, mark) => `<div class="setting col">${heading(title, about)}
             ${names.length ? `<div class="chips">${names.map((f) => `<span class="chip input removable">${esc(f)}<button class="x interactive" data-unmark="${mark}" data-food="${esc(f)}" aria-label="${tr('blocking_remove')} ${esc(f)}">${icon('close')}</button></span>`).join('')}</div>` : ''}</div>`;
     return `
       <section class="section">
@@ -169,7 +207,7 @@ export function mountMeals(root, ctx) {
           <div class="setting col"><div class="t">${tr('meals_address')}</div>
             <div class="hstack"><div class="field grow"><input id="addr" placeholder="${tr('meals_street_house_city')}" aria-label="${tr('meals_address')}"></div>
               <button class="btn tonal interactive" id="addr-find">${icon('search')}${tr('meals_find')}</button></div>
-            ${iconLine('pin', ready() ? tr('meals_found', { place: m.place || m.address }) : tr('meals_no_address_yet'), 'quiet')}</div>
+            <div class="about">${icon('pin', 's18')}<span>${ready() ? esc(tr('meals_found', { place: m.place || m.address })) : tr('meals_no_address_yet')}</span></div></div>
         </div>
       </section>
       <section class="section">
@@ -190,13 +228,13 @@ export function mountMeals(root, ctx) {
       </section>
       <section class="section">
         <h2>${tr('meals_agent')}</h2>
-        <p class="section-d">${tr('meals_clockmanage_asks_this_agent_to')}</p>
+        <p class="section-d">${tr('meals_the_agent_looks_in_the_stores')}</p>
         <div class="surface">
           <div class="setting fold"><div class="grow"><div class="t">${tr('meals_who_makes_the_list')}</div></div>
-            <div class="segmented" role="group">${[['claude', tr('meals_claude_code')], ['custom', tr('meals_custom_command')]].map(([v, l]) =>
+            <div class="segmented" role="group">${[['claude', tr('meals_claude_code')], ['api', tr('meals_api_key')], ['custom', tr('meals_custom_command')]].map(([v, l]) =>
               `<button class="interactive" data-agent="${v}" aria-pressed="${m.agent === v}">${CHECK}${l}</button>`).join('')}</div></div>
-          ${m.agent === 'custom'
-            ? `<div class="setting col"><div class="field"><input id="agent-cmd" class="mono" spellcheck="false" placeholder="codex exec --skip-git-repo-check -" aria-label="${tr('meals_custom_command')}"></div>
+          ${m.agent === 'api' ? ownModel() : m.agent === 'custom'
+            ? `<div class="setting col">${agentField('agent-cmd', tr('meals_custom_command'), 'codex exec --skip-git-repo-check -')}
                 <div class="d">${tr('meals_the_task_comes_on_stdin', { url: '<code>{mcp_url}</code>', config: '<code>{mcp_config}</code>' })}</div></div>`
             : `<div class="setting"><span class="badge">${icon(st.claude ? 'check' : 'warning')}</span><div class="grow"><div class="d">${st.claude
               ? tr('meals_found_it_runs_on_its_own', { path: `<code>${esc(st.claude)}</code>` })
@@ -205,28 +243,63 @@ export function mountMeals(root, ctx) {
       </section>`;
   }
 
-  function render() {
+  const agentField = (id, label, hint) => `<div class="field"><input id="${id}" class="mono" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}" aria-label="${label}"></div>`;
+  const heading = (title, about) => `<div class="grow"><div class="t">${title}</div><div class="d">${about}</div></div>`;
+
+  /** The language model the app asks by itself: whose it is, which one, and the user's key, which
+   *  lives only in its field until the service has accepted it. */
+  function ownModel() {
+    const { api_url } = cfg.meals;
+    const [service, saved] = st.providers.find(([p]) => p.id === aiService());
+    const checkingKey = checking.has(service.id);
+    const own = !service.name; // a service of the user's own choice
+    const chips = st.providers.map(([p]) => `<button class="chip interactive" data-provider="${p.id}" aria-pressed="${p === service}">${p === service ? CHECK : ''}${esc(p.name || tr('meals_other'))}</button>`).join('');
+    const title = tr('meals_api_key');
+    const key = saved
+      ? `<div class="setting fold">${heading(title, tr('meals_saved_it_stays_on_this', { service: esc(own ? api_url : service.name) }))}
+          <button class="btn tonal interactive" id="key-remove" ${checkingKey ? 'disabled' : ''}>${icon('delete')}${tr('meals_remove_the_key')}</button></div>`
+      : `<div class="setting col"><div class="hstack">${heading(title, own ? tr('meals_it_goes_only_to_this_address') : tr('meals_it_stays_on_this_pc', { service: esc(service.name) }))}
+            ${own ? '' : `<button class="btn text interactive" data-open="${esc(service.key_page)}">${icon('open')}${tr('meals_create_a_key')}</button>`}</div>
+          <div class="hstack"><div class="field grow"><input type="password" id="api-key" class="mono" autocomplete="off" spellcheck="false" placeholder="${tr('meals_paste_the_key_here')}" aria-label="${title}" ${checkingKey ? 'readonly' : ''}></div>
+            <button class="btn tonal interactive" id="key-save" ${checkingKey || !typed['api-key']?.trim() ? 'disabled' : ''}>${icon('check')}${checkingKey ? tr('meals_checking_the_key') : tr('meals_check_and_save')}</button></div></div>`;
+    return `<div class="setting col">${heading(tr('meals_ai_service'), tr('meals_clockmanage_makes_the_list_itself'))}
+          <div class="chips" role="group" aria-label="${tr('meals_ai_service')}">${chips}</div></div>
+        ${own ? `<div class="setting col">${heading(tr('meals_api_address'), tr('meals_any_service_that_works_like'))}${agentField('api-url', tr('meals_api_address'), 'https://api.x.ai/v1')}</div>` : ''}
+        <div class="setting col">${heading(tr('meals_model'), own ? tr('meals_its_name_as_the_service') : tr('meals_leave_it_empty_for', { model: `<code>${esc(service.model)}</code>` }))}
+          ${agentField('model', tr('meals_model'), service.model)}</div>
+        ${key}`;
+  }
+
+  /** The store `stays` keeps its place on the screen, whatever changes above it. */
+  function render(stays = opened) {
     // A row stays where its open menu hangs: what changed meanwhile shows when the menu closes.
     if (!cfg || !st || menuOpen) return;
     // Without an address there is nothing to make a list from: open on Settings. Chosen once, so
     // that saving the address doesn't switch the tab.
-    tab ??= ready() ? 'list' : 'settings';
+    tab ??= ready() ? 'stores' : 'settings';
     newBtn.disabled = asking || st.running;
     const next = document.createElement('template');
-    next.innerHTML = `<div class="plan-tabs"><div class="segmented" role="tablist">
-        ${[['list', tr('meals_shopping_list')], ['settings', tr('main_settings')]].map(([id, l]) =>
+    const settings = tab === 'settings';
+    next.innerHTML = `<div class="meals-top"><div class="segmented" role="tablist">
+        ${[['stores', tr('meals_stores')], ['foods', tr('meals_foods')], ['settings', tr('main_settings')]].map(([id, l]) =>
           `<button class="interactive" data-tab="${id}" role="tab" aria-selected="${tab === id}" aria-pressed="${tab === id}">${CHECK}${l}</button>`).join('')}
-      </div></div>
-      <div id="meals-${tab}" role="tabpanel">${tab === 'list' ? listTab() : settingsTab()}</div>`;
+      </div>${st.list && !settings ? `<div><h2>${esc(st.lines.title)}</h2><p>${esc(st.lines.note)}</p></div>` : ''}</div>
+      <div id="meals-${tab}" role="tabpanel"${settings ? ' class="readable"' : ''}>${settings ? settingsTab() : listTab()}</div>`;
     const dots = () => [...box.querySelectorAll('[data-more]')];
     const focused = document.activeElement;
     const key = box.contains(focused) && keyOf(focused);
     const at = dots().indexOf(focused);
+    const card = () => box.querySelector(`[data-store="${CSS.escape(stays || '')}"]`)?.getBoundingClientRect().top;
+    const top = card();
     patch(box, next.content);
+    root.scrollTop += card() - top || 0;
+    // At an end of the list there is nothing to scroll: it glides to its place instead of jumping.
+    const left = top - card();
+    if (Math.abs(left) > 1 && !calm()) box.animate([{ transform: `translateY(${left}px)` }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2, 0, 0, 1)' });
     const m = cfg.meals;
-    const saved = { diet: m.diet, addr: m.address, 'list-time': hm(m.list_min), 'agent-cmd': m.agent_cmd };
+    const saved = { diet: m.diet, addr: m.address, 'list-time': hm(m.list_min), 'agent-cmd': m.agent_cmd, model: m.models[aiService()], 'api-url': m.api_url };
     box.querySelectorAll('input, textarea').forEach((el) => {
-      const text = typed[el.id] ?? saved[el.id];
+      const text = typed[el.id] ?? saved[el.id] ?? '';
       if (el.value !== text) el.value = text;
     });
     // The focus follows its product; one that is gone leaves it to the next.
@@ -235,9 +308,27 @@ export function mountMeals(root, ctx) {
 
   function go(to) {
     tab = to;
+    opened = null;
     render();
     root.scrollTop = 0;
   }
+
+  /** Shows a store's details in place of its row, or puts the row back. */
+  function toggle(slug) {
+    opened = opened === slug ? null : slug;
+    render(slug);
+    const card = box.querySelector(`[data-store="${CSS.escape(slug)}"]`);
+    card.querySelector('[data-pick]').focus({ preventScroll: true });
+    // What doesn't fit below slides in.
+    if (!box.getAnimations().length) card.scrollIntoView({ block: 'nearest', behavior: calm() ? 'auto' : 'smooth' });
+  }
+
+  function onKey(e) {
+    if (!box.isConnected) document.removeEventListener('keydown', onKey);
+    // An open menu or dialog closes first.
+    else if (e.key === 'Escape' && !e.defaultPrevented && !e.target.closest('dialog') && box.querySelector('.opened')) toggle(opened);
+  }
+  document.addEventListener('keydown', onKey);
 
   /** One at a time: a save goes on top of the one before, and no older config comes after it. */
   let queue = Promise.resolve();
@@ -275,7 +366,7 @@ export function mountMeals(root, ctx) {
     }
     asking = true;
     details = false;
-    if (ready()) go('list');
+    if (ready()) go(tab === 'foods' ? tab : 'stores');
     else render();
     await run(() => call('meals_new_list'));
     asking = false;
@@ -292,11 +383,39 @@ export function mountMeals(root, ctx) {
     if (r) save((m) => { Object.assign(m, { address, place: r.label, lat: r.lat, lon: r.lon }); }, r.label, 'addr', text);
   }
 
-  /** The time and the agent's command save when the field is left or on Enter: Chromium reports a
+  /** Waits for the service to accept the key; an empty one removes the saved key. */
+  async function setKey(key) {
+    const provider = aiService();
+    if (checking.has(provider)) return;
+    checking.add(provider);
+    const url = typed['api-url']?.trim();
+    render();
+    await queue; // the key is checked with the model and at the address on the screen
+    const done = await run(() => {
+      // An address that was refused isn't saved: the key must not go to the one before it.
+      if (key && url != null && url !== cfg.meals.api_url) throw tr('meals_the_address_starts_with_https');
+      return call('meals_set_key', { provider, key });
+    });
+    checking.delete(provider);
+    if (done) {
+      // Meanwhile the key of another service may have been typed.
+      if (typed['api-key']?.trim() === key) delete typed['api-key'];
+      snack(done);
+    }
+    await refresh();
+    // The pressed button is gone or was off meanwhile. Not to "Remove the key": a second Enter would press it.
+    if (document.activeElement === document.body) (box.querySelector('#api-key') || box.querySelector('[data-provider][aria-pressed="true"]'))?.focus({ preventScroll: true });
+  }
+  const saveKey = () => { if (typed['api-key']?.trim()) setKey(typed['api-key'].trim()); };
+
+  /** The time and the agent's settings save when the field is left or on Enter: Chromium reports a
    *  time after every typed digit. */
   function commit({ id, value }) {
     if (!(id in typed)) return;
-    if (id === 'agent-cmd') save((m) => { m.agent_cmd = value.trim(); }, '', id);
+    const setting = { 'agent-cmd': 'agent_cmd', 'api-url': 'api_url' }[id];
+    if (setting) save((m) => { m[setting] = value.trim(); }, '', id);
+    const provider = aiService();
+    if (id === 'model') save((m) => { m.models[provider] = value.trim(); }, '', id);
     if (id !== 'list-time') return;
     const [h, min] = value.split(':').map(Number);
     if (value) save((m) => { m.list_min = h * 60 + min; }, '', id);
@@ -348,22 +467,31 @@ export function mountMeals(root, ctx) {
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     if (e.target.id === 'addr') findAddress();
+    else if (e.target.id === 'api-key') saveKey();
     else commit(e.target);
   });
   box.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     // Read now: by the time a queued save runs, a redraw may have made another button of this one.
-    const { tab: to, open, more: food, day, unmark, food: marked, service, agent, preset } = b.dataset;
-    // A double click opens a product once, and doesn't take off the food that moved into the place.
-    if (e.detail > 1 && (open || unmark)) return;
+    const { tab: to, open, pick, more: food, day, unmark, food: marked, service, agent, provider, preset } = b.dataset;
+    // A double click opens a product or a store once, and doesn't press what moved into the place.
+    if (e.detail > 1 && (open || pick || unmark || agent)) return;
     if (to) go(to);
     else if (open) run(() => call('open_url', { url: open }), b);
+    else if (pick) toggle(pick);
     else if (food) more(b, food);
     else if (day) save((m) => { m.list_days[day] = !m.list_days[day]; });
     else if (unmark) run(() => call('meals_mark', { name: marked, mark: unmark, on: false }));
     else if (service) save((m) => { m.service = service; });
     else if (agent) save((m) => { m.agent = agent; });
+    else if (provider && provider !== aiService()) {
+      // Another service has a model and a key of its own, to be typed at once.
+      ['model', 'api-url', 'api-key'].forEach((id) => delete typed[id]);
+      typed.provider = provider;
+      render();
+      save((m) => { m.provider = provider; }, '', 'provider');
+    }
     else if (preset) {
       typed.diet = presets().find(([id]) => id === preset)[2];
       render();
@@ -372,6 +500,8 @@ export function mountMeals(root, ctx) {
       render();
     } else if (b.id === 'again') newList();
     else if (b.id === 'addr-find') findAddress();
+    else if (b.id === 'key-save') saveKey();
+    else if (b.id === 'key-remove') setKey('');
     else if (b.id === 'diet-save') saveDiet();
     else if (b.id === 'diet-undo') {
       delete typed.diet;
@@ -394,6 +524,7 @@ export function mountMeals(root, ctx) {
   reload();
 
   return {
+    show() { call('meals_refresh'); },
     update() {},
     config: reload,
     meals: refresh,

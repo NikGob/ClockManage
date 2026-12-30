@@ -1,18 +1,16 @@
 // What the iPhone web app's pictures show, shaped as the PC sends it.
 const MIN = 60000;
 
-/** The shopping list of the mock's `meals_state` as `for_phone` in core/src/meals.rs makes it, but
- *  without the stores' photos: the mock's emoji don't fill the page's wide ones. */
-export function phoneList({ list, lines, pins, have }) {
-  const venues = list.stores.map(({ items, ...store }) => ({
-    ...store,
-    store: true,
-    image: '',
-    dishes: items.map(({ pack, others, ...item }) => ({
-      ...item, ...pack, new: item.new && !store.to_try, pin: pins.includes(item.name), have: have.includes(item.name), another: others.length > 0,
+/** The shopping list of the mock's `meals_state` as `for_phone` in core/src/meals.rs makes it. */
+export function phoneList({ list, lines, pins, have, covers_diet }) {
+  const brief = (all) => Object.fromEntries(Object.entries(all).filter(([, value]) => value !== false && value !== ''));
+  const venues = list.stores.map(({ name, kind, special, to_try, url, km, eta, image, items }) => brief({
+    name, store: true, kind, special, to_try, url, km, eta, image,
+    dishes: items.map(({ name, amount, group, season, pack: { id, ...pack }, others }) => brief({
+      name, amount, ...pack, group, season, pin: pins.includes(name), have: have.includes(name), another: others.length > 0,
     })),
   }));
-  return { at: list.at, service: list.service, groups: list.groups, venues, ...lines };
+  return { at: list.at, service: list.service, groups: list.groups, covers_diet, venues, ...lines };
 }
 
 /** A made-up day (`publish_day` in backend/src/iphone.rs): Math done, Spanish in its second part,

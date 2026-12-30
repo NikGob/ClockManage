@@ -68,7 +68,14 @@ fn fetch(url: &str) -> Option<ColorImage> {
         return None;
     }
     let bytes = res.bytes().ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let mut img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    // A product cut out for a white page stands on white here too.
+    for image::Rgba([rgb @ .., a]) in img.pixels_mut() {
+        for c in rgb {
+            *c = 255 - (u16::from(255 - *c) * u16::from(*a) / 255) as u8;
+        }
+        *a = 255;
+    }
     let (w, h) = (img.width() as usize, img.height() as usize);
     Some(ColorImage::from_rgba_unmultiplied([w, h], img.as_raw()))
 }

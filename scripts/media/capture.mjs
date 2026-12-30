@@ -78,7 +78,8 @@ try {
   if (want('week')) { await main('state=work&route=log', 2000); await p.click('[data-logview="week"]'); await sleep(1500); await shot('week'); }
   if (want('settings')) { await main('state=work&route=settings', 2500); await shot('settings'); }
   if (want('nap')) { await main('state=segment&prep=1&route=today', 2500); await shot('nap'); }
-  if (want('meals')) { await main('state=work&route=meals', 2500); await shot('meals'); }
+  // A little higher than the others: the whole list with its last line.
+  if (want('meals')) { await p.viewport(W, 832, 1); await main('state=work&route=meals', 2500); await shot('meals'); await p.viewport(W, 800, 1); }
   // The iPhone web app, paired and installed, with a made-up day and the mock's shopping list;
   // ntfy.sh is never reached.
   const IPHONE = ['iphone-today', 'iphone-plan', 'iphone-picks', 'iphone-diet'];

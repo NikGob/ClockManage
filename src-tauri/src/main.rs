@@ -112,6 +112,8 @@ fn main() {
             commands::meals_new_list,
             commands::meals_mark,
             commands::meals_another,
+            commands::meals_refresh,
+            commands::meals_set_key,
             commands::meals_geocode,
             commands::open_url,
             commands::iphone_state,

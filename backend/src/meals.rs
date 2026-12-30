@@ -2,24 +2,28 @@
 //! the shopping list, which also goes to the paired iPhone (`crate::iphone`). While Meals is off
 //! its thread doesn't even start, or sleeps.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use clockmanage_core::chrono::NaiveDate;
 use clockmanage_core::clock::{self, Ts};
-use clockmanage_core::meals::{self, Draft, Failed, Groceries, GroceryList, Lines, Mark, Pack, Product, Store, Venue, SERVICES};
+use clockmanage_core::meals::{self, Draft, Failed, Groceries, GroceryList, Lines, Mark, Pack, Product, Provider, Store, Venue, OWN_SERVICE, PROVIDERS, SERVICES};
 use clockmanage_core::wolt;
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::app::Shared;
+use crate::agent;
+use crate::app::{McpBridge, Shared};
 
+pub const USER_AGENT: &str = concat!("ClockManage/", env!("CARGO_PKG_VERSION"), " (+https://github.com/NikGob/ClockManage)");
 const CACHE_MS: Ts = 10 * 60_000;
 const AGENT_TIMEOUT: Duration = Duration::from_secs(600);
 /// After a start or a sleep the network comes up first.
@@ -71,7 +75,11 @@ pub struct MealsView {
     pub services: Vec<(&'static str, &'static str)>,
     /// Where Claude Code was found; `None` when it isn't installed.
     pub claude: Option<String>,
+    /// Every service the user's own API key can be for, and whether there is one (`crate::api_key`).
+    pub providers: Vec<(&'static Provider, bool)>,
     pub list: Option<GroceryList>,
+    /// One order in the main store is enough for the diet.
+    pub covers_diet: bool,
     pub lines: Lines,
     pub pins: Vec<String>,
     pub never: Vec<String>,
@@ -93,7 +101,7 @@ pub fn http_client() -> &'static reqwest::blocking::Client {
     CLIENT.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::blocking::Client::builder()
-            .user_agent(concat!("ClockManage/", env!("CARGO_PKG_VERSION"), " (+https://github.com/NikGob/ClockManage)"))
+            .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
             .build()
             .expect("http client")
@@ -104,9 +112,20 @@ pub(crate) fn http() -> &'static reqwest::blocking::Client {
     http_client()
 }
 
-/// JSON from a delivery service, or the geocoder (`from` names it in the error).
+/// JSON from a delivery service, or the geocoder (`from` names it in the error). One that has had
+/// too many requests (429: the agent searches ten times at once) is asked again a little later.
 fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
-    let res = req.timeout(Duration::from_secs(25)).send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e.without_url()))?;
+    let req = req.timeout(Duration::from_secs(25));
+    let send = |req: reqwest::blocking::RequestBuilder| req.send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e.without_url()));
+    let mut waits = [2, 5, 10].into_iter();
+    let res = loop {
+        let Some(copy) = req.try_clone() else { break send(req)? };
+        let res = send(copy)?;
+        match waits.next() {
+            Some(s) if res.status().as_u16() == 429 => std::thread::sleep(Duration::from_secs(s)),
+            _ => break res,
+        }
+    };
     if !res.status().is_success() {
         return Err(tr!("meals_service_didnt_answer", service = from, error = res.status()));
     }
@@ -244,12 +263,20 @@ pub fn view(shared: &Shared) -> MealsView {
     };
     let g = groceries(shared, |g| g.clone());
     let lines = lines(shared, &g);
+    let mut list = g.shown();
     let r = rt(shared);
+    if let (Some(l), Some((_, _, venues))) = (&mut list, &r.stores) {
+        if !venues.is_empty() {
+            l.refresh(venues);
+        }
+    }
     MealsView {
         service: meals::service_name(&service),
         services: SERVICES.to_vec(),
         claude: find_claude().map(|p| p.display().to_string()),
-        list: g.shown(),
+        providers: PROVIDERS.iter().map(|p| (p, crate::api_key::is_saved(&shared.store.dir, p.id))).collect(),
+        covers_diet: list.as_ref().is_some_and(GroceryList::covers_diet),
+        list,
         lines,
         pins: g.pins,
         never: g.never,
@@ -423,7 +450,8 @@ pub fn get_shopping_list(shared: &Shared) -> Result<Value, String> {
                     })
                 })
                 .collect();
-            json!({ "made": clock::iso(l.at, tz), "from": l.from, "to": l.to, "store_to_try": l.stores.iter().find(|s| s.to_try).map(|s| &s.slug), "groups": l.groups, "items": items })
+            let stores: Vec<Value> = l.stores.iter().map(|s| json!({ "slug": s.slug, "kind": s.kind, "special": s.special })).collect();
+            json!({ "made": clock::iso(l.at, tz), "from": l.from, "to": l.to, "store_to_try": l.stores.iter().find(|s| s.to_try).map(|s| &s.slug), "stores": stores, "groups": l.groups, "items": items })
         });
         let recent = g.recent();
         let mut stores: Vec<&String> = recent.iter().flat_map(|p| &p.stores).collect();
@@ -450,7 +478,9 @@ pub fn set_shopping_list(shared: &Shared, mut draft: Draft) -> Result<Value, Str
     let current = groceries(shared, |g| g.list.clone()).unwrap_or_default();
     let venue = |slug: &str| venues.iter().find(|v| v.slug == slug);
     let store = |slug: &str| {
-        venue(slug).map(|v| Store { slug: v.slug.clone(), name: v.name.clone(), url: v.url.clone(), km: v.km, eta: v.eta.clone(), image: svc.image(&v.image, 600), ..Store::default() })
+        // A changed list may leave out what is already said of a store.
+        let (kind, special) = current.stores.iter().find(|s| s.slug == slug).map(|s| (s.kind.clone(), s.special)).unwrap_or_default();
+        venue(slug).map(|v| Store { slug: v.slug.clone(), name: v.name.clone(), url: v.url.clone(), km: v.km, eta: v.eta.clone(), image: svc.image(&v.image, 600), kind, special, ..Store::default() })
     };
     let pack = |slug: &str, id: &str| {
         let Some(p) = products.get(&(slug.to_string(), id.to_string())) else {
@@ -555,7 +585,7 @@ pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
             tell(shared);
         }
     };
-    let (prompt, line) = match ready {
+    let (prompt, agent) = match ready {
         Ok(ready) => ready,
         Err(e) => {
             fail(shared, by, e.clone(), String::new());
@@ -571,7 +601,10 @@ pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
     };
     let shared = shared.clone();
     std::thread::spawn(move || {
-        let res = spawn_and_wait(&shared, &line, &prompt);
+        let res = match agent {
+            Agent::Program(command) => spawn_and_wait(&shared, command, &prompt),
+            Agent::Own(service) => ask_model(&shared, service, prompt),
+        };
         if !enabled(&shared) {
             // Turned off meanwhile: nothing more to say.
             rt(&shared).run = None;
@@ -591,14 +624,27 @@ pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
     Ok(())
 }
 
-/// The prompt and the shell line of a run, or what is missing for it.
-fn prepare(shared: &Shared) -> Result<(String, String), String> {
+/// Who makes a list.
+enum Agent {
+    /// Claude Code or the user's own command, through the MCP server.
+    Program(Command),
+    /// The app itself, with the user's API key.
+    Own(agent::Service),
+}
+
+/// The prompt of a run and who gets it, or what is missing for it.
+fn prepare(shared: &Shared) -> Result<(String, Agent), String> {
     let (_, days) = target(shared);
     let (m, today) = {
         let g = shared.lock();
         (g.cfg.meals.clone(), clock::local_date(clock::now_ts(), g.cfg.tz_spec()))
     };
     m.location().ok_or(tr("meals_set_the_address_first"))?;
+    let prompt = meals::agent_prompt(today, days, clockmanage_core::i18n::get().key());
+    if m.agent == "api" {
+        let key = crate::api_key::read(&shared.store.dir, &m.provider)?;
+        return Ok((prompt, Agent::Own(agent::Service::new(&m, key)?)));
+    }
     let mcp = shared.mcp.status.lock().unwrap().clone();
     if !mcp.running {
         // On, but its port is taken: say that, not "turn it on".
@@ -606,8 +652,12 @@ fn prepare(shared: &Shared) -> Result<(String, String), String> {
     }
     let config = shared.store.dir.join("meals-mcp.json");
     let _ = crate::store::write_atomic(&config, &json!({ "mcpServers": { "clockmanage": { "type": "http", "url": mcp.url } } }).to_string());
-    let line = agent_line(&m, &config.display().to_string(), &mcp.url)?;
-    Ok((meals::agent_prompt(today, days, clockmanage_core::i18n::get().key()), line))
+    let mut command = shell(&agent_line(&m, &config.display().to_string(), &mcp.url)?);
+    if m.agent != "custom" {
+        // Set for all of Windows, a key would pay for the lists instead of the plan.
+        command.env_remove("ANTHROPIC_API_KEY");
+    }
+    Ok((prompt, Agent::Program(command)))
 }
 
 /// Claude Code on PATH, or where its installers put it.
@@ -623,8 +673,8 @@ fn find_claude() -> Option<std::path::PathBuf> {
 }
 
 /// The shell line of the chosen agent. Claude Code runs on its own login (`claude`, then
-/// `/login`) without the user's settings, hooks and plugins, on [`meals::CLAUDE_MODEL`]
-/// (its own default still asks for a retired model), and may call only the meal tools.
+/// `/login`), without the user's settings, hooks and plugins, on [`meals::CLAUDE_MODEL`], and may
+/// call only the meal tools.
 fn agent_line(m: &clockmanage_core::meals::Meals, config: &str, url: &str) -> Result<String, String> {
     if m.agent == "custom" {
         if m.agent_cmd.trim().is_empty() {
@@ -636,11 +686,13 @@ fn agent_line(m: &clockmanage_core::meals::Meals, config: &str, url: &str) -> Re
     Ok(format!("\"{}\" {}", claude.display(), claude_flags(config)))
 }
 
-/// Flags for the built-in Claude Code run. The model id is explicit: `sonnet` still resolves
-/// to the retired Sonnet 4.5 inside current Claude Code.
+/// Flags for the built-in Claude Code run. Claude Code's own tools and its prompt for programmers
+/// stay out: they are 34,000 tokens of every request. ToolSearch loads the meal tools when they are
+/// called. No setting sources at all: started in the home folder, the app would hand it the user's
+/// settings and hooks as a project's.
 fn claude_flags(config: &str) -> String {
     format!(
-        "-p --model {} --setting-sources project,local --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}\"",
+        "-p --model {} --tools ToolSearch --system-prompt \"You make shopping lists with the tools of ClockManage.\" --setting-sources \"\" --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}\"",
         meals::CLAUDE_MODEL,
         meals::AGENT_TOOLS
     )
@@ -679,10 +731,91 @@ fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Runs the agent with the prompt on stdin; the tail of its output when it ends by itself or
-/// Meals is turned off.
-fn spawn_and_wait(shared: &Shared, line: &str, prompt: &str) -> Result<String, String> {
-    let mut child = shell(line)
+/// Waits until the agent is `done`; an error when it takes too long or Meals is turned off.
+fn wait(shared: &Shared, mut done: impl FnMut() -> bool) -> Result<(), String> {
+    let mut left = AGENT_TIMEOUT;
+    while !done() {
+        if left.is_zero() || !enabled(shared) {
+            return Err(tr("meals_the_agent_took_too_long").to_string());
+        }
+        let step = Instant::now();
+        std::thread::sleep(Duration::from_millis(500));
+        // A step that took longer slept with the PC: that time isn't the agent's.
+        left = left.saturating_sub(step.elapsed().min(Duration::from_secs(5)));
+    }
+    Ok(())
+}
+
+/// A request to the app's own MCP tools, the server running or not.
+fn mcp(shared: &Arc<Shared>, method: &str, params: Value) -> Value {
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let answer = clockmanage_core::mcp::handle(&request.to_string(), &McpBridge(shared.clone())).unwrap_or_default();
+    serde_json::from_str::<Value>(&answer).unwrap_or_default()["result"].take()
+}
+
+/// The tools an agent may call, as MCP lists them.
+fn agent_tools(shared: &Arc<Shared>) -> Vec<Value> {
+    let mut tools: Vec<Value> = serde_json::from_value(mcp(shared, "tools/list", json!({}))["tools"].take()).unwrap_or_default();
+    tools.retain(|t| meals::AGENT_TOOLS.split(' ').any(|name| name.strip_prefix("mcp__clockmanage__") == t["name"].as_str()));
+    tools
+}
+
+/// The country of what the geocoder found ("Vinohrady, Praha, 120 00, Česko"); coordinates typed as
+/// the address have none, and neither has a street with its number at the end.
+fn country(place: &str) -> &str {
+    let (_, last) = place.rsplit_once(',').unwrap_or_default();
+    if last.contains(char::is_alphabetic) && !last.contains(char::is_numeric) { last.trim() } else { "" }
+}
+
+/// Takes out of a tool's answer what shows where the user lives: the address, but for its country
+/// (it tells the language of the stores), and the distances, which cross at the door. The order of
+/// the stores tells as much as the distances, so it is by votes, then by name.
+fn hide_home(answer: &mut Value, place: &str) {
+    if answer["address"].is_string() {
+        answer["address"] = json!(country(place));
+    }
+    let no_km = |store: &mut Value| drop(store.as_object_mut().and_then(|s| s.remove("km")));
+    match answer.get_mut("stores") {
+        Some(Value::Array(list)) => {
+            list.iter_mut().for_each(no_km);
+            list.sort_by_cached_key(|s| (Reverse(s["votes"].as_i64()), s["slug"].to_string()));
+        }
+        Some(Value::Object(by_slug)) => by_slug.values_mut().for_each(no_km),
+        _ => {}
+    }
+    // The products of a search in all stores begin with the near ones.
+    if let Some(Value::Array(items)) = answer.get_mut("items") {
+        items.sort_by_cached_key(|i| i["store"].to_string());
+    }
+}
+
+fn use_tool(shared: &Arc<Shared>, name: &str, args: Value) -> Result<String, String> {
+    let mut result = mcp(shared, "tools/call", json!({ "name": name, "arguments": args }));
+    if result["isError"] != json!(false) {
+        return Err(result["content"][0]["text"].as_str().unwrap_or_default().to_string());
+    }
+    let answer = &mut result["structuredContent"];
+    hide_home(answer, &shared.lock().cfg.meals.place);
+    Ok(answer.to_string())
+}
+
+/// Has the language model of `service` make the list, with the tools of the MCP server.
+fn ask_model(shared: &Arc<Shared>, service: agent::Service, prompt: String) -> Result<String, String> {
+    let on = Arc::new(AtomicBool::new(true));
+    let run = {
+        let (shared, on) = (shared.clone(), on.clone());
+        std::thread::spawn(move || service.run(&prompt, &agent_tools(&shared), &|name, args| use_tool(&shared, name, args), &|| on.load(Ordering::Relaxed)))
+    };
+    let ended = wait(shared, || run.is_finished());
+    // A request still out there comes back to a run that is over.
+    on.store(false, Ordering::Relaxed);
+    ended?;
+    run.join().unwrap_or_else(|_| Err(tr("meals_the_agent_ended_without_a_list").to_string()))
+}
+
+/// Runs a program with the prompt on stdin; the tail of its output when it ends by itself.
+fn spawn_and_wait(shared: &Shared, mut command: Command, prompt: &str) -> Result<String, String> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -704,16 +837,9 @@ fn spawn_and_wait(shared: &Shared, line: &str, prompt: &str) -> Result<String, S
     };
     let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let mut left = AGENT_TIMEOUT;
-    while !matches!(child.try_wait(), Ok(Some(_))) {
-        if left.is_zero() || !enabled(shared) {
-            kill_tree(&mut child);
-            return Err(tr("meals_the_agent_took_too_long").to_string());
-        }
-        let step = Instant::now();
-        std::thread::sleep(Duration::from_millis(500));
-        // A step that took longer slept with the PC: that time isn't the agent's.
-        left = left.saturating_sub(step.elapsed().min(Duration::from_secs(5)));
+    if let Err(e) = wait(shared, || matches!(child.try_wait(), Ok(Some(_)))) {
+        kill_tree(&mut child);
+        return Err(e);
     }
     // A process the agent left behind may hold its output open: the run is over all the same.
     let text = |pipe: mpsc::Receiver<String>| pipe.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
@@ -825,6 +951,47 @@ pub fn meals_another(s: &Shared, name: &str) -> Result<String, String> {
     change(s, |g| g.another(name))
 }
 
+/// The Meals screen was opened: asks for the delivery times and what is closed now, unless that was
+/// minutes ago; `view` puts them on the list. They aren't saved with it: every opening would send
+/// the whole list to the iPhone again.
+pub fn meals_refresh(s: &Arc<Shared>) {
+    if !enabled(s) || groceries(s, |g| g.list.is_none()) {
+        return;
+    }
+    let s = s.clone();
+    std::thread::spawn(move || {
+        if stores(&s).is_ok() {
+            emit(&s);
+        }
+    });
+}
+
+/// Saves the user's API key for the service `p` once a model there has answered with it; an empty
+/// one removes it. Returns what to say. Waits for the service: never on a UI thread.
+pub fn meals_set_key(s: &Arc<Shared>, p: &Provider, key: &str) -> Result<String, String> {
+    check_on(s)?;
+    // Not the config's: another one may have been picked since.
+    let m = meals::Meals { provider: p.id.into(), ..s.lock().cfg.meals.clone() };
+    let key = key.trim();
+    let done = if key.is_empty() {
+        tr("meals_key_removed").to_string()
+    } else {
+        let service = agent::Service::new(&m, key.to_string())?;
+        service.check(&agent_tools(s))?;
+        tr!("meals_key_saved", service = service.name)
+    };
+    {
+        let g = s.lock();
+        // The address was changed during the check: the key isn't for the new one.
+        if m.provider == OWN_SERVICE && g.cfg.meals.api_url != m.api_url {
+            return Err(tr("meals_enter_an_api_key_first").to_string());
+        }
+        crate::api_key::save(&s.store.dir, &m.provider, key)?;
+    }
+    emit(s);
+    Ok(done)
+}
+
 /// Waits for the geocoder: never on a UI thread.
 pub fn meals_geocode(s: &Arc<Shared>, address: &str) -> Result<Value, String> {
     check_on(s)?;
@@ -836,9 +1003,11 @@ pub fn open_url(url: &str) -> Result<(), String> {
     open_link(url)
 }
 
-/// Opens a page of a delivery service in the browser; nothing else opens from here.
+/// Opens a page of a delivery service, or the one where a service creates API keys, in the
+/// browser; nothing else opens from here.
 pub fn open_link(url: &str) -> Result<(), String> {
-    if !SERVICES.iter().any(|s| service(s.0).owns(url)) || url.contains(['"', '\'', ' ', '\n']) {
+    let known = SERVICES.iter().any(|s| service(s.0).owns(url)) || PROVIDERS.iter().any(|p| p.key_page == url && !url.is_empty());
+    if !known || url.contains(['"', '\'', ' ', '\n']) {
         return Err(tr("meals_only_delivery_service_links_open_from").to_string());
     }
     #[cfg(windows)]
@@ -853,11 +1022,12 @@ pub fn open_link(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{a_few_of_each, claude_flags, Product, Venue};
+    use super::{a_few_of_each, claude_flags, hide_home, Product, Venue};
+    use serde_json::json;
 
     #[test]
     fn a_wide_search_shows_the_best_stores_first() {
-        let v = |slug: &str| Venue { slug: slug.into(), name: slug.into(), km: 1.0, eta: String::new(), votes: 0, tags: vec![], url: String::new(), currency: String::new(), image: String::new() };
+        let v = |slug: &str| Venue { slug: slug.into(), name: slug.into(), km: 1.0, eta: String::new(), closed: false, votes: 0, tags: vec![], url: String::new(), currency: String::new(), image: String::new() };
         let p = |store: &str, title: &str| Product { id: String::new(), store: store.into(), title: title.into(), description: String::new(), price: 1, currency: String::new(), by_weight: false, available: true, image: String::new() };
         let (a, b) = (v("albert"), v("branch"));
         let found = vec![p("kiosk", "Blueberry vape"), p("branch", "Borůvky 125 g"), p("albert", "Borůvky 125 g"), p("albert", "Borůvky 250 g"), p("albert", "Borůvky mražené")];
@@ -866,11 +1036,29 @@ mod tests {
     }
 
     #[test]
-    fn claude_is_asked_for_sonnet_5_5_not_the_retired_one() {
+    fn only_the_country_of_the_address_goes_out() {
+        for (place, country) in [("Vinohrady, Praha, 120 00, Česko", "Česko"), ("60.17, 24.94", ""), ("Hlavní 5 Praha", ""), ("Praha, Hlavní 5", ""), ("", "")] {
+            let mut answer = json!({ "diet": "fish", "address": "Hlavní 5" });
+            hide_home(&mut answer, place);
+            assert_eq!(answer, json!({ "diet": "fish", "address": country }));
+        }
+        // The list of stores and a search in them come with the near ones first.
+        let store = |slug: &str, votes: i64| json!({ "slug": slug, "km": 0.4, "votes": votes });
+        let mut stores = json!({ "stores": [store("near", 0), store("b", 0), store("a", 7), store("known", 90)] });
+        let mut search = json!({ "query": "ryba", "stores": { "a": { "km": 0.4, "eta": "20-30" } }, "items": [{ "id": "1", "store": "near" }, { "id": "3", "store": "a" }, { "id": "2", "store": "a" }] });
+        for answer in [&mut stores, &mut search] {
+            hide_home(answer, "Praha, Česko");
+        }
+        assert_eq!(stores, json!({ "stores": [{ "slug": "known", "votes": 90 }, { "slug": "a", "votes": 7 }, { "slug": "b", "votes": 0 }, { "slug": "near", "votes": 0 }] }));
+        assert_eq!(search, json!({ "query": "ryba", "stores": { "a": { "eta": "20-30" } }, "items": [{ "id": "3", "store": "a" }, { "id": "2", "store": "a" }, { "id": "1", "store": "near" }] }));
+    }
+
+    #[test]
+    fn claude_is_asked_for_sonnet_5_6_not_the_retired_one() {
         let flags = claude_flags(r"C:\cfg.json");
-        assert!(flags.contains("--model claude-sonnet-5-5"), "{flags}");
+        assert!(flags.contains("--model claude-sonnet-5-6 --tools ToolSearch"), "{flags}");
         assert!(!flags.contains("claude-sonnet-4-5"), "{flags}");
-        assert!(flags.contains("--setting-sources project,local"), "{flags}");
+        assert!(flags.contains(r#"--setting-sources "" "#), "{flags}");
         assert!(flags.contains(r#"--mcp-config "C:\cfg.json""#), "{flags}");
     }
 }

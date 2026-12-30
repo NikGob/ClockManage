@@ -321,7 +321,7 @@ impl App {
         if route != self.route {
             self.route = route;
             self.route_at = now;
-            self.screens.entered(route);
+            self.screens.entered(route, &self.shared);
         }
     }
 
@@ -521,7 +521,13 @@ impl eframe::App for App {
             }
         }
         let native_win = cfg!(windows) && self.shot.is_none();
-        self.bridge.main_visible.store(!self.hidden && !minimized, Ordering::Relaxed);
+        let visible = !self.hidden && !minimized;
+        // Left open, the window is looked at again when it comes back to the front.
+        let back = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
+        let shown = !self.bridge.main_visible.swap(visible, Ordering::Relaxed);
+        if visible && (shown || back) && self.route == Route::Meals {
+            clockmanage_backend::meals::meals_refresh(&self.shared);
+        }
         self.sync_theme(ctx);
         // The child windows live while this one runs, shown or hidden.
         let screen = self.screen(ctx, frame);

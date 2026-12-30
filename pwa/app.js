@@ -26,13 +26,10 @@ const ICON = {
   restaurant: 'M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-9.03C11.34 12.84 13 11.12 13 9V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z',
   cart: 'M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1.003 1.003 0 0020 4H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z',
   coffee: 'M20 3H4v10c0 2.21 1.79 4 4 4h6c2.21 0 4-1.79 4-4v-3h2c1.11 0 2-.9 2-2V5c0-1.11-.89-2-2-2zm0 5h-2V5h2v3zM4 19h16v2H4z',
-  pin: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z',
-  clock: 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z',
   leaf: 'M6.05 8.05c-2.73 2.73-2.73 7.15-.02 9.88 1.47-3.4 4.09-6.24 7.36-7.93-2.77 2.34-4.71 5.61-5.39 9.32 2.6 1.23 5.8.78 7.95-1.37C19.43 14.47 20 4 20 4S9.53 4.57 6.05 8.05z',
   open: 'M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
   chev: 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
   more: 'M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
-  history: 'M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
   home: 'M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',
   pushpin: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',
   block: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z',
@@ -605,6 +602,7 @@ async function left(note) {
   try { return await (await caches.open('cm')).delete(note); } catch { return false; }
 }
 
+let unrolled = null; // the store that is open in the list
 const unfolded = new Set(); // the foods whose ⋯ is open
 const asked = new Map(); // food: when another product was asked for
 const sending = []; // the marks on their way to the PC, the first pressed first
@@ -617,7 +615,8 @@ function waiting({ pending }) {
     && !(picksNow?.venues.length && picksNow.at > pending.list) && !(picksNow?.failed_at > pending.failed);
 }
 
-/** What ⋯ folds out under a product: the marks that steer the next lists, and another product. */
+/** What ⋯ folds out under a product: the marks that steer the next lists, and another product (the
+ *  copy a push left, the one without groups, may not know whether there is one). */
 function actsHtml(d) {
   const food = esc(d.name);
   const toggle = (act, ic, label, sub) => `<button data-act="${act}" data-food="${food}" aria-pressed="${!!d[act]}">${icon(ic)}<span>${label}<small>${sub}</small></span></button>`;
@@ -625,57 +624,60 @@ function actsHtml(d) {
     toggle('have', 'home', tr('meals_i_have_it'), tr('meals_skip_it_on_the_next_list'))}${
     toggle('pin', 'pushpin', tr('meals_on_every_list'), tr('meals_keep_it_from_list_to'))}${
     toggle('never', 'block', tr('meals_not_for_me'), tr('meals_never_offer_it_again'))
-  }<button data-act="another" data-food="${food}"${d.another && !asked.has(d.name) ? '' : ' disabled'}>${icon('search')}<span>${tr('meals_find_another_in_this_store')}${d.another ? '' : `<small>${tr('meals_nothing_like_it_here')}</small>`}</span></button></div>`;
+  }${d.another || picksNow.groups ? `<button data-act="another" data-food="${food}"${d.another && !asked.has(d.name) ? '' : ' disabled'}>${icon('search')}<span>${tr('meals_find_another_in_this_store')}${d.another ? '' : `<small>${tr('meals_nothing_like_it_here')}</small>`}</span></button>` : ''}</div>`;
 }
 
-/** A product: the food and how much of it, the store's name for it and the price. A press opens it on
- *  the service. */
-function dishHtml(d, v, main, marks) {
+/** A product's photo, with a leaf on what is in season. */
+const shot = (d) => `<span class="shot">${d.image ? `<img src="${esc(d.image)}" alt="" loading="lazy">` : ''}${d.season ? icon('leaf') : ''}</span>`;
+const times = (d) => (d.amount > 1 ? `&nbsp;<span class="amt">×${esc(d.amount)}</span>` : '');
+const off = (d) => (d.have || d.never ? ' off' : '');
+const tag = (text) => ` <span class="tag">${text}</span>`;
+const pictured = (v) => v.dishes.some((d) => d.image); // the list of a push has no pictures
+
+/** A product of the open store: the food and how much of it, the store's name for it and the price.
+ *  A press opens it on the service. */
+function dishHtml(d, v, marks) {
   const price = d.price == null ? '' : money(d.price, d.currency); // the push of a long list has none
-  const line = [main ? '' : d.group, d.title || d.why, d.by_weight ? tr('meals_per_kg', { price }) : price].filter(Boolean).join(' · ');
-  const tag = (text, cls = '') => ` <span class="tag ${cls}">${text}</span>`;
-  const mark = d.never ? tag(tr('meals_not_for_me')) : d.have ? tag(tr('meals_at_home')) : d.pin ? tag(tr('meals_every_list')) : d.new ? tag(tr('meals_new'), 'new') : '';
+  const line = [d.group === d.name ? '' : d.group, d.title || d.why, d.by_weight ? tr('meals_per_kg', { price }) : price].filter(Boolean).join(' · ');
+  const mark = d.never ? tr('meals_not_for_me') : d.have ? tr('meals_at_home') : d.pin ? tr('meals_every_list') : d.season ? tr('meals_in_season') : '';
   const more = unfolded.has(d.name);
-  return `<div class="item ${d.have || d.never ? 'off' : ''}"><a href="${esc(d.url || v.url)}">${d.image ? `<img class="thumb" src="${esc(d.image)}" alt="" loading="lazy">` : '<span class="thumb"></span>'}
-      <div class="grow"><div><span class="iname">${esc(d.name)}</span>${d.amount ? ` <span class="amt">×${esc(d.amount)}</span>` : ''}${mark}</div><div class="muted">${esc(line)}</div></div></a>${
+  const url = d.url || v.url; // nor has it links
+  return `<div class="item${off(d)}"><a${url ? ` href="${esc(url)}"` : ''}>${pictured(v) ? shot(d) : ''}
+      <div class="grow"><div><span class="iname">${esc(d.name)}</span>${times(d)}${mark ? tag(mark) : ''}</div>${line ? `<div class="muted">${esc(line)}</div>` : ''}</div></a>${
     marks ? `<button class="more" data-act="more" data-food="${esc(d.name)}" aria-expanded="${more}" aria-label="${esc(`${tr('today_more')}: ${d.name}`)}">${icon('more')}</button>` : ''}</div>${marks && more ? actsHtml(d) : ''}`;
 }
 
-/** A store. The products of the main one stand under what the diet asks for; the others' name it
- *  themselves. */
-function venueHtml(v, main, p, service) {
-  let group = '';
-  const dish = (d) => {
-    const why = p.groups?.find((g) => g.name === d.group)?.why;
-    const head = main && d.group && d.group !== group ? `<div class="grp"><b>${esc(d.group)}</b>${why ? ` · ${esc(why)}` : ''}</div>` : '';
-    group = d.group;
-    // 0.7.0, the version before the shopping list, sends no note and takes no marks.
-    return `<div class="prod">${head}${dishHtml(d, v, main, p.note !== undefined)}</div>`;
-  };
-  const name = v.to_try ? tr('meals_a_store_to_try', { store: v.name }) : v.name;
-  return `<article class="venue">
-      ${v.image ? `<div class="banner" style="background-image:url('${esc(v.image)}')"></div>` : ''}
-      <div class="vhead"><div class="grow"><div class="vname">${esc(name)}</div>
-        <div class="meta-pills"><span class="pill2">${icon('pin')}${esc(tr('meals_km_away', { km: Number(v.km).toLocaleString(LOCALE) }))}</span>${v.eta ? `<span class="pill2">${icon('clock')}${esc(tr('meals_eta_min', { eta: v.eta }))}</span>` : ''}</div></div>
-        <a class="open" href="${esc(v.url)}" aria-label="${esc(tr('meals_open_in_service', { service }))}">${esc(service)}${icon('open')}</a></div>
-      ${v.dishes.map(dish).join('')}
+/** A store: folded, its products as photos and names; a press opens it in place. The main one can
+ *  be ordered from without that. */
+function venueHtml(v, main, marks) {
+  const open = v.name === unrolled;
+  const facts = [v.eta && tr('meals_eta_min', { eta: v.eta.replace('-', '–') }), open && v.km && tr('meals_km_away', { km: Number(v.km).toLocaleString(LOCALE) }), v.kind].filter(Boolean).join(' · ');
+  const names = v.dishes.map((d) => `<span class="${off(d)}">${esc(d.name)}${times(d)}</span>`).join(', ');
+  const link = (look) => (v.url ? `<a class="btn ${look}" href="${esc(v.url)}">${icon('open')}${tr('meals_open_store')}</a>` : '');
+  return `<article class="store${main ? ' main' : ''}${open ? ' open' : ''}">
+      <button class="fold" data-act="store" data-store="${esc(v.name)}" aria-expanded="${open}">
+        <span class="who">${open && v.image ? `<img class="photo" src="${esc(v.image)}" alt="">` : ''}<span class="grow"><span class="vname">${esc(v.name)}</span>${v.to_try || facts ? `<span class="muted">${v.to_try ? tag(tr('meals_to_try')) : ''} ${esc(facts)}</span>` : ''}</span>${icon('chev', 'chev')}</span>
+        ${open ? '' : `<span class="foods">${pictured(v) ? `<span class="shots">${v.dishes.map((d) => `<span class="${off(d)}">${shot(d)}</span>`).join('')}</span>` : ''}<span class="names">${names}</span></span>`}</button>
+      ${open ? link('') + v.dishes.map((d) => `<div class="prod">${dishHtml(d, v, marks)}</div>`).join('') : main ? link(unrolled ? 'tonal' : '') : ''}
     </article>`;
 }
 
-/** The shopping list, or why there is none. 0.7.0 sends restaurants too: they are left out. */
+/** The shopping list, or why there is none. 0.7.0, the version before the shopping list, sends
+ *  restaurants too: they are left out. It has no main store and takes no marks. */
 function listHtml(p, wait) {
-  const stores = p?.venues.filter((v) => v.store) || [];
+  const stores = p?.venues.filter((v) => v.store !== false) || [];
   if (!stores.length) return wait ? '' : `<h2>${tr('meals_shopping_list')}</h2><div class="card muted">${esc(p?.note || tr('meals_no_list_yet'))}</div>`;
-  // Picks made before the PC named their service are all from Wolt (a brand name: not translated).
-  const service = p.service || 'Wolt';
-  const line = (text, ic, cls = '') => (text ? `<p class="line ${cls}">${ic ? icon(ic) : ''}<span>${esc(text)}</span></p>` : '');
-  // 0.7.0 has no main store.
-  const where = p.note !== undefined && stores.length > 1 ? ` ${tr('meals_choose_where_to_buy_the')}` : '';
-  return `<h2>${esc(p.title || tr('meals_shopping_list'))}</h2>${
-    line(p.note ?? tr('meals_made', { made: clockAt(p.at) }), '', 'muted')}${
-    line(tr('meals_press_a_product_to_open_it', { service }) + where, '', 'muted')}${
-    line(p.new, 'history')}${line(p.season, 'leaf')}${line(p.skipped, 'home', 'muted')}${
-    stores.map((v, i) => venueHtml(v, i === 0 && !v.to_try, p, service)).join('')}`;
+  const old = p.note === undefined;
+  if (!stores.some((v) => v.name === unrolled)) unrolled = null;
+  const surface = (list, main) => `<div class="stores">${list.map((v) => venueHtml(v, main, !old)).join('')}</div>`;
+  const part = (title, why, list, main) => (list.length ? `<h3 class="part"><b>${title}</b> · ${why}</h3>${surface(list, main)}` : '');
+  const [first, ...rest] = stores;
+  return `<h2>${esc(p.title || tr('meals_shopping_list'))}</h2><p class="line muted">${esc(p.note ?? tr('meals_made', { made: clockAt(p.at) }))}</p>${
+    old ? surface(stores)
+      : part(p.covers_diet ? tr('meals_all_in_one_order') : tr('meals_the_main_store'), p.covers_diet ? tr('meals_covers_the_whole_diet') : tr('meals_most_of_the_diet_in_one'), [first], true)
+        + part(tr('meals_special_shops'), tr('meals_for_a_change_soonest_first'), rest.filter((v) => v.special))
+        + part(tr('meals_everyday_stores'), tr('meals_a_small_order_soonest_first'), rest.filter((v) => !v.special))}${
+    p.skipped ? `<p class="line muted">${esc(p.skipped)}</p>` : ''}`;
 }
 
 /** Add to the Home Screen first, then allow notifications: the lists and the PC's news come as pushes. */
@@ -705,8 +707,8 @@ function morph(el, next) {
 }
 
 /** The list and what stands above it. It is drawn while the diet is open under it too: that card
- *  stays where it is on the screen. */
-function renderList(s = load()) {
+ *  stays where it is on the screen, or `held`, the button that was pressed. */
+function renderList(s = load(), held = null) {
   const page = shell?.pages.meals;
   if (!page) return;
   asked.forEach((at, food) => { if (Date.now() - at > MIN) asked.delete(food); });
@@ -726,19 +728,22 @@ function renderList(s = load()) {
   shell.list = html;
   const next = document.createElement('template');
   next.innerHTML = html;
-  const diet = page.querySelector('details[open]');
-  const top = diet?.getBoundingClientRect().top;
+  const still = held || page.querySelector('details[open]');
+  const top = still?.getBoundingClientRect().top;
   morph(page.querySelector('.list'), next.content);
-  if (diet) page.scrollTop += diet.getBoundingClientRect().top - top;
+  if (still) page.scrollTop += still.getBoundingClientRect().top - top;
 }
 
 /** A press in the list part. */
 function pressed({ target }) {
   const button = target.closest('button:enabled');
-  const { act, food } = button?.dataset || {};
+  const { act, food, store: name } = button?.dataset || {};
   if (button?.matches('[data-allow]')) subscribe();
   else if (act === 'new') askForList();
-  else if (act === 'more') {
+  else if (act === 'store') {
+    unrolled = unrolled === name ? null : name;
+    renderList(undefined, button);
+  } else if (act === 'more') {
     if (!unfolded.delete(food)) unfolded.add(food);
     renderList();
   } else if (act === 'another') {

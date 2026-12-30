@@ -33,6 +33,7 @@ pub fn parse_stores(page: &Value, at: (f64, f64)) -> Vec<Venue> {
             name: s(v, "name"),
             km: (d * 10.0).round() / 10.0,
             eta: s(v, "estimate_range"),
+            closed: !open,
             votes: v["rating"]["volume"].as_i64().unwrap_or(0),
             tags: v["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect(),
             currency: s(v, "currency"),
@@ -159,6 +160,7 @@ mod tests {
         ]}]});
         let v = parse_stores(&page, (50.0811, 14.4280));
         assert_eq!(v.iter().map(|v| v.slug.as_str()).collect::<Vec<_>>(), ["near", "closed", "far"]);
+        assert_eq!(v.iter().map(|v| v.closed).collect::<Vec<_>>(), [false, true, false]);
         assert_eq!(v[0].url, "https://wolt.com/en/cze/prague/venue/near");
         assert_eq!((v[0].name.as_str(), v[0].eta.as_str(), v[0].votes), ("near", "20-30", 120));
     }

@@ -47,7 +47,8 @@ const cfg = {
     // ?address=0: no address yet, so there can't be a list either.
     ...(q.get('address') === '0' ? { address: '', lat: null, lon: null, place: '' } : { address: 'Vinohrady, Praha 2', lat: 50.0755, lon: 14.4378, place: 'Vinohrady, Praha, Česko' }),
     list_days: [true, false, false, true, false, false, false], list_min: 1080,
-    agent: q.get('agent') || 'claude', agent_cmd: '',
+    // ?agent=api&provider=other: a language model of the user's own.
+    agent: q.get('agent') || 'claude', agent_cmd: '', provider: q.get('provider') || 'anthropic', models: {}, api_url: '',
   },
   // ?paired=0 previews it without an iPhone.
   iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', down: '' }, subscription: null, relay_seen: 0 },
@@ -74,41 +75,67 @@ function shoppingList() {
     [L('Шоколад', 'Chocolate'), L('почаще · от 70 %', 'often · 70% or more')],
   ].map(([name, why]) => ({ name, why }));
   const [greens, berries, nuts, protein, carbs, fish, chocolate] = groups.map((g) => g.name);
+  // ?closed=1: one of the stores is closed now.
   return {
     at: Date.UTC(2026, 11, 14, 13, 47), from: '2026-12-15', to: '2026-12-17', service: 'Wolt', groups, skipped: [L('Оливковое масло', 'Olive oil')],
     stores: [
-      { slug: 'corner', name: 'Corner Market Vinohrady', url: `${WOLT}corner`, km: 0.4, eta: '15-25', image: pic('🏪'), to_try: false, items: [
+      { slug: 'fresh', name: 'Fresh Market Vršovice', url: `${WOLT}fresh`, km: 1.3, eta: '35-45', closed: false, image: pic('🏬'), kind: L('Супермаркет', 'Supermarket'), special: false, to_try: false, items: [
         food(greens, L('Кейл', 'Kale'), '🥬', 2, 'new season', ['Kadeřávek 200 g', 3990], ['Kadeřávek bio 150 g', 4990]),
-        food(greens, L('Брюссельская капуста', 'Brussels sprouts'), '🥦', 1, 'new season', ['Růžičková kapusta 500 g', 4490]),
-        food(berries, L('Голубика', 'Blueberries'), '🫐', 2, '', ['Borůvky 125 g', 5990], ['Borůvky kanadské 250 g', 9990]),
+        food(berries, L('Малина', 'Raspberries'), '🍓', 2, '', ['Maliny 125 g', 6490], ['Maliny mražené 300 g', 8990]),
         food(nuts, L('Миндаль', 'Almonds'), '🌰', 1, 'new', ['Mandle natural 200 g', 8990]),
         food(protein, L('Греческий йогурт', 'Greek yogurt'), '🥣', 2, '', ['Řecký jogurt 0 % 500 g', 5290]),
-        food(protein, L('Яйца', 'Eggs'), '🥚', 1, '', ['Vejce M 10 ks', 6490]),
         food(carbs, L('Овсянка', 'Oats'), '🌾', 1, '', ['Ovesné vločky jemné 500 g', 2490]),
-        food(carbs, L('Гречка', 'Buckwheat'), '🍚', 1, 'new', ['Pohanka celá 500 g', 3990]),
-        food(fish, L('Копчёная скумбрия', 'Smoked mackerel'), '🐟', 2, 'new', ['Makrela uzená 200 g', 7990]),
+        food(carbs, L('Ржаной хлеб', 'Rye bread'), '🍞', 1, '', ['Žitný chléb celozrnný 500 g', 4490]),
+        food(fish, L('Лосось', 'Salmon'), '🍣', 1, '', ['Losos filet s kůží 250 g', 18990]),
         food(chocolate, L('Тёмный шоколад', 'Dark chocolate'), '🍫', 1, '', ['Hořká čokoláda 85 % 100 g', 4990]),
       ] },
-      { slug: 'fresh', name: 'Fresh Market Vršovice', url: `${WOLT}fresh`, km: 1.3, eta: '20-30', image: pic('🏬'), to_try: false, items: [
-        food(greens, L('Свёкла', 'Beetroot'), '🍠', 1, 'season', ['Červená řepa 500 g', 3290]),
-        food(berries, L('Малина', 'Raspberries'), '🍓', 1, 'new', ['Maliny 125 g', 6490]),
-        food(berries, L('Гранат', 'Pomegranate'), '🍎', 1, 'new season', ['Granátové jablko 1 ks', 3490]),
-        food(protein, L('Красная чечевица', 'Red lentils'), '🍛', 1, 'new', ['Čočka červená 500 g', 4490]),
-      ] },
-      { slug: 'asian', name: 'Asian Pantry Karlín', url: `${WOLT}asian`, km: 2.6, eta: '25-35', image: pic('🏮'), to_try: false, items: [
-        food(greens, L('Шиитаке', 'Shiitake'), '🍄', 1, 'new', ['Shiitake čerstvé 150 g', 7990]),
+      { slug: 'korean', name: 'Seoul Pantry Karlín', url: `${WOLT}korean`, km: 2.6, eta: '20-30', closed: false, image: pic('🏮'), kind: L('Корейский магазин', 'Korean shop'), special: true, to_try: false, items: [
         food(protein, L('Тофу', 'Tofu'), '🍢', 2, '', ['Tofu natural 300 g', 4990]),
+        food(greens, L('Кимчи', 'Kimchi'), '🌶️', 1, 'new', ['Kimči z čínského zelí 300 g', 10990]),
         food(carbs, L('Соба', 'Soba'), '🍜', 1, 'new', ['Pohankové nudle soba 300 g', 6990]),
       ] },
-      { slug: 'fishmonger', name: 'Fishmonger Žižkov', url: `${WOLT}fishmonger`, km: 2.9, eta: '30-40', image: pic('🎣'), to_try: false, items: [
-        food(fish, L('Лосось', 'Salmon'), '🍣', 1, '', ['Losos filet s kůží 250 g', 18990]),
+      { slug: 'deli', name: 'Deli Basilico', url: `${WOLT}deli`, km: 1.7, eta: '25-35', closed: false, image: pic('🫒'), kind: L('Итальянские продукты', 'Italian deli'), special: true, to_try: false, items: [
+        food(greens, L('Артишоки', 'Artichokes'), '🌿', 1, 'new', ['Artyčoky v oleji 280 g', 12990]),
+        food(greens, L('Вяленые помидоры', 'Sun-dried tomatoes'), '🍅', 1, 'new', ['Sušená rajčata 280 g', 11990]),
+        food(fish, L('Анчоусы', 'Anchovies'), '🥫', 1, '', ['Ančovičky v olivovém oleji 100 g', 9990]),
+      ] },
+      { slug: 'turkish', name: 'Anatolian Pantry Nusle', url: `${WOLT}turkish`, km: 1.1, eta: '30-40', closed: false, image: pic('🧿'), kind: L('Турецкие продукты', 'Turkish shop'), special: true, to_try: false, items: [
+        food(nuts, L('Фисташки', 'Pistachios'), '🥜', 1, 'new', ['Pistácie pražené 150 g', 14990]),
+        food(nuts, L('Тахини', 'Tahini'), '🍯', 1, 'new', ['Sezamová pasta tahini 300 g', 12990]),
+        food(protein, L('Красная чечевица', 'Red lentils'), '🍛', 1, '', ['Čočka červená 500 g', 4490]),
+      ] },
+      { slug: 'fish', name: 'Fish Harbour', url: `${WOLT}fish`, km: 2.9, ...(q.get('closed') === '1' ? { eta: '', closed: true } : { eta: '40-50', closed: false }), image: pic('🎣'), kind: L('Рыбный магазин', 'Fish shop'), special: true, to_try: true, items: [
         food(fish, L('Форель', 'Trout'), '🐠', 1, 'new', ['Pstruh duhový 300 g', 12990]),
         food(fish, L('Сельдь', 'Herring'), '🐟', 1, 'new', ['Sleď filety 200 g', 8990]),
+        food(fish, L('Копчёная скумбрия', 'Smoked mackerel'), '🐟', 2, 'new', ['Makrela uzená 200 g', 7990]),
       ] },
-      { slug: 'organic', name: 'Organic Pantry Strašnice', url: `${WOLT}organic`, km: 3.4, eta: '35-45', image: pic('🏡'), to_try: true, items: [
+      { slug: 'corner', name: 'Corner Market Vinohrady', url: `${WOLT}corner`, km: 0.4, eta: '15-25', closed: false, image: pic('🏪'), kind: L('Магазин у дома', 'Corner shop'), special: false, to_try: false, items: [
+        food(greens, L('Морковь', 'Carrots'), '🥕', 3, 'season', ['Mrkev volná 500 g', 1490]),
+        food(protein, L('Яйца', 'Eggs'), '🥚', 1, '', ['Vejce M 10 ks', 6490]),
+        food(nuts, L('Арахис', 'Peanuts'), '🥜', 1, '', ['Arašídy nesolené 200 g', 4990]),
+      ] },
+      { slug: 'quick', name: 'Quick Basket Karlín', url: `${WOLT}quick`, km: 2.2, eta: '25-35', closed: false, image: pic('🛵'), kind: L('Быстрая доставка', 'Quick market'), special: false, to_try: false, items: [
+        food(berries, L('Голубика', 'Blueberries'), '🫐', 2, '', ['Borůvky 125 g', 5990], ['Borůvky kanadské 250 g', 9990]),
+        food(greens, L('Огурец', 'Cucumber'), '🥒', 1, '', ['Okurka hadovka 1 ks', 2490]),
+        food(protein, L('Хумус', 'Hummus'), '🧆', 1, 'new', ['Hummus klasik 200 g', 5490]),
+        food(carbs, L('Бурый рис', 'Brown rice'), '🍚', 1, '', ['Rýže natural 500 g', 4490]),
+      ] },
+      { slug: 'organic', name: 'Organic Pantry Strašnice', url: `${WOLT}organic`, km: 3.4, eta: '35-45', closed: false, image: pic('🏡'), kind: L('Супермаркет', 'Supermarket'), special: false, to_try: false, items: [
+        food(greens, L('Брокколи', 'Broccoli'), '🥦', 1, '', ['Brokolice 500 g', 3990]),
         food(nuts, L('Тыквенные семечки', 'Pumpkin seeds'), '🎃', 1, 'new', ['Dýňová semínka loupaná 200 g', 7490]),
-        food(protein, L('Темпе', 'Tempeh'), '🧆', 1, 'new', ['Tempeh natural 180 g', 6990]),
-        food(protein, L('Кефир', 'Kefir'), '🥛', 1, 'new', ['Kefír farmářský 500 ml', 4290]),
+        food(protein, L('Кефир', 'Kefir'), '🥛', 1, '', ['Kefír farmářský 500 ml', 4290]),
+        food(carbs, L('Гречка', 'Buckwheat'), '🍘', 1, 'new', ['Pohanka celá 500 g', 3990]),
+      ] },
+      { slug: 'green', name: 'Green Basket Smíchov', url: `${WOLT}green`, km: 3.8, eta: '45-55', closed: false, image: pic('🧺'), kind: L('Супермаркет', 'Supermarket'), special: false, to_try: false, items: [
+        food(greens, L('Свёкла', 'Beetroot'), '🍠', 1, 'season', ['Červená řepa 500 g', 3290]),
+        food(greens, L('Болгарский перец', 'Peppers'), '🫑', 2, '', ['Paprika mix 500 g', 5990]),
+        food(berries, L('Гранат', 'Pomegranate'), '🍎', 1, 'new season', ['Granátové jablko 1 ks', 3490]),
+      ] },
+      { slug: 'big', name: 'Big Market Letňany', url: `${WOLT}big`, km: 7.6, eta: '75-85', closed: false, image: pic('🏢'), kind: L('Гипермаркет', 'Hypermarket'), special: false, to_try: false, items: [
+        food(greens, L('Грибы', 'Mushrooms'), '🍄', 1, '', ['Žampiony hnědé 250 g', 3490]),
+        food(berries, L('Ежевика', 'Blackberries'), '🍇', 2, 'new', ['Ostružiny 125 g', 6990]),
+        food(nuts, L('Каштаны', 'Chestnuts'), '🌰', 1, 'new season', ['Kaštany jedlé 500 g', 9990]),
+        food(protein, L('Курица', 'Chicken'), '🍗', 1, '', ['Kuřecí prsa 500 g', 11990]),
       ] },
     ],
   };
@@ -125,21 +152,29 @@ function mealsState() {
   const { list, have, pins, never, running, failed } = meals;
   const stores = (list?.stores || []).map((s) => ({ ...s, items: s.items.filter((i) => !never.includes(i.name)) })).filter((s) => s.items.length);
   const named = (label, names) => (names.length ? `${label}: ${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4}` : ''}` : '');
-  const those = (tag) => stores.flatMap((s) => s.items).filter((i) => i[tag]).map((i) => i.name);
   return structuredClone({
     service: 'Wolt', services: [['wolt', 'Wolt']], claude: q.get('claude') === '0' ? null : 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd', paired: !!cfg.iphone.link,
+    providers: PROVIDERS.map((p) => [p, apiKeys.has(p.id)]), covers_diet: !!list && list.groups.every((g) => stores[0]?.items.some((i) => i.group === g.name)),
     list: list && { ...list, stores }, have, pins, never, running, failed,
     lines: {
       title: list ? L('Продукты на вт 15 – чт 17 дек', 'Groceries for Tue 15 – Thu 17 Dec') : '',
       note: list ? L('Список от пн 14 дек, 16:47 · следующий — чт 17 дек, когда закроется учебный день', 'Made Mon 14 Dec, 16:47 · next list Thu 17 Dec, when the study day closes')
         : L('Списка пока нет: нажмите «Новый список» или дождитесь следующего — чт 17 дек, когда закроется учебный день.', 'No list yet: press New list, or the next one comes Thu 17 Dec, when the study day closes.'),
-      new: named(L('Новое', 'New'), those('new')),
-      season: named(L('Сейчас сезон', 'In season now'), those('season')),
       skipped: named(L('Пропущено, уже есть дома', 'Skipped, already at home'), list?.skipped || []),
       failed: failed ? L('Не удалось составить список · пн 14 дек, 18:40', 'Couldn’t make the list · Mon 14 Dec, 18:40') : '',
     },
   });
 }
+const PROVIDERS = [
+  { id: 'anthropic', name: 'Anthropic', model: 'claude-sonnet-5-6', key_page: 'https://platform.claude.com/keys/api-keys' },
+  { id: 'openai', name: 'OpenAI', model: 'gpt-6.2-sol', key_page: 'https://platform.openai.com/settings/organization/api-keys' },
+  { id: 'gemini', name: 'Google Gemini', model: 'gemini-helium', key_page: 'https://aistudio.google.com/apikey' },
+  { id: 'deepseek', name: 'DeepSeek', model: 'deepseek-flash', key_page: 'https://platform.deepseek.com/api_keys' },
+  { id: 'openrouter', name: 'OpenRouter', model: 'anthropic/claude-sonnet-5.6', key_page: 'https://openrouter.ai/settings/keys' },
+  { id: 'other', name: '', model: '', key_page: '' },
+];
+/** The services there is a key for. */
+const apiKeys = new Set();
 let iphonePairing = null;
 const MOCK_QR = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>${Array.from({ length: 841 }, (_, i) => ((i * 7919) % 13 < 6 ? `<rect x="${i % 29}" y="${Math.floor(i / 29)}" width="1" height="1"/>` : '')).join('')}</svg>`;
 let phonePin = null;
@@ -284,6 +319,8 @@ export async function invoke(cmd, args) {
     case 'save_config':
       // The address is set: why there was no list is over.
       if (!cfg.meals.address && args.cfg.meals.address) { meals.failed = null; mealsChanged(); }
+      // The key was for the old address.
+      if (cfg.meals.api_url !== args.cfg.meals.api_url) { apiKeys.delete('other'); mealsChanged(); }
       Object.assign(cfg, args.cfg);
       return structuredClone(cfg);
     case 'autolock_later': { const t = new Date(Date.now() + 86400000); cfg.profiles[args.profile].autolock_next = { from: t.toISOString().slice(0, 10), min: args.min }; return structuredClone(cfg); }
@@ -359,6 +396,18 @@ export async function invoke(cmd, args) {
       item.pack = item.others.shift();
       mealsChanged();
       return item.pack.title;
+    }
+    case 'meals_refresh': return null;
+    case 'meals_set_key': {
+      const { id, name } = PROVIDERS.find((p) => p.id === args.provider);
+      if (args.key) {
+        await new Promise((r) => setTimeout(r, 1000));
+        if (!name && !(cfg.meals.api_url && cfg.meals.models[id])) throw L('Сначала укажите адрес сервиса и модель: Еда → Настройки → Агент.', 'Write the address of the service and the model first: Meals → Settings → Agent.');
+        if (args.key === 'bad') throw L(`${name || cfg.meals.api_url} не принимает этот API-ключ.`, `${name || cfg.meals.api_url} doesn’t accept this API key.`);
+        apiKeys.add(id);
+      } else apiKeys.delete(id);
+      mealsChanged();
+      return args.key ? L(`Ключ для ${name || cfg.meals.api_url} сохранён`, `The key for ${name || cfg.meals.api_url} is saved`) : L('Ключ удалён', 'Key removed');
     }
     case 'meals_geocode': return { lat: 50.0755, lon: 14.4378, label: `${args.address}, Česko` };
     case 'open_url': return null;
