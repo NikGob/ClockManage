@@ -65,6 +65,7 @@ pub struct Shared {
     pub apk_dir: Option<std::path::PathBuf>,
     pub meals: Mutex<crate::meals::MealsRt>,
     pub sport: Mutex<crate::sport::SportRt>,
+    pub coach: Mutex<crate::coach::CoachRt>,
     pub iphone: Mutex<crate::iphone::IphoneRt>,
     /// The PC's colours for the phone app (`set_phone_theme`), kept in `phone-theme.json`.
     pub phone_theme: Mutex<Option<Value>>,
@@ -1457,6 +1458,14 @@ impl McpHost for McpBridge {
     fn set_shopping_list(&self, draft: clockmanage_core::meals::Draft) -> Result<Value, String> {
         crate::meals::set_shopping_list(&self.0, draft)
     }
+
+    fn coach_enabled(&self) -> bool {
+        crate::coach::enabled(&self.0)
+    }
+
+    fn coach_tool(&self, name: &str, args: Value) -> Result<Value, String> {
+        crate::coach::tool(&self.0, name, args)
+    }
 }
 
 /// End-of-block line from the UI, the overlay or the agent.
@@ -1803,7 +1812,7 @@ pub fn apply_config(shared: &Arc<Shared>, cfg: Config) -> Result<Config, String>
 pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) -> Result<Config, String> {
     cfg.normalize();
     let shared = shared.clone();
-    let (autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, saved) = shared.mutate(|g, now| {
+    let (autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, coach_changed, saved) = shared.mutate(|g, now| {
         // Paired phones are managed by pairing / "forget" only: a settings screen opened before
         // a phone was paired must not drop its token. Plans set ahead for dates come from MCP.
         cfg.phone.devices = g.cfg.phone.devices.clone();
@@ -1843,6 +1852,7 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let phone_changed = cfg.phone.enabled != g.cfg.phone.enabled || cfg.phone.port != g.cfg.phone.port;
         let meals_changed = cfg.meals.enabled != g.cfg.meals.enabled;
         let sport_changed = cfg.sport.enabled != g.cfg.sport.enabled;
+        let coach_changed = cfg.sport.coach_on() != g.cfg.sport.coach_on();
         let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min, m.location().is_some());
         let lists_changed = cfg.meals.enabled && lists(&cfg.meals) != lists(&g.cfg.meals);
         let old = std::mem::replace(&mut g.cfg, cfg.clone());
@@ -1883,7 +1893,7 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
             }
         }
         shared.store.save_config(&g.cfg);
-        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, g.cfg.clone()))
+        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, coach_changed, g.cfg.clone()))
     })?;
     if lists_changed {
         crate::meals::start_from_now(&shared);
@@ -1907,6 +1917,9 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
     }
     if sport_changed {
         crate::sport::switched(&shared);
+    }
+    if coach_changed {
+        crate::coach::switched(&shared);
     }
     shared.host.event(UiEvent::Config);
     shared.host.state(&shared.snapshot());

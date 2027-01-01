@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{self, Ts, TzSpec, MIN, SEC};
+use crate::coach::Coach;
 use crate::i18n::tr;
 use crate::relay::{self, NTFY};
 use crate::tr;
@@ -63,6 +64,8 @@ pub struct Sport {
     pub pc_alarm: bool,
     /// The secret of the link: an ntfy.sh topic only this PC and the iPhone know.
     pub topic: String,
+    /// The AI that looks for races and at the training.
+    pub coach: Coach,
 }
 
 impl Default for Sport {
@@ -78,6 +81,7 @@ impl Default for Sport {
             repeat_min: 10,
             pc_alarm: true,
             topic: String::new(),
+            coach: Coach::default(),
         }
     }
 }
@@ -96,6 +100,7 @@ impl Sport {
         self.goal = self.goal.clamp(1, 7);
         self.lead_min = self.lead_min.clamp(5, 120);
         self.repeat_min = self.repeat_min.clamp(5, 60);
+        self.coach.normalize();
     }
 
     /// Another secret: what the old link sends isn't heard any more.
@@ -105,6 +110,11 @@ impl Sport {
 
     /// What the iPhone opens, with the word at its end. By itself it says nothing (`Meant::Opened`),
     /// so a messenger that looks at the link for a preview doesn't send anybody to the gym.
+    /// The coach is a part of Sport: with Sport off it is off too.
+    pub fn coach_on(&self) -> bool {
+        self.enabled && self.coach.enabled
+    }
+
     pub fn link(&self) -> String {
         format!("{NTFY}/{}/send?in=3d&tags={AHEAD_TAG}&m=", self.topic)
     }

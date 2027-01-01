@@ -222,7 +222,7 @@ fn due(shared: &Shared, now: Ts) -> Option<NaiveDate> {
 }
 
 /// A part of study is going on, not paused.
-fn studying(shared: &Shared) -> bool {
+pub(crate) fn studying(shared: &Shared) -> bool {
     let g = shared.lock();
     g.day.phase.is_work() && g.day.pause.is_none()
 }
@@ -625,6 +625,7 @@ fn prepare(shared: &Shared) -> Result<(Task, Agent), String> {
         role: "You make shopping lists with the tools of ClockManage.",
         tools: &meals::AGENT_TOOLS,
         saves: "set_shopping_list",
+        web: false,
         on: enabled,
     };
     let agent = agent(shared, &task)?;

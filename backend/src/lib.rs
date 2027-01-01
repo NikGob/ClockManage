@@ -1,6 +1,6 @@
 //! The desktop app without its windows: the timer and its threads, blocking, the MCP server,
 //! phone and iPhone sync, Meals, Sport. A window shell starts it with [`start`] and gets told what
-//! to show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`sport`],
+//! to show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`sport`], [`coach`],
 //! [`iphone`]) for what the user does.
 
 mod agent;
@@ -8,6 +8,7 @@ pub mod ai;
 mod api_key;
 pub mod app;
 pub mod blocker;
+pub mod coach;
 #[cfg(target_os = "linux")]
 pub mod idle;
 mod inbox;
@@ -19,6 +20,7 @@ pub mod sound;
 pub mod sport;
 pub mod store;
 pub mod system;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -37,7 +39,7 @@ pub enum UiEvent {
     Config,
     /// The shopping list or a run of the agent changed.
     Meals,
-    /// Today's workout, the visits or what came from the iPhone changed.
+    /// Today's workout, the visits, what came from the iPhone or the coach changed.
     Sport,
     /// The iPhone link changed.
     Iphone,
@@ -164,7 +166,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     let (mcp_enabled, mcp_port) = (cfg.mcp_enabled, cfg.mcp_port);
     let phone_theme = store::read_json(&store.dir.join("phone-theme.json"));
     let blocker = blocker::Blocker::new(paths.data.join("blocker.json"));
-    let sport_rt = sport::SportRt::load(&store);
+    let (sport_rt, coach_rt) = (sport::SportRt::load(&store), coach::CoachRt::load(&store));
 
     let shared = Arc::new(Shared {
         inner: Mutex::new(app::Inner { cfg, day, force_emit: true, last_emit_sec: 0, last_access_sec: 0, last_save: now, last_kill_note: 0, resync: false }),
@@ -182,6 +184,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
         apk_dir: paths.apk,
         meals: Mutex::new(Default::default()),
         sport: Mutex::new(sport_rt),
+        coach: Mutex::new(coach_rt),
         iphone: Mutex::new(Default::default()),
         phone_theme: Mutex::new(phone_theme),
         demo: paths.demo,
@@ -203,6 +206,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     app::spawn_ticker(shared.clone());
     meals::wake(&shared);
     sport::wake(&shared);
+    coach::wake(&shared);
     iphone::wake(&shared);
     shared
 }

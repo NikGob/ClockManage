@@ -115,6 +115,7 @@ fn start(shared: Arc<Shared>) -> Thread {
             if now - last_diet >= if pairing { 5_000 } else { 15_000 } {
                 last_diet = now;
                 crate::meals::publish(&shared, now);
+                crate::coach::publish(&shared, now);
             }
             publish_day(&shared, now);
             let mut r = rt(&shared);
@@ -227,6 +228,7 @@ pub fn pair(shared: &Arc<Shared>) -> Result<PairView, String> {
         r.day_sent = None;
     }
     crate::meals::forget_published(shared);
+    crate::coach::forget_published(shared);
     let msg = json!({ "up": link.up, "down": link.down, "key": link.key, "vapid": vapid, "pc": crate::system::pc_name() }).to_string();
     let sealed = relay::seal(&relay::pair_key(&code), msg.as_bytes());
     let topic = relay::pair_topic(&code);
@@ -397,6 +399,8 @@ fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<S
         }
     } else if msg["t"] == "sport" {
         crate::sport::from_phone(shared, &msg);
+    } else if msg["t"] == "coach" {
+        crate::coach::from_phone(shared, &msg);
     } else {
         crate::meals::from_phone(shared, &msg);
     }

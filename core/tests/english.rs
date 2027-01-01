@@ -123,6 +123,12 @@ impl McpHost for NoHost {
     fn meals_enabled(&self) -> bool {
         true
     }
+    fn coach_enabled(&self) -> bool {
+        true
+    }
+    fn coach_tool(&self, _: &str, _: Value) -> Result<Value, String> {
+        Ok(json!({}))
+    }
     fn get_diet(&self) -> Value {
         unreachable!()
     }

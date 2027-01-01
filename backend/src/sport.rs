@@ -314,6 +314,11 @@ pub fn from_phone(shared: &Arc<Shared>, msg: &Value) {
     }
 }
 
+/// Every workout on record.
+pub(crate) fn journal(shared: &Shared) -> Journal {
+    rt(shared).journal.clone()
+}
+
 /// Today's workout for the web app; `None` while Sport is off.
 pub fn for_phone(shared: &Shared, now: Ts) -> Option<Value> {
     let (cfg, tz) = settings(shared);
@@ -323,7 +328,7 @@ pub fn for_phone(shared: &Shared, now: Ts) -> Option<Value> {
     let today = rt(shared).journal.overview(&cfg, tz, now);
     Some(json!({
         "now": today, "place": cfg.place, "goal": cfg.goal, "time_min": cfg.time_min,
-        "lead_min": cfg.lead_min, "repeat_min": cfg.repeat_min, "link": cfg.link(),
+        "lead_min": cfg.lead_min, "repeat_min": cfg.repeat_min, "link": cfg.link(), "coach": cfg.coach.enabled,
     }))
 }
 
@@ -382,7 +387,7 @@ pub fn sport_new_link(s: &Shared) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
@@ -390,9 +395,9 @@ mod tests {
 
     /// What the app showed: the card on the screen and the notices.
     #[derive(Default)]
-    struct Seen {
+    pub struct Seen {
         card: Option<Value>,
-        notices: Vec<String>,
+        pub notices: Vec<String>,
     }
 
     struct FakeHost(Arc<Mutex<Seen>>);
@@ -432,7 +437,7 @@ mod tests {
     }
 
     /// The app without its threads, in a folder of its own, with a workout that began 10 minutes ago.
-    fn app(name: &str) -> (Arc<Shared>, Arc<Mutex<Seen>>, std::path::PathBuf) {
+    pub fn app(name: &str) -> (Arc<Shared>, Arc<Mutex<Seen>>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("cm-sport-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let seen = Arc::new(Mutex::new(Seen::default()));

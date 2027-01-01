@@ -97,7 +97,8 @@ mod tests {
     #[test]
     fn a_key_is_kept_sealed_until_it_is_removed() {
         let dir = std::env::temp_dir().join(format!("cm-key-{}", std::process::id()));
-        // Written after each answer: another test may switch the language in between.
+        // The language the apps of the other tests start in: none of them switches it in between.
+        clockmanage_core::i18n::set(crate::system::ui_lang());
         let none = || Err(tr("ai_enter_an_api_key_first").to_string());
         assert_eq!(read(&dir, "openai"), none());
         save(&dir, "openai", "sk-made-up").unwrap();

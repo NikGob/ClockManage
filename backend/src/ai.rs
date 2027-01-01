@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use clockmanage_core::ai::{self, Ai, Provider, OWN_SERVICE, PROVIDERS};
 use clockmanage_core::i18n::tr;
+use clockmanage_core::mcp::COACH_TOOLS;
 use clockmanage_core::{meals, tr};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -29,6 +30,8 @@ pub struct Task {
     pub tools: &'static [&'static str],
     /// …and the one of them that saves what it was asked for.
     pub saves: &'static str,
+    /// It may search the web, where the agent can: Claude Code does.
+    pub web: bool,
     /// The feature that asked for it. Turned off, it stops the work.
     pub on: fn(&Shared) -> bool,
 }
@@ -117,8 +120,9 @@ fn agent_line(ai: &Ai, task: &Task, config: &str, url: &str) -> Result<String, S
 /// settings and hooks as a project's.
 fn claude_flags(task: &Task, config: &str) -> String {
     let tools: Vec<String> = task.tools.iter().map(|t| format!("mcp__clockmanage__{t}")).collect();
+    let (own, search) = if task.web { ("ToolSearch,WebSearch", " WebSearch") } else { ("ToolSearch", "") };
     format!(
-        "-p --model {} --tools ToolSearch --system-prompt \"{}\" --setting-sources \"\" --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}\"",
+        "-p --model {} --tools {own} --system-prompt \"{}\" --setting-sources \"\" --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}{search}\"",
         ai::CLAUDE_MODEL,
         task.role,
         tools.join(" ")
@@ -278,7 +282,7 @@ pub fn ai_set_key(s: &Arc<Shared>, p: &Provider, key: &str) -> Result<String, St
     } else {
         let service = agent::Service::new(&ai, key.to_string())?;
         // With the tools of the features that are on; a service refuses an empty list of them.
-        let names: Vec<&str> = meals::AGENT_TOOLS.into_iter().chain(["get_session_state"]).collect();
+        let names: Vec<&str> = meals::AGENT_TOOLS.into_iter().chain(COACH_TOOLS).chain(["get_session_state"]).collect();
         service.check(&tools(s, &names))?;
         tr!("meals_key_saved", service = service.name)
     };
@@ -300,12 +304,14 @@ mod tests {
 
     #[test]
     fn claude_is_asked_for_sonnet_5_6_not_the_retired_one() {
-        let task = Task { prompt: String::new(), role: "You make lists.", tools: &["get_diet", "set_shopping_list"], saves: "set_shopping_list", on: |_| true };
+        let task = Task { prompt: String::new(), role: "You make lists.", tools: &["get_diet", "set_shopping_list"], saves: "set_shopping_list", web: false, on: |_| true };
         let flags = claude_flags(&task, r"C:\cfg.json");
         assert!(flags.contains("--model claude-sonnet-5-6 --tools ToolSearch --system-prompt \"You make lists.\""), "{flags}");
         assert!(!flags.contains("claude-sonnet-4-5"), "{flags}");
         assert!(flags.contains(r#"--setting-sources "" "#), "{flags}");
         assert!(flags.contains(r#"--mcp-config "C:\cfg.json""#), "{flags}");
         assert!(flags.ends_with(r#"--allowedTools "mcp__clockmanage__get_diet mcp__clockmanage__set_shopping_list""#), "{flags}");
+        let flags = claude_flags(&Task { web: true, ..task }, r"C:\cfg.json");
+        assert!(flags.contains("--tools ToolSearch,WebSearch --system-prompt") && flags.ends_with(r#"set_shopping_list WebSearch""#), "{flags}");
     }
 }
