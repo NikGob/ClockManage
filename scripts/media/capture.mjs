@@ -82,7 +82,7 @@ try {
   if (want('meals')) { await p.viewport(W, 832, 1); await main('state=work&route=meals', 2500); await shot('meals'); await p.viewport(W, 800, 1); }
   // The iPhone web app, paired and installed, with a made-up day and the mock's shopping list;
   // ntfy.sh is never reached.
-  const IPHONE = ['iphone-today', 'iphone-plan', 'iphone-picks', 'iphone-diet'];
+  const IPHONE = ['iphone-today', 'iphone-plan', 'iphone-picks', 'iphone-diet', 'iphone-running'];
   if (IPHONE.some(want)) {
     await main('state=work&route=meals', 1500);
     const list = JSON.stringify(phoneList(await p.eval(`import('./js/mock.js').then((m) => m.invoke('meals_state'))`)));
@@ -93,14 +93,23 @@ try {
     await p.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await p.go(`${PWA}/`, 500);
     // The day is stamped as each page opens: the timer is always 12 minutes into the part.
-    const open = async (tab) => {
-      const state = { ...demoState('en', Date.now(), { diet }), tab };
+    const open = async (tab, more) => {
+      const state = { ...demoState('en', Date.now(), { diet, ...more }), tab };
       await p.eval(`localStorage.setItem('cm', ${JSON.stringify(JSON.stringify(state))}); caches.open('cm').then((c) => c.put('picks.json', new Response(${JSON.stringify(list)}))).then(() => 1)`);
       await p.go(`${PWA}/`, 2000);
     };
     await p.scheme('dark');
     if (want('iphone-today')) { await open('today'); await shot('iphone-today'); }
     if (want('iphone-picks')) { await open('meals'); await shot('iphone-picks'); }
+    if (want('iphone-running')) {
+      await open('sport', { sport: 'planned', coach: true });
+      await p.eval(`document.querySelector('[data-sub="running"]').click(); 1`);
+      await sleep(400);
+      // The races, under the coach's word.
+      await p.eval(`(() => { const top = document.querySelector('.races-top'); top.style.scrollMarginTop = '24px'; top.scrollIntoView({ block: 'start' }); return 1; })()`);
+      await sleep(600);
+      await shot('iphone-running');
+    }
     await p.scheme('light');
     if (want('iphone-plan')) { await open('plan'); await shot('iphone-plan'); }
     if (want('iphone-diet')) {

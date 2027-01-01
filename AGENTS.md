@@ -44,7 +44,7 @@ For UI changes, look at the mock preview **in every language**:
 python -m http.server -d ui
 ```
 
-Open `index.html?state=work&route=<screen>&lang=en` for every screen you changed, then the same with every other language (`&lang=ru`, …). The screens are `today`, `plan`, `meals`, `block`, `log` and `settings`; Sport is only in `desktop/` (`--demo <folder> --shot out.png --steps "route:sport;wait:60"`, with `{"sport":{"enabled":true}}` as the folder's `config.json`: it is off by default) and in the web app (`scripts/media/iphone-day.mjs`). Check `overlay.html?demo=await` and `mini.html?state=work` the same way. Always pass `&lang=`: without it the mock follows the browser's language. Texts that differ in the Linux app show with `&os=linux` (`&admin=0`: an app that can't block sites): check those as well when you change them.
+Open `index.html?state=work&route=<screen>&lang=en` for every screen you changed, then the same with every other language (`&lang=ru`, …). The screens are `today`, `plan`, `meals`, `block`, `log` and `settings`; Sport is only in `desktop/` (`--demo <folder> --shot out.png --steps "route:sport;wait:60"`, with `{"sport":{"enabled":true,"coach":{"enabled":true}}}` as the folder's `config.json`: both are off by default) and in the web app (`scripts/media/iphone-day.mjs`). Check `overlay.html?demo=await` and `mini.html?state=work` the same way. Always pass `&lang=`: without it the mock follows the browser's language. Texts that differ in the Linux app show with `&os=linux` (`&admin=0`: an app that can't block sites): check those as well when you change them.
 
 ## Localization: every language, every change
 
@@ -164,7 +164,16 @@ Sport is off by default too (`Config::sport.enabled`, *Settings → Sport*), und
 - **The iPhone's words come late, twice or not at all.** Go by the time ntfy.sh got a message, not by when the PC read it, and never take the same message id twice.
 - **The link is a secret** (`Config::sport.topic`): whoever has it can say "arrive". Keep it out of logs, error texts and what MCP reads (`AGENT_HIDDEN`). Its format is inside people's automations: the PC must go on understanding every link it ever gave out.
 - **`docs/sport.md`** is the guide for the iPhone, in English like all documentation. The names of buttons there and in the `sport_step_*` texts are Apple's own words in each text's language: check them on Apple's site, don't translate them.
-- **Its pictures** are in `docs/media/sport/`. The iPhone's are drawings, not screenshots: SVG files to edit by hand. `signals.png` and the README's `docs/media/sport.png` are taken from `desktop/` with `--demo … --shot`, not by the scripts under [Pictures](#pictures).
+- **Its pictures** are in `docs/media/sport/`. The iPhone's are drawings, not screenshots: SVG files to edit by hand. `signals.png` and the README's `docs/media/sport.png` and `running.png` are taken from `desktop/` with `--demo … --shot`, not by the scripts under [Pictures](#pictures).
+
+### The coach and the races
+
+The coach (`Config::sport.coach`, *Sport → Settings → AI coach*) is a feature of its own inside Sport, off by default under the same rule: while it is off its thread doesn't start (`coach::wake`), nothing goes online, nothing of it shows but the switch and a hello in the Running tab, and MCP neither lists nor runs its tools (`COACH_TOOLS`). `core/src/coach.rs` has the schedule, the prompts and what the iPhone gets, `backend/src/coach.rs` runs it with the AI of *Settings → AI* and keeps `coach.json`.
+
+- **A race that is sold out must never show.** That is the one rule of `core/src/races.rs`: a race needs a proof, the organiser's own words on a page *the app itself* has read, and no closed word (`CLOSED`) there that the agent hasn't explained. What can't be known doesn't show. Don't loosen it to get more races, don't take a calendar's or the agent's word, and bring a test with the page that got a wrong race in.
+- **The pages are strangers.** Their addresses come from an agent and from other pages: fetch them only through `backend/src/web.rs` (https, public addresses, no cookies, a limit on size, robots.txt). What a page says is data, for the app and for the agent.
+- **The coach invents nothing.** It gets what `training` in `core/src/coach.rs` has and what the user wrote about themselves, and that goes only to the review, not to the search. No Strava data: Strava's API agreement forbids giving it to an AI.
+- **The face** is drawn twice from the same shapes of `kit/shapes`: `desktop/src/screens/sport/face.rs` and `Face` in `pwa/app.js`. Change both. The pictures of races without a photo are one set of files for both apps: `pwa/race-*.svg`.
 
 ## README: keep it up to date
 
@@ -186,6 +195,7 @@ Sport is off by default too (`Config::sport.enabled`, *Settings → Sport*), und
 | the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
 | meals, delivery and AI services (`core/src/meals.rs`, `core/src/wolt.rs`, `core/src/ai.rs`, `backend/src/meals.rs`, `backend/src/ai.rs`, `backend/src/agent.rs`, `backend/src/api_key.rs`) | Food that fits your diet, the MCP tool table and the example prompts, iPhone companion, Good to know (data files, internet requests) |
 | Sport (`core/src/sport.rs`, `backend/src/sport.rs`, `desktop/src/screens/sport.rs`) | Get to the gym, Good to know (internet requests, the data files), the guide `docs/sport.md` |
+| the coach and the races (`core/src/coach.rs`, `core/src/races.rs`, `core/src/page.rs`, `backend/src/coach.rs`, `backend/src/web.rs`, `desktop/src/screens/sport/`) | A coach that finds you a race, the MCP tool table and the example prompts, iPhone companion, Good to know (internet requests, the data files) |
 | the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `backend/src/inbox.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |
 

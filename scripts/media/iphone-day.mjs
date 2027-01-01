@@ -15,7 +15,7 @@ export function phoneList({ list, lines, pins, have, covers_diet }) {
 
 /** A made-up day (`publish_day` in backend/src/iphone.rs): Math done, Spanish in its second part,
  *  then lunch and Thesis. */
-export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = '', sport = null } = {}) {
+export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = '', sport = null, coach = false } = {}) {
   const L = (ru, en) => (lang === 'ru' ? ru : en);
   const from = now - 12 * MIN - 25000;
   const blocks = [
@@ -33,8 +33,29 @@ export function demoState(lang = 'en', now = Date.now(), { meals = true, diet = 
   return {
     link: { up: 'cmdemoup', down: 'cmdemodown', key: '' }, vapid: '', pc: 'Home PC', subscribed: true, lang, tab: 'today',
     diet: { text: diet, at: 1 },
-    day: { day, meals, sport: sport && demoSport(lang, now, sport), pc: 'Home PC', theme: null, at: now - 40000, offset: 0 },
+    coach: coach ? demoCoach(lang, now) : undefined,
+    day: { day, meals, sport: sport && { ...demoSport(lang, now, sport), coach }, pc: 'Home PC', theme: null, at: now - 40000, offset: 0 },
   };
+}
+
+/** What the coach said and the races one can still enter (`for_phone` in core/src/coach.rs). */
+function demoCoach(lang, now) {
+  const L = (ru, en) => (lang === 'ru' ? ru : en);
+  const day = (n) => new Date(now + n * 24 * 60 * MIN).toLocaleDateString('sv');
+  const race = (n, name, place, distances, more) => ({ name, date: day(n), last_day: null, place, distances, page: `https://example.com/${n}`, photo: null, until: null, checked: now - 25 * MIN, ...more });
+  const races = [
+    race(40, 'Old Bridge Half Marathon', 'Praha', ['10k', 'half']),
+    race(68, 'Green Hills Run', 'Brno', ['10k']),
+    race(96, 'Pine Lake Marathon', 'Jindřichův Hradec', ['half', 'marathon'], { last_day: day(97), until: day(80) }),
+  ];
+  const at = now - 26 * 60 * MIN;
+  const word = {
+    at, mood: 'happy', race: races[2].page,
+    headline: L('Три тренировки в неделю, и ритм держится', 'Three workouts a week, and it holds'),
+    text: L('Семь тренировок за три недели, в среднем по часу двадцать, и ни одной пропущенной. Одна из них была пробежкой, и далась она легко.', 'Seven workouts in three weeks, about an hour and twenty minutes each, and none missed. One of them was a run, and it felt easy.'),
+    next: L('На этой неделе замените одну тренировку спокойной пробежкой на 30–40 минут.', 'Make one workout this week a calm run of 30 to 40 minutes.'),
+  };
+  return { t: 'coach', word, races, near: L('Прага и до трёх часов вокруг', 'Prague and up to 3 hours around'), at_work: null, failed: null, looked: at, fresh: 36 * 60 * MIN, at: now - MIN };
 }
 
 /** Today's workout as the PC sends it (`for_phone` in backend/src/sport.rs) in `state`: rest, planned,

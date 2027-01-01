@@ -50,7 +50,7 @@ const cfg = {
   },
   // ?agent=api&provider=other: a language model of the user's own.
   ai: { agent: q.get('agent') || 'claude', provider: q.get('provider') || 'anthropic', models: {}, api_url: '', agent_cmd: '' },
-  sport: { enabled: false, days: [true, false, true, false, true, false, false], place: L('Спортзал', 'Gym'), time_min: 1110, minutes: 90, goal: 3, lead_min: 30, repeat_min: 10, pc_alarm: true, topic: '' },
+  sport: { enabled: false, days: [true, false, true, false, true, false, false], place: L('Спортзал', 'Gym'), time_min: 1110, minutes: 90, goal: 3, lead_min: 30, repeat_min: 10, pc_alarm: true, topic: '', coach: { enabled: false, every_days: 7, distances: ['10k', 'half', 'marathon'], place: '', about: '' } },
   // ?paired=0 previews it without an iPhone.
   iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', up_id: '', down: '' }, subscription: null },
   appearance: { seed: q.get('seed') || '#2E7D32', mode: q.get('mode') || 'system', variant: q.get('variant') || 'fidelity', mini_contrast: q.get('contrast') === '1' },
