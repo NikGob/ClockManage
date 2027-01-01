@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use clockmanage_backend::ai::{self, AiView};
 use clockmanage_backend::app::{self, DaySummary, PinView, SegmentPick, WeekView};
 use clockmanage_backend::iphone::{self, IphoneView, PairView};
 use clockmanage_backend::meals::{self, MealsView};
@@ -279,6 +280,17 @@ pub async fn install_update(s: S<'_>) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+pub fn ai_state(s: S) -> AiView {
+    ai::ai_state(&s)
+}
+
+#[tauri::command]
+pub async fn ai_set_key(s: S<'_>, provider: String, key: String) -> Result<String, String> {
+    let shared = s.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || ai::ai_set_key(&shared, clockmanage_core::ai::provider(&provider), &key)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
 pub fn meals_state(s: S) -> MealsView {
     meals::meals_state(&s)
 }
@@ -301,12 +313,6 @@ pub fn meals_another(s: S, name: String) -> Result<String, String> {
 #[tauri::command(async)]
 pub fn meals_refresh(s: S) {
     meals::meals_refresh(&s)
-}
-
-#[tauri::command]
-pub async fn meals_set_key(s: S<'_>, provider: String, key: String) -> Result<String, String> {
-    let shared = s.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || meals::meals_set_key(&shared, clockmanage_core::meals::provider(&provider), &key)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

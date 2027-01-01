@@ -47,9 +47,9 @@ const cfg = {
     // ?address=0: no address yet, so there can't be a list either.
     ...(q.get('address') === '0' ? { address: '', lat: null, lon: null, place: '' } : { address: 'Vinohrady, Praha 2', lat: 50.0755, lon: 14.4378, place: 'Vinohrady, Praha, Česko' }),
     list_days: [true, false, false, true, false, false, false], list_min: 1080,
-    // ?agent=api&provider=other: a language model of the user's own.
-    agent: q.get('agent') || 'claude', agent_cmd: '', provider: q.get('provider') || 'anthropic', models: {}, api_url: '',
   },
+  // ?agent=api&provider=other: a language model of the user's own.
+  ai: { agent: q.get('agent') || 'claude', provider: q.get('provider') || 'anthropic', models: {}, api_url: '', agent_cmd: '' },
   sport: { enabled: false, days: [true, false, true, false, true, false, false], place: L('Спортзал', 'Gym'), time_min: 1110, minutes: 90, goal: 3, lead_min: 30, repeat_min: 10, pc_alarm: true, topic: '' },
   // ?paired=0 previews it without an iPhone.
   iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', up_id: '', down: '' }, subscription: null },
@@ -165,8 +165,8 @@ function mealsState() {
   const stores = (list?.stores || []).map((s) => ({ ...s, items: s.items.filter((i) => !never.includes(i.name)) })).filter((s) => s.items.length);
   const named = (label, names) => (names.length ? `${label}: ${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4}` : ''}` : '');
   return structuredClone({
-    service: 'Wolt', services: [['wolt', 'Wolt']], claude: q.get('claude') === '0' ? null : 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd', paired: !!cfg.iphone.link,
-    providers: PROVIDERS.map((p) => [p, apiKeys.has(p.id)]), covers_diet: !!list && list.groups.every((g) => stores[0]?.items.some((i) => i.group === g.name)),
+    service: 'Wolt', services: [['wolt', 'Wolt']], paired: !!cfg.iphone.link,
+    covers_diet: !!list && list.groups.every((g) => stores[0]?.items.some((i) => i.group === g.name)),
     list: list && { ...list, stores }, have, pins, never, running, failed,
     lines: {
       title: list ? L('Продукты на вт 15 – чт 17 дек', 'Groceries for Tue 15 – Thu 17 Dec') : '',
@@ -332,8 +332,9 @@ export async function invoke(cmd, args) {
       // The address is set: why there was no list is over.
       if (!cfg.meals.address && args.cfg.meals.address) { meals.failed = null; mealsChanged(); }
       // The key was for the old address.
-      if (cfg.meals.api_url !== args.cfg.meals.api_url) { apiKeys.delete('other'); mealsChanged(); }
+      if (cfg.ai.api_url !== args.cfg.ai.api_url) apiKeys.delete('other');
       Object.assign(cfg, args.cfg);
+      (listeners.config || []).forEach((cb) => cb());
       return structuredClone(cfg);
     case 'autolock_later': { const t = new Date(Date.now() + 86400000); cfg.profiles[args.profile].autolock_next = { from: t.toISOString().slice(0, 10), min: args.min }; return structuredClone(cfg); }
     case 'autolock_cancel': delete cfg.profiles[args.profile].autolock_next; return structuredClone(cfg);
@@ -410,16 +411,16 @@ export async function invoke(cmd, args) {
       return item.pack.title;
     }
     case 'meals_refresh': return null;
-    case 'meals_set_key': {
+    case 'ai_state': return { claude: q.get('claude') === '0' ? null : 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd', providers: PROVIDERS.map((p) => [p, apiKeys.has(p.id)]) };
+    case 'ai_set_key': {
       const { id, name } = PROVIDERS.find((p) => p.id === args.provider);
       if (args.key) {
         await new Promise((r) => setTimeout(r, 1000));
-        if (!name && !(cfg.meals.api_url && cfg.meals.models[id])) throw L('Сначала укажите адрес сервиса и модель: Еда → Настройки → Агент.', 'Write the address of the service and the model first: Meals → Settings → Agent.');
-        if (args.key === 'bad') throw L(`${name || cfg.meals.api_url} не принимает этот API-ключ.`, `${name || cfg.meals.api_url} doesn’t accept this API key.`);
+        if (!name && !(cfg.ai.api_url && cfg.ai.models[id])) throw L('Сначала укажите адрес сервиса и модель: Настройки → ИИ.', 'Write the address of the service and the model first: Settings → AI.');
+        if (args.key === 'bad') throw L(`${name || cfg.ai.api_url} не принимает этот API-ключ.`, `${name || cfg.ai.api_url} doesn’t accept this API key.`);
         apiKeys.add(id);
       } else apiKeys.delete(id);
-      mealsChanged();
-      return args.key ? L(`Ключ для ${name || cfg.meals.api_url} сохранён`, `The key for ${name || cfg.meals.api_url} is saved`) : L('Ключ удалён', 'Key removed');
+      return args.key ? L(`Ключ для ${name || cfg.ai.api_url} сохранён`, `The key for ${name || cfg.ai.api_url} is saved`) : L('Ключ удалён', 'Key removed');
     }
     case 'meals_geocode': return { lat: 50.0755, lon: 14.4378, label: `${args.address}, Česko` };
     case 'open_url': return null;

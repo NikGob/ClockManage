@@ -4,6 +4,7 @@ import { applyTheme } from '../theme.js';
 import { run, snack, menu, WEEKDAYS, WEEKDAYS_FULL, KINDS, kindLabel, planSummary, hm, isoShift, rangeLabel } from '../ui.js';
 import { tr, LOCALE, dec } from '../i18n.js';
 import { NIKGOB } from '../logo.js';
+import { aiSettings } from './ai.js';
 import { utcLabel, tzOptions, autolockLaterDialog } from './dialogs.js';
 
 const SWATCHES = [
@@ -96,6 +97,8 @@ export function mountSettings(root, ctx) {
       <button class="icon-btn interactive" data-step="${path}" data-d="1" data-sz="${step}" data-lo="${min}" data-hi="${Math.min(max, ceil)}" aria-label="${tr('settings_more')}: ${up} ${unit}" ${disabled || up > Math.min(max, ceil) ? 'disabled' : ''}>${icon('add')}</button>
     </div>`;
   };
+
+  const ai = aiSettings({ get: () => cfg, save: (change) => save(change), render: () => render(), seg });
 
   // The dates typed for new time off survive a re-render until they are added.
   let offFrom = null;
@@ -392,6 +395,8 @@ export function mountSettings(root, ctx) {
 
       ${mealsSection()}
 
+      ${ai.html()}
+
       <section class="section">
         <h2>${tr('settings_mcp_for_claude')}</h2>
         <p class="section-d">${tr('settings_a_local_server_for_claude_it')}</p>
@@ -442,6 +447,7 @@ export function mountSettings(root, ctx) {
     const back = focusKey && box.querySelector(focusKey);
     if (back && typing !== null) back.value = typing;
     back?.focus({ preventScroll: true });
+    if (back?.id.startsWith('ai-') && back.matches('input')) back.setSelectionRange(a.selectionStart, a.selectionEnd);
   }
 
   /** A selector that finds "the same" control after a re-render (keeps keyboard focus). */
@@ -454,6 +460,7 @@ export function mountSettings(root, ctx) {
     if (d.seed) return `[data-seed="${d.seed}"]`;
     if (d.tpl) return `[data-tpl="${d.tpl}"]`;
     if (d.autolock) return `[data-autolock="${d.autolock}"]`;
+    if (d.provider) return `[data-provider="${d.provider}"]`;
     if (d.v && el.closest('[data-seg]')) return `[data-seg="${el.closest('[data-seg]').dataset.seg}"] [data-v="${d.v}"]`;
     return el.id ? `#${el.id}` : null;
   }
@@ -555,6 +562,7 @@ export function mountSettings(root, ctx) {
   });
   box.addEventListener('input', (e) => {
     if (e.target.id === 'seed-in') applyTheme({ ...cfg.appearance, seed: e.target.value });
+    else ai.input(e.target);
   });
 
   // A time field saves when it is left or on Enter, not on `change`: Chromium fires that after
@@ -606,15 +614,17 @@ export function mountSettings(root, ctx) {
     if (rendering || !e.target.isConnected) return;
     if (e.target.type === 'time') commitTime(e.target);
     else if (e.target.id === 'mcpport') commitPort(e.target);
+    else ai.commit(e.target);
   });
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     if (e.target.type === 'time') commitTime(e.target);
     else if (e.target.id === 'mcpport') commitPort(e.target);
+    else ai.enter(e.target);
   });
   box.addEventListener('click', async (e) => {
     const t = e.target.closest('button');
-    if (!t) return;
+    if (!t || ai.click(t, e)) return;
     if (t.dataset.day !== undefined) pickKind(t);
     else if (t.id === 'off-add') addTimeOff();
     else if (t.dataset.offDel) dropTimeOff(t.dataset.offDel);
@@ -644,6 +654,7 @@ export function mountSettings(root, ctx) {
       // The new language arrives with the state; every window reloads into it.
       else if (name === 'lang') save((c) => { c.lang = t.dataset.v; });
       else if (name === 'agent') save((c) => { c.agent_settings = t.dataset.v; });
+      else if (name === 'ai') save((c) => { c.ai.agent = t.dataset.v; });
     } else if (t.dataset.sound) call('test_sound', { kind: t.dataset.sound });
     else if (t.dataset.ov) call('preview_overlay', { kind: t.dataset.ov });
     else if (t.dataset.copy) {
@@ -675,6 +686,7 @@ export function mountSettings(root, ctx) {
   async function reload() {
     cfg = await call('get_config');
     iphone = await call('iphone_state');
+    await ai.load();
     render();
   }
 
@@ -693,7 +705,11 @@ export function mountSettings(root, ctx) {
       const nsig = `${v.lock.base}|${v.started}|${v.day_end}|${v.kind}|${JSON.stringify(s.meta.mcp)}|${s.meta.admin}|${JSON.stringify(ph)}|${JSON.stringify(s.meta.update)}|${v.phase.kind}|${v.lock.blocked}`;
       if (nsig !== sig) { sig = nsig; if (cfg) render(); }
     },
-    show() { reload(); },
+    async show() {
+      await reload();
+      if (ctx.toAi) box.querySelector('#ai').scrollIntoView();
+      ctx.toAi = false;
+    },
     config() { reload(); },
     iphone: refreshIphone,
   };

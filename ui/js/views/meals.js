@@ -82,9 +82,6 @@ export function mountMeals(root, ctx) {
   let asking = false;
   let finding = false;
   let menuOpen = false;
-  const checking = new Set(); // the AI services that are looking at a key
-  // A key typed and left unsaved doesn't outlive the screen.
-  delete typed['api-key'];
 
   root.innerHTML = `<div id="meals"></div>`;
   const box = root.querySelector('#meals');
@@ -95,8 +92,6 @@ export function mountMeals(root, ctx) {
   const ready = () => cfg.meals.lat != null && cfg.meals.lon != null;
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const unsavedDiet = () => typed.diet != null && typed.diet !== cfg.meals.diet;
-  /** The AI service on the screen: a picked one shows at once, the config has it a moment later. */
-  const aiService = () => typed.provider ?? cfg.meals.provider;
 
   /** The agent is at work, or its last run failed. */
   function statusCard() {
@@ -230,48 +225,15 @@ export function mountMeals(root, ctx) {
         </div>
       </section>
       <section class="section">
-        <h2>${tr('meals_agent')}</h2>
-        <p class="section-d">${tr('meals_the_agent_looks_in_the_stores')}</p>
+        <h2>${tr('settings_ai')}</h2>
         <div class="surface">
-          <div class="setting fold"><div class="grow"><div class="t">${tr('meals_who_makes_the_list')}</div></div>
-            <div class="segmented" role="group">${[['claude', tr('meals_claude_code')], ['api', tr('meals_api_key')], ['custom', tr('meals_custom_command')]].map(([v, l]) =>
-              `<button class="interactive" data-agent="${v}" aria-pressed="${m.agent === v}">${CHECK}${l}</button>`).join('')}</div></div>
-          ${m.agent === 'api' ? ownModel() : m.agent === 'custom'
-            ? `<div class="setting col">${agentField('agent-cmd', tr('meals_custom_command'), 'codex exec --skip-git-repo-check -')}
-                <div class="d">${tr('meals_the_task_comes_on_stdin', { url: '<code>{mcp_url}</code>', config: '<code>{mcp_config}</code>' })}</div></div>`
-            : `<div class="setting"><span class="badge">${icon(st.claude ? 'check' : 'warning')}</span><div class="grow"><div class="d">${st.claude
-              ? tr('meals_found_it_runs_on_its_own', { path: `<code>${esc(st.claude)}</code>` })
-              : tr('meals_claude_code_isnt_found_install_it')}</div></div></div>`}
+          <div class="setting fold">${heading(tr('meals_who_makes_the_list'), { api: tr('meals_api_key'), custom: tr('meals_custom_command') }[cfg.ai.agent] || tr('meals_claude_code'))}
+            <button class="btn tonal interactive" id="ai-open">${icon('settings')}${tr('settings_ai_settings')}</button></div>
         </div>
       </section>`;
   }
 
-  const agentField = (id, label, hint) => `<div class="field"><input id="${id}" class="mono" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}" aria-label="${label}"></div>`;
   const heading = (title, about) => `<div class="grow"><div class="t">${title}</div><div class="d">${about}</div></div>`;
-
-  /** The language model the app asks by itself: whose it is, which one, and the user's key, which
-   *  lives only in its field until the service has accepted it. */
-  function ownModel() {
-    const { api_url } = cfg.meals;
-    const [service, saved] = st.providers.find(([p]) => p.id === aiService());
-    const checkingKey = checking.has(service.id);
-    const own = !service.name; // a service of the user's own choice
-    const chips = st.providers.map(([p]) => `<button class="chip interactive" data-provider="${p.id}" aria-pressed="${p === service}">${p === service ? CHECK : ''}${esc(p.name || tr('meals_other'))}</button>`).join('');
-    const title = tr('meals_api_key');
-    const key = saved
-      ? `<div class="setting fold">${heading(title, tr('meals_saved_it_stays_on_this', { service: esc(own ? api_url : service.name) }))}
-          <button class="btn tonal interactive" id="key-remove" ${checkingKey ? 'disabled' : ''}>${icon('delete')}${tr('meals_remove_the_key')}</button></div>`
-      : `<div class="setting col"><div class="hstack">${heading(title, own ? tr('meals_it_goes_only_to_this_address') : tr('meals_it_stays_on_this_pc', { service: esc(service.name) }))}
-            ${own ? '' : `<button class="btn text interactive" data-open="${esc(service.key_page)}">${icon('open')}${tr('meals_create_a_key')}</button>`}</div>
-          <div class="hstack"><div class="field grow"><input type="password" id="api-key" class="mono" autocomplete="off" spellcheck="false" placeholder="${tr('meals_paste_the_key_here')}" aria-label="${title}" ${checkingKey ? 'readonly' : ''}></div>
-            <button class="btn tonal interactive" id="key-save" ${checkingKey || !typed['api-key']?.trim() ? 'disabled' : ''}>${icon('check')}${checkingKey ? tr('meals_checking_the_key') : tr('meals_check_and_save')}</button></div></div>`;
-    return `<div class="setting col">${heading(tr('meals_ai_service'), tr('meals_clockmanage_makes_the_list_itself'))}
-          <div class="chips" role="group" aria-label="${tr('meals_ai_service')}">${chips}</div></div>
-        ${own ? `<div class="setting col">${heading(tr('meals_api_address'), tr('meals_any_service_that_works_like'))}${agentField('api-url', tr('meals_api_address'), 'https://api.x.ai/v1')}</div>` : ''}
-        <div class="setting col">${heading(tr('meals_model'), own ? tr('meals_its_name_as_the_service') : tr('meals_leave_it_empty_for', { model: `<code>${esc(service.model)}</code>` }))}
-          ${agentField('model', tr('meals_model'), service.model)}</div>
-        ${key}`;
-  }
 
   /** The store `stays` keeps its place on the screen, whatever changes above it. */
   function render(stays = opened) {
@@ -300,7 +262,7 @@ export function mountMeals(root, ctx) {
     const left = top - card();
     if (Math.abs(left) > 1 && !calm()) box.animate([{ transform: `translateY(${left}px)` }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2, 0, 0, 1)' });
     const m = cfg.meals;
-    const saved = { diet: m.diet, addr: m.address, 'list-time': hm(m.list_min), 'agent-cmd': m.agent_cmd, model: m.models[aiService()], 'api-url': m.api_url };
+    const saved = { diet: m.diet, addr: m.address, 'list-time': hm(m.list_min) };
     box.querySelectorAll('input, textarea').forEach((el) => {
       const text = typed[el.id] ?? saved[el.id] ?? '';
       if (el.value !== text) el.value = text;
@@ -386,40 +348,9 @@ export function mountMeals(root, ctx) {
     if (r) save((m) => { Object.assign(m, { address, place: r.label, lat: r.lat, lon: r.lon }); }, r.label, 'addr', text);
   }
 
-  /** Waits for the service to accept the key; an empty one removes the saved key. */
-  async function setKey(key) {
-    const provider = aiService();
-    if (checking.has(provider)) return;
-    checking.add(provider);
-    const url = typed['api-url']?.trim();
-    render();
-    await queue; // the key is checked with the model and at the address on the screen
-    const done = await run(() => {
-      // An address that was refused isn't saved: the key must not go to the one before it.
-      if (key && url != null && url !== cfg.meals.api_url) throw tr('meals_the_address_starts_with_https');
-      return call('meals_set_key', { provider, key });
-    });
-    checking.delete(provider);
-    if (done) {
-      // Meanwhile the key of another service may have been typed.
-      if (typed['api-key']?.trim() === key) delete typed['api-key'];
-      snack(done);
-    }
-    await refresh();
-    // The pressed button is gone or was off meanwhile. Not to "Remove the key": a second Enter would press it.
-    if (document.activeElement === document.body) (box.querySelector('#api-key') || box.querySelector('[data-provider][aria-pressed="true"]'))?.focus({ preventScroll: true });
-  }
-  const saveKey = () => { if (typed['api-key']?.trim()) setKey(typed['api-key'].trim()); };
-
-  /** The time and the agent's settings save when the field is left or on Enter: Chromium reports a
-   *  time after every typed digit. */
+  /** The time saves when the field is left or on Enter: Chromium reports one after every typed digit. */
   function commit({ id, value }) {
-    if (!(id in typed)) return;
-    const setting = { 'agent-cmd': 'agent_cmd', 'api-url': 'api_url' }[id];
-    if (setting) save((m) => { m[setting] = value.trim(); }, '', id);
-    const provider = aiService();
-    if (id === 'model') save((m) => { m.models[provider] = value.trim(); }, '', id);
-    if (id !== 'list-time') return;
+    if (id !== 'list-time' || !(id in typed)) return;
     const [h, min] = value.split(':').map(Number);
     if (value) save((m) => { m.list_min = h * 60 + min; }, '', id);
     else { delete typed[id]; render(); }
@@ -474,16 +405,15 @@ export function mountMeals(root, ctx) {
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     if (e.target.id === 'addr') findAddress();
-    else if (e.target.id === 'api-key') saveKey();
     else commit(e.target);
   });
   box.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     // Read now: by the time a queued save runs, a redraw may have made another button of this one.
-    const { tab: to, open, pick, more: food, day, unmark, food: marked, service, agent, provider, preset } = b.dataset;
+    const { tab: to, open, pick, more: food, day, unmark, food: marked, service, preset } = b.dataset;
     // A double click opens a product or a store once, and doesn't press what moved into the place.
-    if (e.detail > 1 && (open || pick || unmark || agent)) return;
+    if (e.detail > 1 && (open || pick || unmark)) return;
     if (to) go(to);
     else if (open) run(() => call('open_url', { url: open }), b);
     else if (pick) toggle(pick);
@@ -491,14 +421,6 @@ export function mountMeals(root, ctx) {
     else if (day) save((m) => { m.list_days[day] = !m.list_days[day]; });
     else if (unmark) run(() => call('meals_mark', { name: marked, mark: unmark, on: false }));
     else if (service) save((m) => { m.service = service; });
-    else if (agent) save((m) => { m.agent = agent; });
-    else if (provider && provider !== aiService()) {
-      // Another service has a model and a key of its own, to be typed at once.
-      ['model', 'api-url', 'api-key'].forEach((id) => delete typed[id]);
-      typed.provider = provider;
-      render();
-      save((m) => { m.provider = provider; }, '', 'provider');
-    }
     else if (preset) {
       typed.diet = presets().find(([id]) => id === preset)[2];
       render();
@@ -507,8 +429,10 @@ export function mountMeals(root, ctx) {
       render();
     } else if (b.id === 'again') newList();
     else if (b.id === 'addr-find') findAddress();
-    else if (b.id === 'key-save') saveKey();
-    else if (b.id === 'key-remove') setKey('');
+    else if (b.id === 'ai-open') {
+      ctx.toAi = true;
+      ctx.navigate('settings');
+    }
     else if (b.id === 'diet-save') saveDiet();
     else if (b.id === 'diet-undo') {
       delete typed.diet;

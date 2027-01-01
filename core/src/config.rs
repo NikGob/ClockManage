@@ -480,20 +480,16 @@ pub enum AgentSettings {
     Always,
 }
 
-/// Settings the agent never changes: its own access, its connection, pairings and keys, the
-/// command the app runs for Meals, where its API key goes and what is bought with it, and the page
-/// the iPhone opens.
-pub const AGENT_FIXED: [&str; 14] = [
+/// Settings the agent never changes: its own access, its connection, pairings and keys, the AI the
+/// app runs (a command, where the user's API key goes and what is bought with it), and the page the
+/// iPhone opens.
+pub const AGENT_FIXED: [&str; 10] = [
     "agent_settings",
     "mcp_enabled",
     "mcp_port",
     "plan_overrides",
     "phone.devices",
-    "meals.agent",
-    "meals.agent_cmd",
-    "meals.provider",
-    "meals.models",
-    "meals.api_url",
+    "ai",
     "sport.topic",
     "profiles.full.autolock_next",
     "profiles.light.autolock_next",
@@ -568,6 +564,8 @@ pub struct Config {
     /// Time off: every day of it is a day off with no plan, no lock and no autolock, whatever the
     /// week schedule says. Sorted, never overlapping; past ones stay for the journal.
     pub time_off: Vec<TimeOff>,
+    /// Who does what the app has for an AI.
+    pub ai: crate::ai::Ai,
     /// Diet, address and meal times.
     pub meals: crate::meals::Meals,
     /// Workout days, their reminders and the iPhone's link.
@@ -626,6 +624,7 @@ impl Default for Config {
             night_start: NightStart::default(),
             plan_overrides: BTreeMap::new(),
             time_off: vec![],
+            ai: crate::ai::Ai::default(),
             meals: crate::meals::Meals::default(),
             sport: crate::sport::Sport::default(),
             iphone: crate::iphone::Iphone::default(),
@@ -690,7 +689,6 @@ impl Config {
         self.normalize_time_off();
     }
 
-    /// Sorted, each at most [`MAX_TIME_OFF_DAYS`] long, overlapping and adjacent ones merged.
     /// An iPhone paired before 0.7 (under `meals`) stays paired: its link moves to `iphone`.
     fn migrate_iphone(&mut self) {
         let m = &mut self.meals;
@@ -708,6 +706,26 @@ impl Config {
         (to.link, to.subscription) = (link, sub);
     }
 
+    /// The AI set up in 0.7.0 or before (under `meals`) stays the one that works: it moves to `ai`.
+    fn migrate_ai(&mut self) {
+        let (m, ai) = (&mut self.meals, &mut self.ai);
+        let texts = [
+            (&mut m.old_agent, &mut ai.agent),
+            (&mut m.old_provider, &mut ai.provider),
+            (&mut m.old_api_url, &mut ai.api_url),
+            (&mut m.old_agent_cmd, &mut ai.agent_cmd),
+        ];
+        for (old, new) in texts {
+            if let Some(text) = old.take() {
+                *new = text;
+            }
+        }
+        if let Some(models) = m.old_models.take() {
+            ai.models = models;
+        }
+    }
+
+    /// Sorted, each at most [`MAX_TIME_OFF_DAYS`] long, overlapping and adjacent ones merged.
     fn normalize_time_off(&mut self) {
         let mut v: Vec<TimeOff> = self
             .time_off
@@ -803,6 +821,8 @@ impl Config {
     }
 
     pub fn normalize(&mut self) {
+        self.migrate_ai();
+        self.ai.normalize();
         self.meals.normalize();
         self.sport.normalize();
         self.migrate_iphone();
@@ -1455,6 +1475,13 @@ mod tests {
             serde_json::json!({ "agent_settings": "always" }),
             serde_json::json!({ "mcp_enabled": false }),
             serde_json::json!({ "phone": { "devices": [] } }),
+            serde_json::json!({ "ai": { "agent": "custom" } }),
+            serde_json::json!({ "ai": { "agent_cmd": "calc" } }),
+            serde_json::json!({ "ai": { "provider": "other" } }),
+            serde_json::json!({ "ai": { "api_url": "https://example.org/v1" } }),
+            serde_json::json!({ "ai": { "models": { "openai": "the-dearest" } } }),
+            // Where they were up to 0.7.0: `normalize` still reads them there.
+            serde_json::json!({ "meals": { "agent": "custom" } }),
             serde_json::json!({ "meals": { "agent_cmd": "calc" } }),
             serde_json::json!({ "meals": { "provider": "other" } }),
             serde_json::json!({ "meals": { "api_url": "https://example.org/v1" } }),
@@ -1495,6 +1522,20 @@ mod tests {
         let mut again: Config = serde_json::from_value(v).unwrap();
         again.normalize();
         assert_eq!(again.iphone, c.iphone);
+    }
+
+    #[test]
+    fn the_ai_set_up_under_meals_still_works() {
+        let set = serde_json::json!({ "agent": "api", "provider": "other", "models": { "other": "grok" }, "api_url": "https://api.x.ai/v1", "agent_cmd": "codex exec -" });
+        let mut old: Config = serde_json::from_value(serde_json::json!({ "meals": set })).unwrap();
+        old.normalize();
+        // Saved under `ai` only, and read from there.
+        let v = serde_json::to_value(&old).unwrap();
+        assert_eq!(v["ai"], set);
+        assert!(set.as_object().unwrap().keys().all(|k| v["meals"].get(k).is_none()), "{}", v["meals"]);
+        let mut again: Config = serde_json::from_value(v).unwrap();
+        again.normalize();
+        assert_eq!(again, old);
     }
 
     #[test]

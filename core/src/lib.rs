@@ -1,6 +1,7 @@
 //! ClockManage core: platform independent logic of the study timer.
 #![recursion_limit = "256"]
 
+pub mod ai;
 pub mod clock;
 pub mod config;
 pub mod day;

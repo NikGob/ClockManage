@@ -1,5 +1,5 @@
 //! The agent inside the app: it asks a language model with the user's own API key and runs the
-//! meal tools the model calls. No other program is needed, and the MCP server may be off.
+//! tools of the app that the model calls. No other program is needed, and the MCP server may be off.
 //!
 //! Every service is asked in its own dialect ([`Api`]). The conversation is a list of messages the
 //! way the service writes them, and it only grows: an answer goes back exactly as it came, because
@@ -10,8 +10,9 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
+use clockmanage_core::ai::{self, Ai, OWN_SERVICE};
 use clockmanage_core::i18n::tr;
-use clockmanage_core::meals::{self, Meals, OWN_SERVICE};
+use clockmanage_core::meals::short;
 use clockmanage_core::tr;
 use reqwest::blocking::Client;
 use reqwest::{redirect, Url};
@@ -114,15 +115,15 @@ fn own_address(typed: &str) -> Option<(String, String)> {
 
 impl Service {
     /// The service picked in Settings, or what is missing there.
-    pub fn new(m: &Meals, key: String) -> Result<Self, String> {
-        let p = meals::provider(&m.provider);
-        let model = m.models.get(p.id).map_or(p.model, String::as_str);
+    pub fn new(ai: &Ai, key: String) -> Result<Self, String> {
+        let p = ai::provider(&ai.provider);
+        let model = ai.models.get(p.id).map_or(p.model, String::as_str);
         let (name, url) = if p.id != OWN_SERVICE {
             (p.name.to_owned(), p.url.to_owned())
-        } else if m.api_url.is_empty() || model.is_empty() {
-            return Err(tr("meals_write_the_address_and_the_model").to_owned());
+        } else if ai.api_url.is_empty() || model.is_empty() {
+            return Err(tr("ai_write_the_address_and_the_model").to_owned());
         } else {
-            own_address(&m.api_url).ok_or(tr("meals_the_address_starts_with_https"))?
+            own_address(&ai.api_url).ok_or(tr("meals_the_address_starts_with_https"))?
         };
         if !key.chars().all(|c| c.is_ascii_graphic()) {
             return Err(tr!("meals_service_doesnt_accept_this_api_key", service = name));
@@ -216,7 +217,7 @@ impl Service {
         let text = match message {
             _ if bad_key => tr!("meals_service_doesnt_accept_this_api_key", service = self.name),
             // The text is saved, shown and pushed to the iPhone, and Google writes the key of a suspended user into it.
-            Some(message) => format!("{}: {}", self.name, meals::short(&message.replace(&self.key, "…"), 300)),
+            Some(message) => format!("{}: {}", self.name, short(&message.replace(&self.key, "…"), 300)),
             None => no_answer(code.to_string()),
         };
         // OpenRouter answers 402 while other requests hold the money, Groq 400 when the model wrote
@@ -306,9 +307,9 @@ impl Service {
         }
     }
 
-    /// Gives the model the `prompt` and the `tools` until it has saved a list: its last words, or
-    /// why the run ended early. It goes on only while `on`.
-    pub fn run(&self, prompt: &str, tools: &[Value], tool: &Tool, on: &dyn Fn() -> bool) -> Result<String, String> {
+    /// Gives the model the `prompt` and the `tools` until the one that `saves` has done so: its last
+    /// words, or why the run ended early. It goes on only while `on`.
+    pub fn run(&self, prompt: &str, tools: &[Value], saves: &str, tool: &Tool, on: &dyn Fn() -> bool) -> Result<String, String> {
         let mut talk = vec![user(prompt)];
         let (mut tokens, mut saved, mut told) = (0, false, false);
         while on() {
@@ -319,7 +320,7 @@ impl Service {
             }
             // Cut off at the longest answer: its last call may lack the end.
             if ["max_tokens", "max_output_tokens", "length"].contains(&answer.stop.as_str()) {
-                return Err(tr("meals_the_answer_got_cut_off_it").to_owned());
+                return Err(tr("ai_the_answer_got_cut_off_it").to_owned());
             }
             let nothing = answer.text.trim().is_empty() && answer.calls.is_empty();
             if nothing && (saved || told) {
@@ -331,14 +332,14 @@ impl Service {
             }
             if !answer.calls.is_empty() {
                 told = false;
-                let results = use_tools(&answer.calls, tools, tool, on);
-                saved |= answer.calls.iter().zip(&results).any(|(call, result)| call.name == "set_shopping_list" && result.is_ok());
+                let results = use_tools(&answer.calls, tools, saves, tool, on);
+                saved |= answer.calls.iter().zip(&results).any(|(call, result)| call.name == saves && result.is_ok());
                 talk.extend(self.results(&answer.calls, results));
             } else if saved || told {
-                return Ok(meals::short(&answer.text, 300));
+                return Ok(short(&answer.text, 300));
             } else {
                 told = true;
-                talk.push(user("Nobody reads what you write here, and no list is saved yet. Go on with the tools until set_shopping_list has saved it."));
+                talk.push(user(&format!("Nobody reads what you write here, and nothing is saved yet. Go on with the tools until {saves} has saved it.")));
             }
         }
         Ok(String::new())
@@ -349,10 +350,10 @@ fn user(text: &str) -> Value {
     json!({ "role": "user", "content": text })
 }
 
-/// Runs the calls of one answer, while `on`: searches side by side, as each takes a second or two, a
-/// list alone and in its turn, as the next one may correct it. Only the `tools` the model was given:
-/// what it reads in a store must not talk it into anything else.
-fn use_tools(calls: &[Call], tools: &[Value], tool: &Tool, on: &dyn Fn() -> bool) -> Vec<Result<String, String>> {
+/// Runs the calls of one answer, while `on`: searches side by side, as each takes a second or two, the
+/// one that `saves` alone and in its turn, as the next one may correct it. Only the `tools` the model
+/// was given: what it reads on a page must not talk it into anything else.
+fn use_tools(calls: &[Call], tools: &[Value], saves: &str, tool: &Tool, on: &dyn Fn() -> bool) -> Vec<Result<String, String>> {
     let one = |call: &Call| match &call.args {
         _ if !tools.iter().any(|t| t["name"] == call.name.as_str()) => Err(format!("There is no tool {}.", call.name)),
         None => Err("The arguments are not valid JSON.".to_owned()),
@@ -364,8 +365,8 @@ fn use_tools(calls: &[Call], tools: &[Value], tool: &Tool, on: &dyn Fn() -> bool
             running.into_iter().map(|r| r.join().unwrap_or_else(|_| Err("The tool failed.".to_owned()))).collect::<Vec<_>>()
         })
     };
-    let list = |call: &Call| call.name == "set_shopping_list";
-    let batches = calls.chunk_by(|a, b| !list(a) && !list(b)).flat_map(|calls| calls.chunks(AT_ONCE));
+    let alone = |call: &Call| call.name == saves;
+    let batches = calls.chunk_by(|a, b| !alone(a) && !alone(b)).flat_map(|calls| calls.chunks(AT_ONCE));
     batches.take_while(|_| on()).flat_map(batch).collect()
 }
 
@@ -374,6 +375,9 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tiny_http::{Header, Response, Server};
+
+    /// The tool that ends a run.
+    const SAVES: &str = "set_shopping_list";
 
     /// What a service was asked: the path, the headers and the body.
     type Asked = (String, String, Value);
@@ -473,7 +477,7 @@ mod tests {
                     _ => Ok("{}".into()),
                 }
             };
-            assert_eq!(service.run("Make a list", &tools(), &tool, &|| true), Ok("Saved.".into()), "{id}");
+            assert_eq!(service.run("Make a list", &tools(), SAVES, &tool, &|| true), Ok("Saved.".into()), "{id}");
             let mut used = used.into_inner().unwrap();
             used[..2].sort();
             assert_eq!(used, [r#"food_search {"query":"losos"}"#, "get_diet {}", r#"set_shopping_list {"groups":[]}"#], "{id}");
@@ -572,7 +576,7 @@ mod tests {
             all.insert(1, blank(id));
             all.insert(0, blank(id));
             let (service, asked) = fake(id, all.into_iter().map(ok).collect());
-            assert_eq!(service.run("Make a list", &tools(), &|_, _| Ok("{}".into()), &|| true), Ok("Saved.".into()), "{id}");
+            assert_eq!(service.run("Make a list", &tools(), SAVES, &|_, _| Ok("{}".into()), &|| true), Ok("Saved.".into()), "{id}");
             // It isn't sent back: the word that a list is still missing follows the results.
             let asked = asked.join().unwrap();
             let talk = asked[3].2["messages"].as_array().unwrap();
@@ -580,7 +584,7 @@ mod tests {
             assert!(talk.last().unwrap()["content"].as_str().unwrap().contains("set_shopping_list"), "{id}");
             // Two in a row are the end.
             let (service, _asked) = fake(id, vec![ok(blank(id)), ok(blank(id))]);
-            assert!(service.run("Make a list", &tools(), &|_, _| Ok("{}".into()), &|| true).is_ok(), "{id}");
+            assert!(service.run("Make a list", &tools(), SAVES, &|_, _| Ok("{}".into()), &|| true).is_ok(), "{id}");
         }
     }
 
@@ -595,7 +599,7 @@ mod tests {
     fn a_model_that_only_talks_is_told_once_that_nobody_reads_it() {
         let word = answers("anthropic").remove(2);
         let (service, asked) = fake("anthropic", vec![ok(word.clone()), ok(word)]);
-        assert_eq!(service.run("Make a list", &tools(), &|_, _| Ok(String::new()), &|| true), Ok("Saved.".into()));
+        assert_eq!(service.run("Make a list", &tools(), SAVES, &|_, _| Ok(String::new()), &|| true), Ok("Saved.".into()));
         let asked = asked.join().unwrap();
         assert!(asked[1].2["messages"][2]["content"].as_str().unwrap().contains("set_shopping_list"), "{asked:?}");
     }
@@ -604,16 +608,16 @@ mod tests {
     fn the_model_uses_only_the_tools_it_was_given_and_only_while_the_run_goes_on() {
         let call = |name: &str, args: &str| Call { id: String::new(), name: name.into(), args: serde_json::from_str(args).ok() };
         let calls = [call("set_settings", "{}"), call("food_search", "{\"query\":"), call("get_diet", "{}")];
-        let results = use_tools(&calls, &tools(), &|name, _| Ok(name.to_owned()), &|| true);
+        let results = use_tools(&calls, &tools(), SAVES, &|name, _| Ok(name.to_owned()), &|| true);
         assert_eq!(results, [Err("There is no tool set_settings.".into()), Err("The arguments are not valid JSON.".into()), Ok("get_diet".into())]);
         // Of very many calls none begins after the end.
         let (on, many) = (Mutex::new(0..2), Vec::from_iter((0..500).map(|_| call("get_diet", "{}"))));
-        assert_eq!(use_tools(&many, &tools(), &|_, _| Ok(String::new()), &|| on.lock().unwrap().next().is_some()).len(), 2 * AT_ONCE);
+        assert_eq!(use_tools(&many, &tools(), SAVES, &|_, _| Ok(String::new()), &|| on.lock().unwrap().next().is_some()).len(), 2 * AT_ONCE);
 
         let on = Mutex::new([true, false].into_iter());
         let (service, _asked) = fake("anthropic", vec![ok(answers("anthropic").remove(1))]);
         let never = |name: &str, _: Value| panic!("{name} after the end");
-        assert_eq!(service.run("Make a list", &tools(), &never, &|| on.lock().unwrap().next().unwrap_or(false)), Ok(String::new()));
+        assert_eq!(service.run("Make a list", &tools(), SAVES, &never, &|| on.lock().unwrap().next().unwrap_or(false)), Ok(String::new()));
     }
 
     #[test]
@@ -627,7 +631,7 @@ mod tests {
             begun_and_done.lock().unwrap().push(n.as_u64().unwrap());
             Ok(String::new())
         };
-        use_tools(&calls, &tools(), &tool, &|| true);
+        use_tools(&calls, &tools(), SAVES, &tool, &|| true);
         assert_eq!(begun_and_done.into_inner().unwrap()[4..], [3, 3, 4, 4]);
     }
 
@@ -637,15 +641,15 @@ mod tests {
         cut["choices"][0]["finish_reason"] = json!("length");
         let (service, _asked) = fake("deepseek", vec![ok(cut)]);
         let never = |name: &str, _: Value| panic!("{name} without its end");
-        assert_eq!(service.run("Make a list", &tools(), &never, &|| true), Err(tr("meals_the_answer_got_cut_off_it").to_owned()));
+        assert_eq!(service.run("Make a list", &tools(), SAVES, &never, &|| true), Err(tr("ai_the_answer_got_cut_off_it").to_owned()));
     }
 
     #[test]
     fn a_service_of_ones_own_needs_a_model_and_an_address_nobody_listens_to() {
         let own = |url: &str, model: &str| {
-            let mut m = Meals { provider: OWN_SERVICE.into(), api_url: url.into(), models: [(OWN_SERVICE.to_owned(), model.to_owned()), ("openai".to_owned(), "gpt".to_owned())].into(), ..Meals::default() };
-            m.normalize();
-            Service::new(&m, "any".into()).map(|s| (s.name, s.url))
+            let mut ai = Ai { provider: OWN_SERVICE.into(), api_url: url.into(), models: [(OWN_SERVICE.to_owned(), model.to_owned()), ("openai".to_owned(), "gpt".to_owned())].into(), ..Ai::default() };
+            ai.normalize();
+            Service::new(&ai, "any".into()).map(|s| (s.name, s.url))
         };
         let there = |host: &str, url: &str| Ok((host.to_owned(), url.to_owned()));
         assert_eq!(own("https://api.x.ai/v1/", "grok"), there("api.x.ai", "https://api.x.ai/v1"));
@@ -656,11 +660,11 @@ mod tests {
             assert_eq!(own(url, "grok"), unsafe_address(), "{url}");
         }
         for (url, model) in [("", "grok"), ("https://api.x.ai/v1", "")] {
-            assert_eq!(own(url, model), Err(tr("meals_write_the_address_and_the_model").to_owned()));
+            assert_eq!(own(url, model), Err(tr("ai_write_the_address_and_the_model").to_owned()));
         }
         // What can't be a key isn't sent anywhere.
-        let key = |key: &str| Service::new(&Meals::default(), key.into()).map(|s| (s.name, s.model)).ok();
-        assert_eq!(key("made-up-key"), Some(("Anthropic".into(), meals::CLAUDE_MODEL.into())));
+        let key = |key: &str| Service::new(&Ai::default(), key.into()).map(|s| (s.name, s.model)).ok();
+        assert_eq!(key("made-up-key"), Some(("Anthropic".into(), ai::CLAUDE_MODEL.into())));
         assert_eq!((key("two words"), key("ключ")), (None, None));
     }
 }

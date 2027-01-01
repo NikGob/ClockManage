@@ -1,5 +1,5 @@
 //! "Настройки": the week and its profiles, the study day, segment types, sounds, the look, the
-//! phones, Meals, MCP, the system and the version. Every change saves at once; the backend
+//! phones, Meals, Sport, the AI, MCP, the system and the version. Every change saves at once; the backend
 //! refuses what the lock doesn't allow, and the screen then shows the saved settings again.
 
 use std::collections::HashMap;
@@ -17,6 +17,7 @@ use crate::app::{Ctx, Loader};
 use crate::screens::segmented::Part;
 
 mod about;
+pub(super) mod ai;
 mod alerts;
 mod day;
 mod look;
@@ -38,6 +39,7 @@ pub struct Settings {
     edits: HashMap<String, String>,
     iphone: Loader<phone::IphoneState>,
     iphone_dirty: Arc<AtomicBool>,
+    ai: ai::AiState,
     /// The time off being picked, until it is added.
     off_from: Option<clockmanage_core::chrono::NaiveDate>,
     off_to: Option<clockmanage_core::chrono::NaiveDate>,
@@ -142,7 +144,7 @@ impl Settings {
                     self.phone(ui, c, &mut cfg);
                     shown += 1;
                 }
-                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
+                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address"]) {
                     let _p = crate::perf::Span::new("s_meals");
                     self.meals(ui, c, &mut cfg);
                     shown += 1;
@@ -151,6 +153,11 @@ impl Settings {
                 if matches(&["напоминания о тренировках", "тренировки", "workout reminders", "workouts", "зал", "gym", "iphone", "айфон"]) || ["спорт", "sport"].iter().any(|k| k.starts_with(&q)) {
                     let _p = crate::perf::Span::new("s_sport");
                     self.sport(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["ии", "ai", "нейросет", "модель", "model", "claude code", "клод", "агент", "agent", "api", "ключ", "key", "anthropic", "openai", "gpt", "gemini", "deepseek", "openrouter", "ollama", "тренер", "coach"]) {
+                    let _p = crate::perf::Span::new("s_ai");
+                    self.ai(ui, c, &mut cfg);
                     shown += 1;
                 }
                 if matches(&["mcp", "claude", "клод", "агент", "agent", "порт", "port", "сервер", "server", "ии", "ai"]) {
@@ -190,10 +197,12 @@ impl Settings {
         self.edits.clear();
         self.search.clear();
         self.iphone.reload();
+        self.ai.reload();
     }
 
     pub fn config_changed(&mut self) {
         self.stale = true;
+        self.ai.reload();
     }
 
     pub fn iphone_changed(&mut self) {
@@ -202,11 +211,20 @@ impl Settings {
 
     /// Save the draft as it is now; `ok` is said once it is saved.
     fn save(&self, c: &Ctx<'_>, cfg: &Config, ok: Option<String>) {
+        let job = self.save_job(cfg);
+        match ok {
+            Some(text) => c.run_say(move |s| job(s).map(|()| text)),
+            None => c.run(job),
+        }
+    }
+
+    /// What saves the draft as it is now, on a backend thread.
+    fn save_job(&self, cfg: &Config) -> impl FnOnce(&Arc<Shared>) -> Result<(), String> + Send + use<> {
         let n = self.saves.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let saves = self.saves.clone();
         let cfg = cfg.clone();
         saves.pending.fetch_add(1, Ordering::Relaxed);
-        let job = move |s: &Arc<Shared>| -> Result<(), String> {
+        move |s| {
             let r = {
                 let mut last = saves.applied.lock().unwrap_or_else(|e| e.into_inner());
                 if *last > n {
@@ -224,10 +242,6 @@ impl Settings {
             };
             saves.pending.fetch_sub(1, Ordering::Relaxed);
             r
-        };
-        match ok {
-            Some(text) => c.run_say(move |s| job(s).map(|()| text)),
-            None => c.run(job),
         }
     }
 

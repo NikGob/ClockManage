@@ -10,7 +10,7 @@ use clockmanage_core::day::{fmt_change, fmt_day_min, fmt_min, same_name, worked_
 use clockmanage_core::stats::{self, DayStats};
 use clockmanage_core::view::{self, View};
 use clockmanage_core::mcp::{McpHost, NightStartRequest, PlanRequest};
-use clockmanage_core::meals::OWN_SERVICE;
+use clockmanage_core::ai::OWN_SERVICE;
 use clockmanage_core::{Config, DayState};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1803,7 +1803,7 @@ pub fn apply_config(shared: &Arc<Shared>, cfg: Config) -> Result<Config, String>
 pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) -> Result<Config, String> {
     cfg.normalize();
     let shared = shared.clone();
-    let (autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, address_changed, sport_changed, saved) = shared.mutate(|g, now| {
+    let (autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, saved) = shared.mutate(|g, now| {
         // Paired phones are managed by pairing / "forget" only: a settings screen opened before
         // a phone was paired must not drop its token. Plans set ahead for dates come from MCP.
         cfg.phone.devices = g.cfg.phone.devices.clone();
@@ -1829,9 +1829,8 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let ctx = EditContext { locked: g.day.base_lock(now, &g.cfg) && !free };
         g.cfg.check_update(&cfg, ctx)?;
         // The key for the user's own service goes only to the address it was checked at.
-        let address_changed = cfg.meals.api_url != g.cfg.meals.api_url;
-        if address_changed {
-            if crate::agent::has_login(&cfg.meals.api_url) {
+        if cfg.ai.api_url != g.cfg.ai.api_url {
+            if crate::agent::has_login(&cfg.ai.api_url) {
                 return Err(tr("meals_the_address_starts_with_https").into());
             }
             crate::api_key::save(&shared.store.dir, OWN_SERVICE, "")?;
@@ -1884,13 +1883,10 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
             }
         }
         shared.store.save_config(&g.cfg);
-        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, address_changed, sport_changed, g.cfg.clone()))
+        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, g.cfg.clone()))
     })?;
     if lists_changed {
         crate::meals::start_from_now(&shared);
-    }
-    if address_changed {
-        shared.host.event(UiEvent::Meals);
     }
     if shared.demo {
         shared.host.event(UiEvent::Config);

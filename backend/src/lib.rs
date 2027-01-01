@@ -4,6 +4,7 @@
 //! [`iphone`]) for what the user does.
 
 mod agent;
+pub mod ai;
 mod api_key;
 pub mod app;
 pub mod blocker;

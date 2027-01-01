@@ -149,9 +149,9 @@ Texts never name a service: they take the brand name as `{service}`.
 
 ### Adding an AI service
 
-With the user's own API key the app is the agent itself (`backend/src/agent.rs`): it asks the service's model and runs the same tools as MCP has, `AGENT_TOOLS` in `core/src/meals.rs`. **Other** in Settings already takes any service with OpenAI's Chat Completions. One with a button of its own needs, in the same PR:
+The AI is set up once, in *Settings → AI* (`Config::ai`, `core/src/ai.rs`), and `backend/src/ai.rs` has it do a `Task` of any feature: a prompt, the MCP tools it may call and the one that saves the result. With the user's own API key the app is the agent itself (`backend/src/agent.rs`): it asks the service's model and runs the same tools as MCP has. **Other** in Settings already takes any service with OpenAI's Chat Completions. One with a button of its own needs, in the same PR:
 
-- `core/src/meals.rs`: its line in `PROVIDERS` (id, brand name, API address, default model, the page where keys are created), and the same id, name, model and page in `PROVIDERS` of `ui/js/mock.js`. The id also names its key file and never changes.
+- `core/src/ai.rs`: its line in `PROVIDERS` (id, brand name, API address, default model, the page where keys are created), and the same id, name, model and page in `PROVIDERS` of `ui/js/mock.js`. The id also names its key file and never changes.
 - `backend/src/agent.rs`: nothing if it takes Chat Completions as they are. What it wants otherwise goes into `body`, `send` and `read`, with its answers in the test `a_list_is_made_through_every_api`.
 - The README: Food that fits your diet (which services).
 
@@ -184,7 +184,7 @@ Sport is off by default too (`Config::sport.enabled`, *Settings → Sport*), und
 | build, CI, installer (`.github/workflows/`, `Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/tauri.linux.conf.json`, `scripts/linux-smoke.sh`) | Install, Development |
 | the i18n machinery or a language | the Languages badge, Good to know, the localization paragraph in Development |
 | the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
-| meals, delivery and AI services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`, `backend/src/agent.rs`, `backend/src/api_key.rs`) | Food that fits your diet, the MCP tool table and the example prompts, iPhone companion, Good to know (data files, internet requests) |
+| meals, delivery and AI services (`core/src/meals.rs`, `core/src/wolt.rs`, `core/src/ai.rs`, `backend/src/meals.rs`, `backend/src/ai.rs`, `backend/src/agent.rs`, `backend/src/api_key.rs`) | Food that fits your diet, the MCP tool table and the example prompts, iPhone companion, Good to know (data files, internet requests) |
 | Sport (`core/src/sport.rs`, `backend/src/sport.rs`, `desktop/src/screens/sport.rs`) | Get to the gym, Good to know (internet requests, the data files), the guide `docs/sport.md` |
 | the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `backend/src/inbox.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |

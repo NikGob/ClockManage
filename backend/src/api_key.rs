@@ -1,4 +1,4 @@
-//! The user's own API keys, one for each service of `clockmanage_core::meals::PROVIDERS`
+//! The user's own API keys, one for each service of `clockmanage_core::ai::PROVIDERS`
 //! (`provider` is its id). They are kept in files of their own, never in config.json: encrypted
 //! for this Windows user, on Linux readable by this user only.
 
@@ -17,10 +17,10 @@ pub fn is_saved(dir: &Path, provider: &str) -> bool {
 /// The saved key; without one, or when it can't be read (Windows was reset, say), what to do.
 pub fn read(dir: &Path, provider: &str) -> Result<String, String> {
     if !is_saved(dir, provider) {
-        return Err(tr("meals_enter_an_api_key_first").to_string());
+        return Err(tr("ai_enter_an_api_key_first").to_string());
     }
     let key = std::fs::read(file(dir, provider)).ok().and_then(|sealed| unseal(&sealed)).and_then(|key| String::from_utf8(key).ok());
-    key.filter(|key| !key.is_empty()).ok_or_else(|| tr("meals_the_saved_api_key_cant_be_read").to_string())
+    key.filter(|key| !key.is_empty()).ok_or_else(|| tr("ai_the_saved_api_key_cant_be_read").to_string())
 }
 
 /// An empty key removes the saved one.
@@ -98,7 +98,7 @@ mod tests {
     fn a_key_is_kept_sealed_until_it_is_removed() {
         let dir = std::env::temp_dir().join(format!("cm-key-{}", std::process::id()));
         // Written after each answer: another test may switch the language in between.
-        let none = || Err(tr("meals_enter_an_api_key_first").to_string());
+        let none = || Err(tr("ai_enter_an_api_key_first").to_string());
         assert_eq!(read(&dir, "openai"), none());
         save(&dir, "openai", "sk-made-up").unwrap();
         assert!(is_saved(&dir, "openai") && !is_saved(&dir, "gemini"));
@@ -116,7 +116,7 @@ mod tests {
         }
         // Not sealed by this user, or cut short by a full disk.
         std::fs::write(file(&dir, "openai"), b"").unwrap();
-        assert_eq!(read(&dir, "openai"), Err(tr("meals_the_saved_api_key_cant_be_read").to_string()));
+        assert_eq!(read(&dir, "openai"), Err(tr("ai_the_saved_api_key_cant_be_read").to_string()));
         save(&dir, "openai", "").unwrap();
         save(&dir, "openai", "").unwrap();
         assert_eq!(read(&dir, "openai"), none());

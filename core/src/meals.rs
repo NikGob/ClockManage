@@ -21,12 +21,7 @@ use crate::tr;
 use crate::webpush::{Subscription, MAX_PLAINTEXT};
 
 /// The MCP tools the agent may call: the meal ones only.
-pub const AGENT_TOOLS: &str = "mcp__clockmanage__get_diet mcp__clockmanage__food_search mcp__clockmanage__get_shopping_list mcp__clockmanage__set_shopping_list";
-/// What Claude Code is asked to use, by its full id: an alias or the default of an older version may
-/// name a retired model (`claude-sonnet-4-5-20250929` until 2026-11-30), and the run dies of a 404.
-pub const CLAUDE_MODEL: &str = "claude-sonnet-5-6";
-/// The command of 0.5 builds, before the agent picker: a config holding it means Claude Code.
-const OLD_DEFAULT_AGENT: &str = "claude -p --mcp-config \"{mcp_config}\" --strict-mcp-config --allowedTools \"mcp__clockmanage__get_diet mcp__clockmanage__wolt_search mcp__clockmanage__wolt_menu mcp__clockmanage__set_meal_options\"";
+pub const AGENT_TOOLS: [&str; 4] = ["get_diet", "food_search", "get_shopping_list", "set_shopping_list"];
 /// Stores farther than this from the address are left out, whatever the service says.
 pub const MAX_KM: f64 = 15.0;
 /// The longest list, products.
@@ -45,39 +40,6 @@ const KEEP_PAST: usize = 8;
 /// Delivery services food can come from: (id in the config, the brand name shown). A new one
 /// (Yandex Eda, Samokat, Kuper…) gets its id here and its `Service` in the app.
 pub const SERVICES: [(&str, &str); 1] = [("wolt", "Wolt")];
-
-/// A language model service the app can ask with the user's own API key.
-#[derive(Debug, Serialize)]
-pub struct Provider {
-    pub id: &'static str,
-    /// The brand name.
-    pub name: &'static str,
-    /// Where its API is.
-    pub url: &'static str,
-    /// What it is asked for unless the user names another one.
-    pub model: &'static str,
-    /// The page where a key is created.
-    pub key_page: &'static str,
-}
-
-/// The id of a service of the user's own choice: they give its address and the model.
-pub const OWN_SERVICE: &str = "other";
-
-/// The services a key can be for. How each of them is asked is in the app (`backend/src/agent.rs`).
-/// The models are the middle ones: good with tools, not the dearest.
-pub static PROVIDERS: [Provider; 6] = [
-    Provider { id: "anthropic", name: "Anthropic", url: "https://api.anthropic.com/v1", model: CLAUDE_MODEL, key_page: "https://platform.claude.com/keys/api-keys" },
-    Provider { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-6.2-sol", key_page: "https://platform.openai.com/settings/organization/api-keys" },
-    Provider { id: "gemini", name: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-helium", key_page: "https://aistudio.google.com/apikey" },
-    Provider { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com", model: "deepseek-flash", key_page: "https://platform.deepseek.com/api_keys" },
-    Provider { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-5.6", key_page: "https://openrouter.ai/settings/keys" },
-    Provider { id: OWN_SERVICE, name: "", url: "", model: "", key_page: "" },
-];
-
-/// The service of an id of `PROVIDERS`.
-pub fn provider(id: &str) -> &'static Provider {
-    PROVIDERS.iter().find(|p| p.id == id).unwrap_or(&PROVIDERS[0])
-}
 
 /// The brand name of a service id.
 pub fn service_name(id: &str) -> &'static str {
@@ -102,18 +64,6 @@ pub struct Meals {
     pub list_days: [bool; 7],
     /// …or at this time on a day without study, minutes after midnight.
     pub list_min: u32,
-    /// Who makes the list: "claude" (Claude Code, found by itself), "api" (the app itself asks a
-    /// language model, with the user's key to `provider`) or "custom" (`agent_cmd`).
-    pub agent: String,
-    /// Whose API key it is: an id of `PROVIDERS`.
-    pub provider: String,
-    /// The model to ask, for each service the user named one for; the others get that of `PROVIDERS`.
-    pub models: BTreeMap<String, String>,
-    /// The address of the user's own service (`OWN_SERVICE`).
-    pub api_url: String,
-    /// The custom agent's shell command: the prompt comes on stdin, `{mcp_url}` is the MCP
-    /// address and `{mcp_config}` a Claude-style config file.
-    pub agent_cmd: String,
     /// Before 0.7 the iPhone lived here: read only, `Config::normalize` moves it to `iphone`.
     #[serde(rename = "pwa_url", skip_serializing)]
     pub old_pwa_url: Option<String>,
@@ -123,6 +73,17 @@ pub struct Meals {
     pub old_link: Option<Link>,
     #[serde(rename = "subscription", skip_serializing)]
     pub old_subscription: Option<Subscription>,
+    /// Up to 0.7.0 the AI was set up here: read only too, `Config::normalize` moves it to `ai`.
+    #[serde(rename = "agent", skip_serializing)]
+    pub old_agent: Option<String>,
+    #[serde(rename = "provider", skip_serializing)]
+    pub old_provider: Option<String>,
+    #[serde(rename = "models", skip_serializing)]
+    pub old_models: Option<BTreeMap<String, String>>,
+    #[serde(rename = "api_url", skip_serializing)]
+    pub old_api_url: Option<String>,
+    #[serde(rename = "agent_cmd", skip_serializing)]
+    pub old_agent_cmd: Option<String>,
 }
 
 /// A diet for a clear head on study days; the user's own replaces it.
@@ -143,15 +104,15 @@ impl Default for Meals {
             // Monday and Thursday.
             list_days: [true, false, false, true, false, false, false],
             list_min: 18 * 60,
-            agent: "claude".into(),
-            provider: PROVIDERS[0].id.into(),
-            models: BTreeMap::new(),
-            api_url: String::new(),
-            agent_cmd: String::new(),
             old_pwa_url: None,
             old_vapid_key: None,
             old_link: None,
             old_subscription: None,
+            old_agent: None,
+            old_provider: None,
+            old_models: None,
+            old_api_url: None,
+            old_agent_cmd: None,
         }
     }
 }
@@ -162,14 +123,6 @@ impl Meals {
             self.diet = default_diet().into();
         }
         self.list_min = self.list_min.min(24 * 60 - 1);
-        if self.agent_cmd == OLD_DEFAULT_AGENT {
-            self.agent_cmd.clear();
-        }
-        if !["api", "custom"].contains(&self.agent.as_str()) {
-            self.agent = "claude".into();
-        }
-        self.provider = provider(&self.provider).id.into();
-        self.models.retain(|_, model| !model.is_empty());
         if !SERVICES.iter().any(|s| s.0 == self.service) {
             self.service = SERVICES[0].0.into();
         }
@@ -939,20 +892,6 @@ pub fn push_payload(body: &str, mut list: Value) -> String {
 
 // ---- the agent ----
 
-/// Why there is no list when the agent ended without one; what it printed goes under "Details".
-/// What Claude Code prints about itself, and a raw API 404 of a retired model, are said in words.
-pub fn agent_gave_up(output: &str) -> &'static str {
-    if output.contains("not_found_error") && output.contains("model") {
-        tr("meals_claudes_model_is_no_longer_available")
-    } else if output.contains("unknown option '--tools'") {
-        tr("meals_this_claude_code_is_too_old")
-    } else if output.contains("Please run /login") {
-        tr("meals_claude_code_isnt_logged_in")
-    } else {
-        tr("meals_the_agent_ended_without_a_list")
-    }
-}
-
 /// What the agent is told (English: the model reads it).
 pub fn agent_prompt(today: NaiveDate, (from, to): (NaiveDate, NaiveDate), lang: &str) -> String {
     let days = (to - from).num_days() + 1;
@@ -1077,27 +1016,6 @@ mod tests {
         let old: Meals = serde_json::from_str(r#"{ "diet": "x", "max_km": 3.0, "times": [780, 1140], "lead_min": 30 }"#).unwrap();
         assert!(!old.enabled);
         assert_eq!((old.diet.as_str(), old.list_days, old.list_min), ("x", [true, false, false, true, false, false, false], 1080));
-    }
-
-    #[test]
-    fn the_old_default_command_means_claude_code() {
-        let mut m = Meals { agent: String::new(), agent_cmd: OLD_DEFAULT_AGENT.into(), ..Meals::default() };
-        m.normalize();
-        assert_eq!((m.agent.as_str(), m.agent_cmd.as_str()), ("claude", ""));
-        let mut m = Meals { agent: "custom".into(), agent_cmd: "codex exec -".into(), ..Meals::default() };
-        m.normalize();
-        assert_eq!((m.agent.as_str(), m.agent_cmd.as_str()), ("custom", "codex exec -"));
-    }
-
-    #[test]
-    fn a_key_is_for_a_service_the_app_knows() {
-        let mut m = Meals { agent: "api".into(), provider: "nobody".into(), ..Meals::default() };
-        m.normalize();
-        assert_eq!((m.agent.as_str(), m.provider.as_str()), ("api", "anthropic"));
-        m.provider = OWN_SERVICE.into();
-        m.models = [("openai", "gpt"), ("other", "")].map(|(id, model)| (id.to_owned(), model.to_owned())).into();
-        m.normalize();
-        assert_eq!((m.provider.as_str(), m.models.into_iter().collect::<Vec<_>>()), ("other", vec![("openai".into(), "gpt".into())]));
     }
 
     #[test]
@@ -1401,15 +1319,6 @@ mod tests {
         assert_eq!(news(&g, &Lines::default()), "1, 2, 3, 4 +2");
         assert!(l.title.contains("вт 15 – чт 17 дек"));
         assert!(l.note.contains("пн 14 дек, 16:47") && l.note.contains("чт 17 дек"), "{}", l.note);
-    }
-
-    #[test]
-    fn what_claude_code_ends_with_is_said_in_words() {
-        let raw = r#"API Error 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-4-5-20250929"}}"#;
-        assert_eq!(agent_gave_up(raw), "Модель Claude больше недоступна. Обновите Claude Code и попробуйте ещё раз.");
-        assert_ne!(agent_gave_up("stopped"), agent_gave_up(raw));
-        assert!(agent_gave_up("error: unknown option '--tools'").contains("claude update"));
-        assert!(agent_gave_up("Not logged in · Please run /login").contains("API-ключ"));
     }
 
     #[test]

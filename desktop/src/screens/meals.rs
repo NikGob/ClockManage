@@ -1,7 +1,6 @@
 //! "Еда" (Meals, an optional feature): the shopping list an agent makes for the diet, by store and
 //! by food (`list`), "New list", and the settings: the list days, the marked foods, the delivery
-//! address, the diet, the paired iPhone and the agent: Claude Code, the app itself with the user's
-//! API key, or a command. The screen shows only while Meals is on.
+//! address, the diet and the paired iPhone. The screen shows only while Meals is on.
 //!
 //! Drawn as the web screen: sections with a coloured heading over rounded surfaces of rows
 //! (`.section`, `.surface`, `.setting`), the settings at most 760 wide.
@@ -16,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use clockmanage_backend::meals::{self, MealsView};
 use clockmanage_backend::{app, Shared};
 use clockmanage_core::i18n::tr;
-use clockmanage_core::meals::{Mark, Meals as MealsCfg, Provider, OWN_SERVICE};
+use clockmanage_core::meals::{Mark, Meals as MealsCfg};
 use clockmanage_core::tr;
 use clockmanage_core::Config;
 use egui::text::LayoutJob;
@@ -25,7 +24,7 @@ use nikgob_md3e::components::{anim, Button, FilterChip, InputChip, LoadingIndica
 use nikgob_md3e::{lerp_color, with_opacity, Icon, Theme, TypeRole, TypeStyle};
 
 use super::log::seg::{lay, segmented, state_layer, text, Text};
-use super::settings::{time_field, week::weekday};
+use super::settings::{self, time_field, week::weekday};
 use crate::app::{Ctx, Loader, Undo};
 use crate::widgets;
 use list::List;
@@ -46,7 +45,7 @@ const ROW_GAP: f32 = 16.0;
 const MIN_TEXT: f32 = 140.0;
 /// `.setting .t` and `.d`: 16/24 and 14/20 without letter spacing.
 const T_STYLE: TypeStyle = TypeStyle::new(16.0, 24.0, 400, 0.0);
-const D_STYLE: TypeStyle = TypeStyle::new(14.0, 20.0, 400, 0.0);
+pub(super) const D_STYLE: TypeStyle = TypeStyle::new(14.0, 20.0, 400, 0.0);
 /// Marks a stretch of a description to show as code (a path, a placeholder).
 const CODE_ON: char = '\u{1}';
 const CODE_OFF: char = '\u{2}';
@@ -77,14 +76,6 @@ pub struct Meals {
     asking: Arc<AtomicBool>,
     /// The list time being typed (`time_field`).
     edits: HashMap<String, String>,
-    /// What is typed and picked in the agent's settings (`agent_text`), until the config has it.
-    typed: HashMap<&'static str, String>,
-    /// When an AI service was picked: the page moves then.
-    picked_at: f64,
-    /// The user's own API key being typed: it goes to `meals_set_key` and nowhere else.
-    key: String,
-    key_saved: Arc<AtomicBool>,
-    checking: Arc<AtomicBool>,
 }
 
 /// Ready diets: (id, name, text), built when drawn so the texts are in the current language.
@@ -126,7 +117,7 @@ fn save(c: &Ctx<'_>, ok: Option<String>, done: Option<Arc<AtomicBool>>, f: impl 
 
 /// Opens a page in the browser. The second press of a double click opens nothing: the page is
 /// already open, or the first press has moved the list and something else is under the pointer.
-fn open(ui: &Ui, c: &Ctx<'_>, url: &str) {
+pub(super) fn open(ui: &Ui, c: &Ctx<'_>, url: &str) {
     if !ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
         let url = url.to_owned();
         c.run(move |_| meals::open_url(&url));
@@ -180,7 +171,7 @@ fn divider(ui: &mut Ui) {
 }
 
 /// A wrapped paragraph in `style`; `CODE_ON`…`CODE_OFF` stretches show as code.
-fn para(ui: &mut Ui, t: &str, style: TypeStyle, color: Color32) {
+pub(super) fn para(ui: &mut Ui, t: &str, style: TypeStyle, color: Color32) {
     let g = rich(ui, t, style, color, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
     g.paint(ui.painter(), rect.min, color);
@@ -208,7 +199,7 @@ fn rich(ui: &Ui, t: &str, style: TypeStyle, color: Color32, width: f32) -> Text 
     lay(ui, job, style)
 }
 
-fn code(t: &str) -> String {
+pub(super) fn code(t: &str) -> String {
     format!("{CODE_ON}{t}{CODE_OFF}")
 }
 
@@ -293,18 +284,8 @@ fn col(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The agent's setting `id`, with `provider` picked.
-fn agent_text<'a>(m: &'a mut MealsCfg, provider: &str, id: &str) -> &'a mut String {
-    match id {
-        "provider" => &mut m.provider,
-        "model" => m.models.entry(provider.to_owned()).or_default(),
-        "api-url" => &mut m.api_url,
-        _ => &mut m.agent_cmd,
-    }
-}
-
 /// The title of a setting and a line about it, above its field.
-fn heading(ui: &mut Ui, title: &str, about: &str) {
+pub(super) fn heading(ui: &mut Ui, title: &str, about: &str) {
     let s = Theme::get(ui.ctx()).scheme;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -314,7 +295,7 @@ fn heading(ui: &mut Ui, title: &str, about: &str) {
 }
 
 /// `.chip` of the ready diets and the AI services: an outlined pill, filled when chosen.
-fn pill(ui: &mut Ui, salt: &str, label: &str, on: bool) -> Response {
+pub(super) fn pill(ui: &mut Ui, salt: &str, label: &str, on: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let t = text(ui, TypeRole::LabelLarge.style(), label, s.on_surface, f32::INFINITY);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(t.size().x + 28.0, 32.0), Sense::click());
@@ -335,14 +316,14 @@ fn pill(ui: &mut Ui, salt: &str, label: &str, on: bool) -> Response {
 
 /// What a field takes: words, a command, or a secret shown as dots.
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Text,
     Code,
     Secret,
 }
 
 /// `.field input`: an outlined box 40 tall, the text 14 px in from its sides.
-fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, kind: Kind) -> Response {
+pub(super) fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, kind: Kind) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
     let font = if kind == Kind::Code { FontId::new(13.0, FontFamily::Monospace) } else { TypeRole::BodyLarge.font_id() };
@@ -426,9 +407,6 @@ impl Meals {
         if self.addr_saved.swap(false, Ordering::Relaxed) {
             self.addr = None;
         }
-        if self.key_saved.swap(false, Ordering::Relaxed) {
-            self.key.clear();
-        }
         let st = self.state.get(c, |s| Ok(Arc::new(meals::meals_state(s)))).and_then(|g| g.clone());
         let st = match st {
             None => {
@@ -510,7 +488,7 @@ impl Meals {
             ui.spacing_mut().item_spacing.y = 0.0;
             let tabs = ui.scope(|ui| segmented(ui, "meals-tab", &opts, sel));
             if let Some(i) = tabs.inner {
-                self.go(c, TABS[i]);
+                self.go(TABS[i]);
             }
             match &st.list {
                 Some(_) if shown != Tab::Settings => about_list(ui, tabs.response.rect, st),
@@ -526,8 +504,7 @@ impl Meals {
         });
     }
 
-    fn go(&mut self, c: &Ctx<'_>, tab: Tab) {
-        self.commit_agent(c);
+    fn go(&mut self, tab: Tab) {
         self.tab = Some(tab);
         self.list = List::default();
         self.to_top = true;
@@ -552,7 +529,7 @@ impl Meals {
             return;
         }
         if ready(c.cfg) {
-            self.go(c, Tab::Stores);
+            self.go(Tab::Stores);
         }
         self.details = false;
         self.asking.store(true, Ordering::Relaxed);
@@ -562,24 +539,6 @@ impl Meals {
             flag.store(false, Ordering::Relaxed);
             r
         });
-    }
-
-    fn commit_agent(&mut self, c: &Ctx<'_>) {
-        if !self.typed.is_empty() {
-            save(c, None, None, self.typed_agent(c));
-        }
-    }
-
-    /// The AI service on the screen: a picked one shows at once, the config has it a moment later.
-    fn provider(&self, c: &Ctx<'_>) -> String {
-        self.typed.get("provider").unwrap_or(&c.cfg.meals.provider).clone()
-    }
-
-    /// What is typed into the agent's settings, as a change of the config.
-    fn typed_agent(&mut self, c: &Ctx<'_>) -> impl FnOnce(&mut MealsCfg) + Send + 'static {
-        self.typed.values_mut().for_each(|t| *t = t.trim().to_owned());
-        let (typed, provider) = (self.typed.clone(), self.provider(c));
-        move |m| typed.into_iter().for_each(|(id, t)| *agent_text(m, &provider, id) = t)
     }
 
     /// The agent is at work, or its last run failed: a card of its own.
@@ -632,7 +591,7 @@ impl Meals {
                 row(ui, "hint", Lead::None, None, Some(hint), if ok { None } else { Some(&mut button) });
             });
             if go {
-                self.go(c, Tab::Settings);
+                self.go(Tab::Settings);
             }
             return;
         };
@@ -650,12 +609,7 @@ impl Meals {
 
     fn settings_tab(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &MealsView) {
         let s = Theme::get(ui.ctx()).scheme;
-        let mut m = c.cfg.meals.clone();
-        let provider = self.provider(c);
-        // While a save is on its way the config is behind: a text put back must be saved again.
-        if SAVING.try_lock().is_ok() {
-            self.typed.retain(|id, t| t != agent_text(&mut m, &provider, id));
-        }
+        let m = c.cfg.meals.clone();
 
         // The list: its days, its time and the marked foods.
         section(ui, tr("meals_shopping_list"), Some(tr("meals_the_agent_picks_what_your_diet")), |ui| {
@@ -798,159 +752,18 @@ impl Meals {
         });
         ui.add_space(24.0);
 
-        // The agent that makes the list.
-        section(ui, tr("meals_agent"), Some(tr("meals_the_agent_looks_in_the_stores")), |ui| {
-            const AGENTS: [&str; 3] = ["claude", "api", "custom"];
-            let opts = [(tr("meals_claude_code"), None), (tr("meals_api_key"), None), (tr("meals_custom_command"), None)];
-            let sel = AGENTS.iter().position(|a| *a == m.agent).unwrap_or(0);
-            let mut picked = None;
-            let mut who = |ui: &mut Ui| picked = segmented(ui, "meals-agent", &opts, sel);
-            row(ui, "agent", Lead::None, Some(tr("meals_who_makes_the_list")), None, Some(&mut who));
-            // The second press of a double click on a service may land here.
-            if let Some(i) = picked.filter(|_| ui.input(|i| i.time) - self.picked_at > 0.5) {
-                self.commit_agent(c);
-                save(c, None, None, move |m| m.agent = AGENTS[i].to_owned());
-            }
-            divider(ui);
-            match AGENTS[sel] {
-                "api" => self.own_model(ui, c, st),
-                "custom" => col(ui, |ui| {
-                    self.agent_field(ui, c, "agent-cmd", "codex exec --skip-git-repo-check -");
-                    para(ui, &tr!("meals_the_task_comes_on_stdin", url = code("{mcp_url}"), config = code("{mcp_config}")), D_STYLE, s.on_surface_variant);
-                }),
-                _ => {
-                    let (icon, text) = match &st.claude {
-                        Some(path) => (Icon::Check, tr!("meals_found_it_runs_on_its_own", path = code(path))),
-                        None => (Icon::Warning, tr("meals_claude_code_isnt_found_install_it").to_owned()),
-                    };
-                    row(ui, "claude", Lead::Badge(icon), None, Some(&text), None);
-                }
-            }
-        });
-    }
-
-    /// The language model the app asks by itself: whose it is, which one, and the user's key.
-    fn own_model(&mut self, ui: &mut Ui, c: &Ctx<'_>, st: &MealsView) {
-        let provider = self.provider(c);
-        let Some(&(service, saved)) = st.providers.iter().find(|(p, _)| p.id == provider) else { return };
-        let own = service.id == OWN_SERVICE;
-        let mut picked = None;
-        col(ui, |ui| {
-            heading(ui, tr("meals_ai_service"), tr("meals_clockmanage_makes_the_list_itself"));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                for (p, _) in &st.providers {
-                    let name = if p.id == OWN_SERVICE { tr("meals_other") } else { p.name };
-                    if pill(ui, p.id, name, p.id == service.id).clicked() && p.id != service.id {
-                        picked = Some(p.id);
-                    }
-                }
-            });
-        });
-        if own {
-            divider(ui);
-            col(ui, |ui| {
-                heading(ui, tr("meals_api_address"), tr("meals_any_service_that_works_like"));
-                self.agent_field(ui, c, "api-url", "https://api.x.ai/v1");
-            });
-        }
-        divider(ui);
-        col(ui, |ui| {
-            let about = if own { tr("meals_its_name_as_the_service").to_owned() } else { tr!("meals_leave_it_empty_for", model = code(service.model)) };
-            heading(ui, tr("meals_model"), &about);
-            self.agent_field(ui, c, "model", service.model);
-        });
-        divider(ui);
-        self.own_key(ui, c, service, saved);
-        if let Some(id) = picked {
-            // What was typed for the other service was saved when its field was left.
-            self.typed = HashMap::from([("provider", id.to_owned())]);
-            self.picked_at = ui.input(|i| i.time);
-            self.commit_agent(c);
-            self.key.clear();
-            // A key still being checked is for the other service: the field and the button are free.
-            (self.checking, self.key_saved) = Default::default();
-        }
-    }
-
-    /// A field of the agent's settings, saved when it is left or Enter is pressed, as the web's
-    /// `change`.
-    fn agent_field(&mut self, ui: &mut Ui, c: &Ctx<'_>, id: &'static str, hint: &str) {
-        let provider = self.provider(c);
-        let mut text = self.typed.get(id).cloned().unwrap_or_else(|| agent_text(&mut c.cfg.meals.clone(), &provider, id).clone());
-        let w = ui.available_width();
-        // A field of its own for each service: Undo must not bring back the model of another.
-        let r = field(ui, &format!("{id} {provider}"), &mut text, hint, w, Kind::Code);
-        if r.changed() {
-            self.typed.insert(id, text);
-        }
-        if r.lost_focus() {
-            self.commit_agent(c);
-        }
-    }
-
-    /// The user's API key for `service`: typed, checked and saved, or removed.
-    fn own_key(&mut self, ui: &mut Ui, c: &Ctx<'_>, service: &'static Provider, saved: bool) {
-        let title = tr("meals_api_key");
-        let own = service.id == OWN_SERVICE;
-        if saved {
-            let about = tr!("meals_saved_it_stays_on_this", service = if own { &c.cfg.meals.api_url } else { service.name });
-            let mut remove = false;
-            let mut button = |ui: &mut Ui| remove = tonal(ui, tr("meals_remove_the_key"), Icon::Delete, true).clicked();
-            row(ui, "own-key", Lead::None, Some(title), Some(&about), Some(&mut button));
-            if remove {
-                c.run_say(|s| meals::meals_set_key(s, service, ""));
-            }
-            return;
-        }
-        let about = if own { tr("meals_it_goes_only_to_this_address").to_owned() } else { tr!("meals_it_stays_on_this_pc", service = service.name) };
-        let mut create = false;
-        let mut button = |ui: &mut Ui| {
-            create = ui.add(Button::new(tr("meals_create_a_key")).icon(Icon::Open).style(Style::Text).size(Size::S).id_salt("create-key")).clicked();
-        };
-        row(ui, "own-key", Lead::None, Some(title), Some(&about), if own { None } else { Some(&mut button) });
-        if create {
-            open(ui, c, service.key_page);
-        }
-        let under = Margin { left: ROW_PAD.x as i8, right: ROW_PAD.x as i8, top: 0, bottom: ROW_PAD.y as i8 };
-        egui::Frame::new().inner_margin(under).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = ROW_GAP;
-            let checking = self.checking.load(Ordering::Relaxed);
-            let ready = !checking && !self.key.trim().is_empty();
-            let label = if checking { tr("meals_checking_the_key") } else { tr("meals_check_and_save") };
-            let full = ui.available_width();
-            let mut check = false;
-            let mut key = |ui: &mut Ui, w: f32| {
-                let r = field(ui, "own-key", &mut self.key, tr("meals_paste_the_key_here"), w, Kind::Secret);
-                check |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                // Undo must not bring a saved key back.
-                if self.key.is_empty() && !r.has_focus() {
-                    egui::text_edit::TextEditState::default().store(ui.ctx(), r.id);
-                }
+        // Who makes the list is picked in Settings.
+        section(ui, tr("settings_ai"), None, |ui| {
+            let who = match c.cfg.ai.agent.as_str() {
+                "api" => tr("meals_api_key"),
+                "custom" => tr("meals_custom_command"),
+                _ => tr("meals_claude_code"),
             };
-            let pressed = if full < 480.0 {
-                key(ui, full);
-                tonal(ui, label, Icon::Check, ready).clicked()
-            } else {
-                ui.allocate_ui_with_layout(Vec2::new(full, 40.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let pressed = tonal(ui, label, Icon::Check, ready).clicked();
-                    key(ui, ui.available_width().max(1.0));
-                    pressed
-                })
-                .inner
-            };
-            if ready && (pressed || check) {
-                self.checking.store(true, Ordering::Relaxed);
-                let (key, checking, saved) = (self.key.clone(), self.checking.clone(), self.key_saved.clone());
-                // The key is checked with the model and at the address on the screen.
-                let typed = self.typed_agent(c);
-                c.run_say(move |s| {
-                    let r = save_now(s, typed).and_then(|()| meals::meals_set_key(s, service, &key));
-                    checking.store(false, Ordering::Relaxed);
-                    saved.store(r.is_ok(), Ordering::Relaxed);
-                    r
-                });
+            let mut go = false;
+            let mut button = |ui: &mut Ui| go = tonal(ui, tr("settings_ai_settings"), Icon::Settings, true).clicked();
+            row(ui, "ai", Lead::None, Some(tr("meals_who_makes_the_list")), Some(who), Some(&mut button));
+            if go {
+                settings::ai::show_it(ui, c);
             }
         });
     }
