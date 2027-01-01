@@ -34,6 +34,15 @@ impl AiState {
     }
 }
 
+/// The name of who does the work.
+pub(crate) fn who(cfg: &Config) -> &'static str {
+    match cfg.ai.agent.as_str() {
+        "api" => tr("meals_api_key"),
+        "custom" => tr("meals_custom_command"),
+        _ => tr("meals_claude_code"),
+    }
+}
+
 /// Until when Settings keeps the AI at the top of the window.
 fn jump_id() -> Id {
     Id::new("cm-set-to-ai")

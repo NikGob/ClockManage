@@ -1,13 +1,15 @@
-//! Sport's settings: the workouts, the reminders and the iPhone's link, with the steps to put it
-//! into the iPhone's Shortcuts app and what came from there, as it comes.
+//! Sport's settings: the workouts, the reminders, the coach and the iPhone's link, with the steps to
+//! put it into the iPhone's Shortcuts app and what came from there, as it comes.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use clockmanage_backend::sport::{self as backend, SportView};
-use clockmanage_backend::{app, iphone};
+use clockmanage_backend::{app, iphone, Shared};
 use clockmanage_core::clock::{self, Ts, TzSpec, MIN, SEC};
+use clockmanage_core::coach::EVERY_DAYS;
 use clockmanage_core::i18n::tr;
+use clockmanage_core::races::Distance;
 use clockmanage_core::sport::{Meant, Signal, Sport as SportCfg};
 use clockmanage_core::tr;
 use egui::{vec2, Align, Id, Layout, Ui};
@@ -15,8 +17,9 @@ use nikgob_md3e::components::{FilterChip, Style};
 use nikgob_md3e::{Icon, Theme, TypeRole};
 
 use crate::app::Ctx;
+use crate::screens::meals::{heading, text_box};
 use crate::screens::settings::week::weekday;
-use crate::screens::settings::{badge_row, btn, code_line, field, item, row, section, stepper, switch, time_field, Badge, Step, READABLE};
+use crate::screens::settings::{ai, badge_row, btn, code_line, field, item, row, section, segmented, stepper, switch, time_field, Badge, Step, READABLE};
 use crate::screens::Route;
 use crate::widgets::{self, dur};
 
@@ -40,12 +43,15 @@ pub struct Setup {
 }
 
 fn save(c: &Ctx<'_>, f: impl FnOnce(&mut SportCfg) + Send + 'static) {
-    c.run(move |s| {
-        let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cfg = app::get_config(s);
-        f(&mut cfg.sport);
-        app::save_config(s, cfg).map(|_| ())
-    });
+    c.run(move |s| save_now(s, f));
+}
+
+/// [`save`] for a job that goes on with the saved settings. Never on the UI thread.
+pub fn save_now(s: &Arc<Shared>, f: impl FnOnce(&mut SportCfg)) -> Result<(), String> {
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = app::get_config(s);
+    f(&mut cfg.sport);
+    app::save_config(s, cfg).map(|_| ())
 }
 
 /// "18:32:07", with the date when it wasn't today.
@@ -80,6 +86,7 @@ impl Setup {
             ui.spacing_mut().item_spacing.y = 0.0;
             self.workouts(ui, c);
             self.reminders(ui, c);
+            self.coach(ui, c);
             self.link(ui, c, seen);
         });
         // The PC looks more often while somebody waits here for the first signal.
@@ -173,6 +180,81 @@ impl Setup {
         });
         if pair {
             *c.navigate = Some(Route::Settings);
+        }
+    }
+
+    fn coach(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
+        let cfg = &c.cfg.sport.coach;
+        let mut to_ai = false;
+        section(ui, Some(tr("coach_coach_and_races")), Some(tr("coach_it_gets_your_workouts_and_reads")), |ui| {
+            let desc = if cfg.enabled { tr("coach_it_works_by_itself_and_tells") } else { tr("coach_while_it_is_off_nothing_runs") };
+            badge_row(ui, Badge::soft(ui, Icon::AutoAwesome), tr("coach_ai_coach"), None, Some(desc), |ui| {
+                if let Some(on) = switch(ui, "sport-coach", cfg.enabled, tr("coach_ai_coach"), None, true) {
+                    save(c, move |s| s.coach.enabled = on);
+                }
+            });
+            if !cfg.enabled {
+                return;
+            }
+            row(ui, tr("coach_how_often"), None, None, |ui| {
+                let names = [tr("coach_every_day"), tr("coach_3_days"), tr("log_week"), tr("coach_2_weeks"), tr("coach_month")];
+                let all: Vec<_> = EVERY_DAYS.into_iter().zip(names).map(|(n, name)| (n, name, None, true)).collect();
+                if let Some(n) = segmented(ui, "sport-coach-days", cfg.every_days, &all) {
+                    save(c, move |s| s.coach.every_days = n);
+                }
+            });
+            row(ui, tr("coach_distances"), None, None, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // Right to left.
+                for d in Distance::ALL.into_iter().rev() {
+                    let on = cfg.distances.contains(&d);
+                    if ui.add(FilterChip::new(d.label(), on).id_salt(("cm-sport-distance", d))).clicked() {
+                        if on && cfg.distances.len() == 1 {
+                            c.say(tr("coach_one_distance_at_least"));
+                        } else {
+                            save(c, move |s| if on { s.coach.distances.retain(|x| *x != d) } else { s.coach.distances.push(d) });
+                        }
+                    }
+                }
+            });
+            item(ui, false, |ui| {
+                let city = clockmanage_core::coach::Coach::default().near(c.cfg.tz_spec());
+                let about = if city.is_empty() { tr("coach_cities_and_countries_say_one").into() } else { tr!("coach_cities_and_countries_empty", city = city) };
+                heading(ui, tr("log_where"), &about);
+                ui.add_space(12.0);
+                let buf = self.edits.entry("races-place".into()).or_insert_with(|| cfg.place.clone());
+                let r = field(ui, Id::new("cm-sport-races-place"), buf, ui.available_width(), None, true);
+                if r.lost_focus() {
+                    let place = std::mem::take(buf);
+                    self.edits.remove("races-place");
+                    if place != cfg.place {
+                        save(c, move |s| s.coach.place = place);
+                    }
+                } else if !r.has_focus() {
+                    buf.clone_from(&cfg.place);
+                }
+            });
+            item(ui, false, |ui| {
+                heading(ui, tr("coach_about_you"), tr("coach_your_goal_how_long_you_have"));
+                ui.add_space(12.0);
+                let buf = self.edits.entry("about".into()).or_insert_with(|| cfg.about.clone());
+                let r = text_box(ui, "about", buf, 3);
+                if r.lost_focus() {
+                    let about = std::mem::take(buf);
+                    self.edits.remove("about");
+                    if about != cfg.about {
+                        save(c, move |s| s.coach.about = about);
+                    }
+                } else if !r.has_focus() {
+                    buf.clone_from(&cfg.about);
+                }
+            });
+            row(ui, tr("settings_who_does_the_work"), None, Some(ai::who(c.cfg)), |ui| {
+                to_ai = btn(ui, tr("settings_ai_settings"), None, Style::Text, true).clicked();
+            });
+        });
+        if to_ai {
+            ai::show_it(ui, c);
         }
     }
 

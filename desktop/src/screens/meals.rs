@@ -348,12 +348,12 @@ pub(super) fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, wid
 
 /// The diet's `textarea rows="8"`: 16/24 text 12 × 14 in from an outline, scrolling past eight
 /// lines.
-fn diet_box(ui: &mut Ui, diet: &mut String) -> Response {
+pub(super) fn text_box(ui: &mut Ui, salt: &str, value: &mut String, rows: usize) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     const LINE: TypeStyle = TypeStyle::new(16.0, 24.0, 400, 0.0);
-    let height = 8.0 * LINE.line_height + 24.0;
+    let height = rows as f32 * LINE.line_height + 24.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-    let mut child = ui.new_child(UiBuilder::new().id_salt("cm-meals-diet-box").max_rect(rect));
+    let mut child = ui.new_child(UiBuilder::new().id_salt(("cm-meals-box", salt)).max_rect(rect));
     // Lines 24 tall, their letters at the top of each: a little more room above makes up for it.
     let shift = nikgob_md3e::typography::para_shift(ui.ctx(), &LINE.text_format(s.on_surface));
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
@@ -361,12 +361,12 @@ fn diet_box(ui: &mut Ui, diet: &mut String) -> Response {
         job.wrap.max_width = wrap;
         ui.painter().layout_job(job)
     };
-    let out = egui::ScrollArea::vertical().id_salt("cm-meals-diet-scroll").max_height(height).auto_shrink([false, false]).show(&mut child, |ui| {
-        egui::TextEdit::multiline(diet)
-            .id_salt("cm-meals-diet")
+    let out = egui::ScrollArea::vertical().id_salt(("cm-meals-box-scroll", salt)).max_height(height).auto_shrink([false, false]).show(&mut child, |ui| {
+        egui::TextEdit::multiline(value)
+            .id_salt(("cm-meals-box-text", salt))
             .frame(egui::Frame::new().inner_margin(Margin { left: 14, right: 14, top: (12.0 + shift) as i8, bottom: (12.0 - shift) as i8 }))
             .layouter(&mut layouter)
-            .desired_rows(8)
+            .desired_rows(rows)
             .desired_width(f32::INFINITY)
             .min_size(Vec2::new(rect.width(), height))
             .show(ui)
@@ -725,7 +725,7 @@ impl Meals {
                         }
                     }
                 });
-                let out = diet_box(ui, &mut diet);
+                let out = text_box(ui, "diet", &mut diet, 8);
                 if out.changed() {
                     self.draft = Some(diet.clone());
                 }
@@ -754,14 +754,9 @@ impl Meals {
 
         // Who makes the list is picked in Settings.
         section(ui, tr("settings_ai"), None, |ui| {
-            let who = match c.cfg.ai.agent.as_str() {
-                "api" => tr("meals_api_key"),
-                "custom" => tr("meals_custom_command"),
-                _ => tr("meals_claude_code"),
-            };
             let mut go = false;
             let mut button = |ui: &mut Ui| go = tonal(ui, tr("settings_ai_settings"), Icon::Settings, true).clicked();
-            row(ui, "ai", Lead::None, Some(tr("meals_who_makes_the_list")), Some(who), Some(&mut button));
+            row(ui, "ai", Lead::None, Some(tr("meals_who_makes_the_list")), Some(settings::ai::who(c.cfg)), Some(&mut button));
             if go {
                 settings::ai::show_it(ui, c);
             }

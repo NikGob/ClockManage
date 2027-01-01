@@ -46,6 +46,9 @@ const ICON = {
   fitness: 'M20.57 14.86L22 13.43 20.57 12 17 15.57 8.43 7 12 3.43 10.57 2 9.14 3.43 7.71 2 5.57 4.14 4.14 2.71 2.71 4.14l1.43 1.43L2 7.71l1.43 1.43L2 10.57 3.43 12 7 8.43 15.57 17 12 20.57 13.43 22l1.43-1.43L16.29 22l2.14-2.14 1.43 1.43 1.43-1.43-1.43-1.43L22 16.29z',
   run: 'M13.49 5.48c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-3.6 13.9l1-4.4 2.1 2v6h2v-7.5l-2.1-2 .6-3c1.3 1.5 3.3 2.5 5.5 2.5v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1l-5.2 2.2v4.7h2v-3.4l1.8-.7-1.6 8.1-4.9-1-.4 2 7 1.4z',
   close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  pin: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z',
+  spark: 'M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z',
+  arrow: 'M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z',
   copy: 'M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z',
 };
 const icon = (name, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}" aria-hidden="true"><path d="${ICON[name]}"/></svg>`;
@@ -320,6 +323,102 @@ class Dial {
   }
 }
 
+// ---- the coach's face ----
+// The same one as on the PC (desktop/src/screens/sport/face.rs): a shape that turns slowly, with eyes
+// and a mouth. While the coach works the shape keeps changing and the eyes look up.
+
+/** The Material shapes of `kit/shapes`: how many equal parts, and the distance of the outline from
+ *  the middle along half a part, from its tip. The side is 1. */
+const SHAPES = {
+  sunny: [8, [0.494, 0.488, 0.47, 0.452, 0.437, 0.424, 0.419]],
+  flower: [8, [0.5, 0.492, 0.469, 0.44, 0.404, 0.368, 0.34]],
+  cookie9: [9, [0.487, 0.485, 0.479, 0.47, 0.457, 0.447, 0.444]],
+  cookie6: [6, [0.477, 0.476, 0.47, 0.461, 0.449, 0.436, 0.431]],
+  cookie4: [4, [0.5, 0.494, 0.478, 0.449, 0.408, 0.375, 0.366]],
+  clover: [8, [0.485, 0.484, 0.479, 0.471, 0.46, 0.446, 0.429]],
+  circle: [1, [0.5, 0.5]],
+};
+const WORK = ['cookie9', 'flower', 'cookie6', 'sunny', 'clover'];
+const FACES = {
+  proud: ['sunny', '--primary', '--on-primary'], happy: ['flower', '--primary', '--on-primary'], calm: ['cookie9', '--container', '--on-container'],
+  worried: ['cookie4', '--tertiary', '--on-tertiary'], sleepy: ['circle', '--card-highest', '--muted'], thinking: [null, '--primary', '--on-primary'],
+};
+
+/** How far the outline of `shape` is from the middle at `turn` (1: once around), smooth between the
+ *  distances above. */
+function outline(shape, turn) {
+  const [parts, r] = SHAPES[shape];
+  const last = r.length - 1;
+  const part = (turn * parts) % 1;
+  const x = Math.min(part, 1 - part) * 2 * last;
+  const i = Math.min(Math.floor(x), last - 1);
+  const f = x - i;
+  const [a, b, c, d] = [i - 1, i, i + 1, i + 2].map((k) => r[k > last ? 2 * last - k : Math.abs(k)]);
+  return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
+}
+
+class Face {
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.canvas.setAttribute('role', 'img');
+    this.calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  /** Puts the face into the page with this mood, or `thinking`. */
+  show(box, mood) {
+    this.mood = mood;
+    this.canvas.setAttribute('aria-label', tr('coach_ai_coach'));
+    if (this.canvas.parentNode !== box) box.append(this.canvas);
+    const css = getComputedStyle(box);
+    [this.bg, this.fg] = FACES[mood].slice(1).map((role) => css.getPropertyValue(role).trim());
+  }
+
+  draw(t) {
+    const size = Math.round(this.canvas.clientWidth * (window.devicePixelRatio || 1));
+    if (!size) return;
+    if (this.canvas.width !== size) this.canvas.width = this.canvas.height = size;
+    const { mood, calm } = this;
+    const want = FACES[mood][0] || WORK[calm ? 0 : Math.floor(t / 1400) % WORK.length];
+    if (want !== this.to) [this.from, this.to, this.since] = [this.to || want, want, t];
+    const k = calm ? 1 : 1 - (1 - Math.min(1, (t - this.since) / 500)) ** 3;
+    const c = this.canvas.getContext('2d');
+    c.setTransform(size, 0, 0, size, size / 2, size / 2); // the side is 1, the middle 0
+    c.clearRect(-0.5, -0.5, 1, 1);
+    c.fillStyle = this.bg;
+    c.beginPath();
+    for (let i = 0; i < 360; i++) {
+      const r = outline(this.from, i / 360) * (1 - k) + outline(this.to, i / 360) * k;
+      const a = (i / 180) * Math.PI + (calm || mood === 'sleepy' ? 0 : t * 0.00012);
+      c.lineTo(r * Math.cos(a), r * Math.sin(a));
+    }
+    c.fill();
+
+    c.fillStyle = this.fg;
+    c.strokeStyle = this.fg;
+    c.lineCap = 'round';
+    const line = (x0, y0, x1, y1, width = 0.035) => { c.lineWidth = width; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); };
+    const arc = (x, y, rx, ry, from, to) => { c.lineWidth = 0.035; c.beginPath(); c.ellipse(x, y, rx, ry, 0, from * Math.PI, to * Math.PI); };
+    const beat = (t / 1000) % 9;
+    const shut = !calm && [2.1, 2.4, 6.3].some((from) => beat >= from && beat < from + 0.16);
+    const [gx, gy] = mood === 'thinking' ? [calm ? 0 : Math.sin(t * 0.0013) * 0.03, -0.035] : [0, 0];
+    for (const side of [-0.13, 0.13]) {
+      const [x, y] = [side + gx, gy - 0.05];
+      if (mood === 'proud') { arc(side, -0.025, 0.055, 0.055, 1, 2); c.stroke(); }
+      else if (mood === 'sleepy') { arc(side, -0.05, 0.055, 0.035, 0, 1); c.stroke(); }
+      else if (shut) line(x - 0.035, y, x + 0.035, y, 0.014);
+      else line(x, y - 0.015, x, y + 0.015, 0.085);
+    }
+    if (mood === 'proud') { arc(0, 0.09, 0.13, 0.125, 0, 1); c.fill(); }
+    else if (mood === 'sleepy') { arc(0, 0.13, 0.03, 0.03, 0, 2); c.fill(); }
+    else if (mood === 'thinking') line(-0.05, 0.14, 0.06, 0.125);
+    else {
+      if (mood === 'worried') { line(-0.2, -0.15, -0.1, -0.185); line(0.2, -0.15, 0.1, -0.185); }
+      arc(...{ happy: [0, 0.07, 0.13, 0.1, 0.12, 0.88], calm: [0, 0.09, 0.1, 0.045, 0.1, 0.9], worried: [0, 0.18, 0.085, 0.05, 1.1, 1.9] }[mood]);
+      c.stroke();
+    }
+  }
+}
+
 // ---- pages ----
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const presets = () => [
@@ -422,7 +521,6 @@ function renderAll(s) {
   applyTheme(s.day?.theme);
   shell.shownKind = null;
   shell.planKey = '';
-  shell.sportKey = '';
   tick(s);
   renderMeals(s);
   renderSettings(s);
@@ -888,7 +986,76 @@ function sportHero(sp, state, now) {
   }
 }
 
-function sportHtml(sp, h) {
+// "Running", while the coach is on on the PC: what it says and the races one can still enter.
+let sportTab = 'today'; // or 'running'
+
+/** The coach as the PC sent it last (`for_phone` in core/src/coach.rs); null while it is off. The PC
+ *  may have been off for days since: a race whose places nobody checked lately doesn't show, and no
+ *  work takes that long. */
+function coachNow(s, now) {
+  if (!s.day.sport.coach) return null;
+  const coach = s.coach || { races: [] };
+  const today = new Date(now).toLocaleDateString('sv');
+  const ahead = coach.races.map((r, i) => ({ ...r, drawn: (i % 4) + 1 })).filter((r) => r.date > today && (r.until || r.date) >= today);
+  const races = ahead.filter((r) => now - r.checked < coach.fresh);
+  return { ...coach, at_work: now - coach.at < 15 * MIN ? coach.at_work : null, races, unchecked: ahead.length > races.length };
+}
+
+/** Its headline, the words under it and the face to them. */
+function coachSays({ at_work, word }) {
+  if (at_work === 'word') return { title: tr('coach_im_looking_at_your_training'), text: tr('coach_it_takes_a_minute_or_two'), mood: 'thinking' };
+  const { headline, text, mood } = word || { headline: tr('coach_hi_im_your_coach'), text: tr('coach_ask_me_how_it_goes'), mood: 'happy' };
+  return { title: headline, text, mood: at_work ? 'thinking' : mood, next: word?.next };
+}
+
+const dayMonth = (at) => new Date(at).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' }).replace('.', '');
+/** "1–2 May 2027". */
+function raceDays({ date, last_day }) {
+  const [from, to] = [date, last_day || date].map((day) => new Date(`${day}T12:00`));
+  const first = date === (last_day || date) ? '' : from.getMonth() === to.getMonth() ? `${from.getDate()}–` : `${dayMonth(from)} – `;
+  return `${first}${dayMonth(to)} ${to.getFullYear()}`;
+}
+
+/** "12:40", with the day when it isn't today. */
+const moment = (at) => `${new Date(at).toDateString() === new Date().toDateString() ? '' : `${dayMonth(at)}, `}${clockAt(at)}`;
+
+function raceHtml(r, picked) {
+  const names = { '10k': tr('races_10_km'), half: tr('races_half_marathon'), marathon: tr('races_marathon') };
+  const until = r.until ? `${tr('coach_entries_until', { day: dayMonth(`${r.until}T12:00`) })} · ` : '';
+  return `<a class="race" href="${esc(r.page)}" target="_blank" rel="noopener">
+    <span class="pic" style="background-image: url(race-${r.drawn}.svg)">${r.photo ? `<img src="${esc(r.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      <span class="when">${esc(raceDays(r))}</span>${picked ? `<span class="pick">${icon('spark')}${tr('coach_coachs_pick')}</span>` : ''}</span>
+    <b>${esc(r.name)}</b><span class="fact">${icon('pin')}${esc(r.place)}</span><span class="fact">${icon('run')}${r.distances.map((d) => names[d]).join(', ')}</span>
+    <small>${esc(until + tr('coach_places_checked', { time: moment(r.checked) }))}</small></a>`;
+}
+
+function runningHtml(coach) {
+  const { at_work, word, races, unchecked, looked, near } = coach;
+  const { title, text, next } = coachSays(coach);
+  const pick = next && races.find((r) => r.page === word.race);
+  const step = (ic, label, what) => `<div class="step">${icon(ic)}<span><b>${label}</b>${esc(what)}</span></div>`;
+  const ask = (job, ic, label) => `<button class="btn tonal" data-ask="${job}"${at_work ? ' disabled' : ''}>${icon(ic)}${label}</button>`;
+  const empty = unchecked ? [tr('pwa_coach_places_unchecked'), tr('pwa_coach_the_pc_checks_them')]
+    : looked ? [tr('coach_no_races_with_places'), tr('pwa_coach_try_another_place')] : [tr('coach_no_races_yet'), tr('coach_press_find_races')];
+  return `<div class="coach"></div>
+    <div class="says"><div class="title">${esc(title)}</div><p>${esc(text)}</p>
+      ${next ? step('arrow', tr('coach_next_step'), next) : ''}${pick ? step('run', tr('coach_coachs_pick'), `${pick.name} · ${raceDays(pick)}`) : ''}
+      ${at_work === 'word' ? '' : `<div class="row">${ask('word', 'spark', word ? tr('coach_ask_again') : tr('coach_ask_the_coach'))}${word ? `<span class="muted">${esc(tr('coach_said_by_an_ai', { time: moment(word.at) }))}</span>` : ''}</div>`}</div>
+    ${coach.failed && !at_work ? `<div class="line error">${icon('warning')}<span>${esc(`${tr('coach_the_coach_couldnt_do_it')}: ${coach.failed}`)}</span></div>` : ''}
+    <div class="races-top"><h2>${tr('coach_races')}</h2>${ask('races', 'search', tr('coach_find_races'))}</div>
+    <div class="muted">${near ? `${esc(tr('coach_where_place', { place: near }))}<br>` : ''}${at_work === 'races' ? tr('coach_looking_for_races_it_takes') : looked ? esc(tr('coach_looked_for', { time: moment(looked) })) : ''}</div>
+    ${races.length ? `<div class="races">${races.map((r) => raceHtml(r, r === pick)).join('')}</div><p class="muted">${tr('pwa_coach_only_races_with_places')}</p>`
+    : at_work === 'races' ? '' : `<div class="card"><b>${empty[0]}</b><div class="muted">${empty[1]}</div></div>`}`;
+}
+
+/** The coach on Sport's "Today": its face and headline; a press opens "Running". */
+function briefHtml(coach) {
+  const { title, next } = coachSays(coach);
+  return `<button class="card brief" data-sub="running"><span class="coach"></span><span><b>${esc(title)}</b>${next ? `<span class="muted">${esc(next)}</span>` : ''}
+    <span class="left">${tr('coach_races_with_places_left', { n: coach.races.length })}</span></span>${icon('chev', 'chev')}</button>`;
+}
+
+function sportHtml(sp, h, coach) {
   const marks = { done: ['check', tr('art_done')], skipped: ['close', tr('sport_skipped')], planned: ['fitness', clockAt(sp.now.starts)] };
   const week = sp.now.week.map((mark, i) => {
     const day = esc(new Date(2024, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: 'short' }));
@@ -898,14 +1065,14 @@ function sportHtml(sp, h) {
   const chosen = sp.now.visit?.effort;
   const effort = EFFORTS().map(([v, label]) => `<button class="chip${chosen === v ? ' on' : ''}" aria-pressed="${chosen === v}" data-effort="${v}">${label}</button>`).join('');
   const steps = [tr('sport_step_new'), tr('sport_step_run'), tr('pwa_sport_step_paste'), tr('pwa_sport_step_leave')];
-  return `<h1>${tr('main_sport')}</h1>
-    <div class="hero compact ${h.cls || ''}" id="sport-hero"><div class="dial" id="sdial"><canvas></canvas><div class="face"><div class="state"></div><div class="time"></div></div></div>
+  return `<div class="hero compact ${h.cls || ''}" id="sport-hero"><div class="dial" id="sdial"><canvas></canvas><div class="face"><div class="state"></div><div class="time"></div></div></div>
       <div class="title">${esc(h.title)}</div><div class="sub">${esc(h.sub)}</div>
       ${h.acts.length ? `<div class="row center">${h.acts.map(([act, ic, label, cls]) => `<button class="btn ${cls}" data-act="${act}">${ic ? icon(ic) : ''}${label}</button>`).join('')}</div>` : ''}
       ${h.effort ? `<div class="effort" role="group" aria-labelledby="effort-q"><div id="effort-q">${tr('sport_how_hard_was_it')}</div><div class="row">${effort}</div></div>` : ''}</div>
     <h2>${tr('sport_this_week')}</h2>
     <div class="card"><div class="wk">${week}</div>
       <div class="week-foot"><span>${tr('sport_workouts_of', { done: sp.now.done, goal: sp.goal })}</span>${sp.now.streak ? `<span>${tr('sport_weeks_in_a_row', { n: sp.now.streak })}</span>` : ''}</div></div>
+    ${coach ? briefHtml(coach) : ''}
     <h2>${tr('sport_iphone_arrival_and_departure')}</h2>
     <div class="card"><p>${tr('sport_two_automations_tell_the_pc')}</p>
       <ol class="steps">${steps.map((step) => `<li>${step}</li>`).join('')}</ol>
@@ -920,10 +1087,23 @@ function renderSport(s) {
   const now = pcNow();
   const state = sportState(sp, now);
   const h = sportHero(sp, state, now);
-  if (shell.sportKey !== state) {
-    shell.sportKey = state;
-    page.innerHTML = sportHtml(sp, h);
-    shell.sportDial = new Dial(page.querySelector('#sdial'));
+  const coach = coachNow(s, now);
+  const running = coach && sportTab === 'running';
+  // All that the page shows: it is built again when any of it changes.
+  const key = JSON.stringify([running ? 'running' : state, sp, coach]);
+  if (shell.sportKey !== key) {
+    shell.sportKey = key;
+    const subs = [['today', tr('main_today')], ['running', tr('sport_running')]];
+    const sub = ([id, label]) => `<button class="chip${running === (id === 'running') ? ' on' : ''}" aria-pressed="${running === (id === 'running')}" data-sub="${id}">${label}</button>`;
+    page.innerHTML = `<h1>${tr('main_sport')}</h1>${coach ? `<div class="chips subs">${subs.map(sub).join('')}</div>` : ''}${running ? runningHtml(coach) : sportHtml(sp, h, coach)}`;
+    shell.sportDial = running ? null : new Dial(page.querySelector('#sdial'));
+    page.querySelectorAll('[data-sub]').forEach((b) => { b.onclick = () => { sportTab = b.dataset.sub; page.scrollTop = 0; renderSport(load()); }; });
+    page.querySelectorAll('[data-ask]').forEach((b) => { b.onclick = () => say({ t: 'coach', ask: b.dataset.ask }); });
+    page.querySelectorAll('.pic img').forEach((img) => {
+      img.onerror = () => img.remove();
+      // A logo or an advertising strip is no photo, as on the PC (desktop/src/photos.rs).
+      img.onload = () => { const [w, h] = [img.naturalWidth, img.naturalHeight]; if (w < 300 || h < 180 || w / h < 0.6 || w / h >= 2.6) img.remove(); else img.classList.add('in'); };
+    });
     const say = async (msg) => {
       try {
         await send({ t: 'sport', ...msg });
@@ -934,6 +1114,8 @@ function renderSport(s) {
     page.querySelectorAll('[data-effort]').forEach((b) => { b.onclick = () => say({ from: sp.now.visit.from, effort: Number(b.dataset.effort) }); });
     page.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = () => navigator.clipboard.writeText(sp.link + b.dataset.copy).then(() => toast(tr('settings_copied')), (e) => toast(e.message)); });
   }
+  if (coach) (shell.face ||= new Face()).show(page.querySelector('.coach'), coachSays(coach).mood);
+  if (running) return;
   const css = getComputedStyle(page.querySelector('#sport-hero'));
   const fg = css.getPropertyValue('--fg').trim();
   shell.sportDial.colors(h.cls ? fg : css.getPropertyValue('--primary').trim(), fg);
@@ -1053,6 +1235,10 @@ async function take(msg, time) {
     }
     return true;
   }
+  if (msg.t === 'coach' && msg.at > (s.coach?.at || 0)) {
+    store({ coach: msg });
+    return true;
+  }
   if (msg.t === 'diet' && msg.at > (s.diet?.at || 0)) {
     // While it still sends the diet that was edited here, the edit hasn't reached it.
     store({ diet: { text: msg.text, at: msg.at }, edit: msg.text === s.edit?.over ? s.edit : null });
@@ -1078,17 +1264,19 @@ function refresh() {
 }
 
 /** Takes what the worker left while the page was closed or hidden: the list of a push, the end of a
- *  run, the wish to see Meals. */
+ *  run, the wish to see Meals or the coach. */
 async function look() {
-  const [kept, over, meals] = await Promise.all([cachedPicks(), left('over'), left('open')]);
+  const [kept, over, meals, coach] = await Promise.all([cachedPicks(), left('over'), left('open'), left('coach')]);
   if (kept?.at > (picksNow?.at || 0)) picksNow = kept;
   if (over) store({ pending: null });
-  if (meals && !shell) tab = 'meals';
+  if (coach) sportTab = 'running';
+  const to = meals ? 'meals' : coach ? 'sport' : null;
+  if (to && !shell) tab = to;
   refresh();
-  if (!meals) return;
+  if (!to) return;
   // Meals was only just turned on: its page comes with the PC's day, which is still on its way.
-  if (!shell?.pages.meals) await catchUp();
-  if (shell?.pages.meals) select('meals');
+  if (!shell?.pages[to]) await catchUp();
+  if (shell?.pages[to]) select(to);
 }
 
 /** Everything the PC sent in the last 12 hours (ntfy keeps that long). */
@@ -1131,7 +1319,7 @@ let lastTick = 0;
 function frame(t) {
   if (shell && !document.hidden) {
     if (tab === 'today') shell.dial.draw(t);
-    if (tab === 'sport') shell.sportDial?.draw(t);
+    if (tab === 'sport') { shell.sportDial?.draw(t); if (shell.face?.canvas.isConnected) shell.face.draw(t); }
     if (t - lastTick > 500) { lastTick = t; tick(); }
   }
   requestAnimationFrame(frame);

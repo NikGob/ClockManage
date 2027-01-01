@@ -877,7 +877,7 @@ fn month_long(m: u32) -> &'static str {
     }
 }
 
-fn month_short(m: u32) -> &'static str {
+pub(super) fn month_short(m: u32) -> &'static str {
     match m {
         1 => tr("log_jan"),
         2 => tr("log_feb"),

@@ -14,7 +14,8 @@ use crate::app::Ctx;
 use crate::screens::Route;
 use crate::widgets;
 
-/// The MCP tools, in the order `core/src/mcp.rs` lists them; Meals adds its own while on.
+/// The MCP tools, in the order `core/src/mcp.rs` lists them; Meals and the coach of Sport add their
+/// own while on.
 const TOOLS: [&str; 19] = [
     "get_session_state",
     "get_today_stats",
@@ -103,6 +104,9 @@ impl Settings {
             let mut tools: Vec<&str> = TOOLS.to_vec();
             if cfg.meals.enabled {
                 tools.extend(clockmanage_core::mcp::MEAL_TOOLS);
+            }
+            if cfg.sport.coach_on() {
+                tools.extend(clockmanage_core::mcp::COACH_TOOLS);
             }
             let desc = format!("{state}. {}: {}.", tr("settings_tools"), tools.join(", "));
             let mut flip = None;

@@ -1,7 +1,9 @@
 //! Sport: today's workout on a card like the timer's, with a ring and the presses of the moment;
 //! the week and its goal, the iPhone's last signal and the last workouts. The second tab has the
-//! settings and the iPhone's link (`setup`).
+//! coach and the races (`running`), the third one the settings and the iPhone's link (`setup`).
 
+mod face;
+mod running;
 mod setup;
 
 use clockmanage_backend::sport::{self as backend, Act, SportView};
@@ -30,12 +32,20 @@ use crate::widgets::{self, dur, mmss};
 /// So many of the last workouts show.
 const RECENT: usize = 8;
 
+#[derive(Clone, Copy, Default, PartialEq, Hash, Debug)]
+enum Tab {
+    #[default]
+    Today,
+    Running,
+    Settings,
+}
+
 #[derive(Default)]
 pub struct Sport {
     loader: Loader<SportView>,
     seen: Option<SportView>,
-    /// The second tab.
-    setup_open: bool,
+    tab: Tab,
+    running: running::Running,
     setup: setup::Setup,
     log: LogDialog,
     fix: FixDialog,
@@ -232,6 +242,7 @@ fn when(v: &Visit, tz: TzSpec, now: Ts) -> String {
 impl Sport {
     pub fn entered(&mut self) {
         self.loader.reload();
+        self.running.entered();
     }
 
     pub fn show(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
@@ -243,18 +254,23 @@ impl Sport {
         if add {
             self.log.open(&c.cfg.sport);
         }
-        let tabs = [Part::new(tr("main_today")), Part::new(tr("main_settings"))];
-        if let Some(i) = segmented(ui, Id::new("cm-sport-tabs"), &tabs, usize::from(self.setup_open)) {
-            self.setup_open = i == 1;
+        let tabs = [Part::new(tr("main_today")), Part::new(tr("sport_running")), Part::new(tr("main_settings"))];
+        if let Some(i) = segmented(ui, Id::new("cm-sport-tabs"), &tabs, self.tab as usize) {
+            self.tab = [Tab::Today, Tab::Running, Tab::Settings][i];
+            crate::photos::retry(ui);
         }
         ui.add_space(GAP);
         if let Some(seen) = self.seen.take() {
-            egui::ScrollArea::vertical().id_salt(("cm-sport", self.setup_open)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("cm-sport", self.tab)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.data_mut(|d| d.insert_temp(sections_id(), 0u32));
-                if !self.setup_open {
-                    self.today(ui, c, &seen);
-                } else if self.setup.show(ui, c, &seen) {
-                    self.loader.reload();
+                match self.tab {
+                    Tab::Today => self.today(ui, c, &seen),
+                    Tab::Running => self.running.show(ui, c),
+                    Tab::Settings => {
+                        if self.setup.show(ui, c, &seen) {
+                            self.loader.reload();
+                        }
+                    }
                 }
                 ui.add_space(24.0);
             });
@@ -381,6 +397,9 @@ impl Sport {
     fn side(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, seen: &SportView, o: &Overview, now: Ts) {
         let s = Theme::get(ui.ctx()).scheme;
         let (cfg, tz) = (&c.cfg.sport, c.cfg.tz_spec());
+        if cfg.coach.enabled && self.running.brief(ui, c) {
+            self.tab = Tab::Running;
+        }
         section(ui, None, None, |ui| {
             item(ui, false, |ui| {
                 ui.horizontal(|ui| {
@@ -407,7 +426,7 @@ impl Sport {
                 open = btn(ui, tr("sport_set_up"), None, Style::Text, true).clicked();
             });
             if open {
-                (self.setup_open, self.setup.to_link) = (true, true);
+                (self.tab, self.setup.to_link) = (Tab::Settings, true);
             }
         });
         section(ui, None, None, |ui| {

@@ -137,11 +137,12 @@ fn change<T>(shared: &Shared, f: impl FnOnce(&mut Notes) -> Result<T, String>) -
 /// The thread, once the coach has been on since the app started.
 static THREAD: OnceLock<Thread> = OnceLock::new();
 
-/// Starts the thread the first time the coach is on, and wakes it after a change.
+/// Starts the thread the first time the coach is on, and wakes it after a change. A preview has none:
+/// there nothing works by itself.
 pub fn wake(shared: &Arc<Shared>) {
     if let Some(t) = THREAD.get() {
         t.unpark();
-    } else if enabled(shared) {
+    } else if enabled(shared) && !shared.demo {
         THREAD.get_or_init(|| start(shared.clone()));
     }
 }
