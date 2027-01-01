@@ -1,8 +1,8 @@
 // The iPhone side of ClockManage: pair with the PC through ntfy.sh, show the day (the timer and
-// the plan) the PC sends, and while Meals is on take pushes, show the picks, ask for a pick and
-// edit the diet. Pages under a bottom bar, like the Android app; nothing here blocks anything.
-// What it sends goes to the address the PC tells it (backend/src/inbox.rs): ntfy.sh takes no
-// messages from web pages of other sites.
+// the plan) the PC sends, and while Meals is on show the shopping list, ask for a new one, mark its
+// products and edit the diet; the PC's news come as pushes. Pages under a bottom bar, like the
+// Android app; nothing here blocks anything. What it sends goes to the address the PC tells it
+// (backend/src/inbox.rs): ntfy.sh takes no messages from web pages of other sites.
 // Same sealing as core/src/relay.rs: AES-256-GCM, base64url(nonce ‖ ct).
 const NTFY = 'https://ntfy.sh';
 const PART = 3000;
@@ -27,13 +27,15 @@ const ICON = {
   restaurant: 'M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-9.03C11.34 12.84 13 11.12 13 9V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z',
   cart: 'M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1.003 1.003 0 0020 4H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z',
   coffee: 'M20 3H4v10c0 2.21 1.79 4 4 4h6c2.21 0 4-1.79 4-4v-3h2c1.11 0 2-.9 2-2V5c0-1.11-.89-2-2-2zm0 5h-2V5h2v3zM4 19h16v2H4z',
-  sun: 'M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z',
-  moon: 'M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z',
-  pin: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z',
-  clock: 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z',
   leaf: 'M6.05 8.05c-2.73 2.73-2.73 7.15-.02 9.88 1.47-3.4 4.09-6.24 7.36-7.93-2.77 2.34-4.71 5.61-5.39 9.32 2.6 1.23 5.8.78 7.95-1.37C19.43 14.47 20 4 20 4S9.53 4.57 6.05 8.05z',
   open: 'M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
   chev: 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+  more: 'M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
+  home: 'M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',
+  pushpin: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',
+  block: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z',
+  search: 'M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
+  warning: 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z',
   timer: 'M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z',
   list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
   settings: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.488.488 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
@@ -67,10 +69,12 @@ function store(patch) {
 }
 
 async function setLang(l) {
-  lang = l === 'ru' ? 'ru' : 'en';
+  const next = l === 'ru' ? 'ru' : 'en';
+  try { texts = await (await fetch(`locales/${next}.json`)).json(); } catch { /* keys stay visible */ }
+  // Only now: pages built for `lang` while its texts are on the way would keep the old ones.
+  lang = next;
   LOCALE = lang === 'en' ? 'en-GB' : 'ru-RU';
   document.documentElement.lang = lang;
-  try { texts = await (await fetch(`locales/${lang}.json`)).json(); } catch { /* keys stay visible */ }
 }
 
 // ---- crypto ----
@@ -102,7 +106,8 @@ async function open(raw, sealed) {
 }
 
 // ---- to the PC ----
-/** Seals a message and sends it to the PC's address; it waits there while the PC is off. */
+/** Seals a message and sends it to the PC's address; it waits there while the PC is off. When it was
+ *  sent (s): a phone's clock is as good as the relay's, see `pcNow`. */
 async function send(msg) {
   const { link } = load();
   // No address yet, or (404, 410) one the service has dropped: the PC's next day brings a new one.
@@ -119,6 +124,7 @@ async function send(msg) {
     if (res.status === 404 || res.status === 410) throw gone();
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   }
+  return Date.now() / 1000;
 }
 
 // ---- ntfy ----
@@ -316,8 +322,6 @@ class Dial {
 
 // ---- pages ----
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const kindName = (kind) => ({ breakfast: tr('meals_breakfast'), lunch: tr('meals_lunch'), dinner: tr('meals_dinner') }[kind] || tr('meals_food_picks'));
-const KIND_ICON = { breakfast: 'coffee', lunch: 'sun', dinner: 'moon' };
 const presets = () => [
   ['brain', tr('meals_max_for_the_brain'), tr('meals_goal_a_clear_steady_mind')],
   ['protein', tr('meals_brain_protein'), tr('meals_goal_plenty_of_protein_for')],
@@ -339,7 +343,7 @@ function tabs(s) {
 
 let shell = null; // { ids, pages: { id: element }, dial, track }
 let tab = load().tab || 'today';
-let picksNow = null;
+let picksNow = null; // the shopping list as the PC sent it, in a message still named `picks`; `since`: when, `marks`: those sent after it
 
 /** Builds the bar and the pages (again when the tabs or the language change). */
 function build(s) {
@@ -353,6 +357,10 @@ function build(s) {
   pages.today.innerHTML = `<h1>${tr('main_today')}</h1><div class="status" id="status"><i></i><span></span></div>
     <div class="hero" id="hero"><div class="dial" id="dial"><canvas></canvas><div class="face"><div class="state"></div><div class="time"></div></div></div>
       <div class="title"></div><div class="sub"></div></div>`;
+  if (pages.meals) {
+    pages.meals.innerHTML = `<h1>${tr('main_meals')}</h1><div class="list"></div><div class="diet"></div>`;
+    pages.meals.querySelector('.list').onclick = pressed;
+  }
   shell = { ids, key: `${ids.join()}|${lang}`, pages, dial: new Dial(pages.today.querySelector('#dial')), track: app.querySelector('#pages'), shownKind: null, planKey: '' };
   nav.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => select(b.dataset.tab); });
   swipe(shell.track);
@@ -420,12 +428,13 @@ function renderAll(s) {
   renderSettings(s);
 }
 
-// Today, Plan and Sport move every second; the rest only when something comes.
+// Today, Plan and Sport move every second, a wait on Meals ends by itself; the rest only when something comes.
 function tick(s = load()) {
   if (!shell) return;
   renderToday(s);
   renderPlan(s);
   renderSport(s);
+  if (shell.waits) renderList(s);
 }
 
 function statusLine(s) {
@@ -591,75 +600,244 @@ function money(minor, currency) {
 async function cachedPicks() {
   try {
     const r = await (await caches.open('cm')).match('picks.json');
-    return r ? r.json() : null;
+    return r ? await r.json() : null;
   } catch { return null; }
 }
 
-async function keepPicks(p) {
+/** Takes the PC's word `p`, with the marks sent since on top, and keeps both for the next start. */
+async function keepPicks(p, marks = []) {
+  picksNow = { ...p, marks: marks.filter((m) => m.time >= (p.since || 0)) };
   try {
-    await (await caches.open('cm')).put('picks.json', new Response(JSON.stringify(p), { headers: { 'Content-Type': 'application/json' } }));
+    await (await caches.open('cm')).put('picks.json', new Response(JSON.stringify(picksNow), { headers: { 'Content-Type': 'application/json' } }));
   } catch { /* storage may be unavailable */ }
 }
 
-function venueHtml(v, service) {
-  const sum = v.dishes.reduce((n, d) => n + (d.price || 0), 0);
-  return `<article class="venue">
-      ${v.image ? `<div class="banner" style="background-image:url('${esc(v.image)}')"></div>` : ''}
-      <div class="vhead"><div class="grow"><div class="vname">${esc(v.name)}</div>
-        <div class="meta-pills"><span class="pill2">${icon('pin')}${esc(tr('meals_km_away', { km: Number(v.km).toLocaleString(LOCALE) }))}</span>${v.eta ? `<span class="pill2">${icon('clock')}${esc(tr('meals_eta_min', { eta: v.eta }))}</span>` : ''}</div></div>
-        <a class="open" href="${esc(v.url)}" aria-label="${esc(tr('meals_open_in_service', { service }))}">${esc(service)}${icon('open')}</a></div>
-      ${v.dishes.map((d) => `<a class="item" href="${esc(d.url)}">${d.image ? `<img class="thumb" src="${esc(d.image)}" alt="" loading="lazy">` : ''}<div class="grow"><div class="iname">${esc(d.name)}</div>${d.why ? `<div class="why">${icon('leaf')}<span>${esc(d.why)}</span></div>` : ''}</div>
-        <span class="price">${esc(money(d.price, d.currency))}</span>${icon('chev', 'chev')}</a>`).join('')}
-      ${v.dishes.length > 1 ? `<div class="sum"><span>${tr('meals_total')}</span><b>${esc(money(sum, v.dishes[0].currency))}</b></div>` : ''}
+/** Whether the worker left this note (sw.js); it is read once. */
+async function left(note) {
+  try { return await (await caches.open('cm')).delete(note); } catch { return false; }
+}
+
+let unrolled = null; // the store that is open in the list
+const unfolded = new Set(); // the foods whose ⋯ is open
+const asked = new Map(); // food: when another product was asked for
+const sending = []; // the marks on their way to the PC, the first pressed first
+let lastSent = Promise.resolve(); // done when the last of them is through or has failed
+
+/** Whether the list asked for here is still being made: neither a newer list nor a newer failure has
+ *  come in 10 minutes. The PC's clock and the phone's are never compared with each other. */
+function waiting({ pending }) {
+  return !!pending && Date.now() - pending.at < 10 * MIN
+    && !(picksNow?.venues.length && picksNow.at > pending.list) && !(picksNow?.failed_at > pending.failed);
+}
+
+/** What ⋯ folds out under a product: the marks that steer the next lists, and another product (the
+ *  copy a push left, the one without groups, may not know whether there is one). */
+function actsHtml(d) {
+  const food = esc(d.name);
+  const toggle = (act, ic, label, sub) => `<button data-act="${act}" data-food="${food}" aria-pressed="${!!d[act]}">${icon(ic)}<span>${label}<small>${sub}</small></span></button>`;
+  return `<div class="acts" role="group" aria-label="${food}">${
+    toggle('have', 'home', tr('meals_i_have_it'), tr('meals_skip_it_on_the_next_list'))}${
+    toggle('pin', 'pushpin', tr('meals_on_every_list'), tr('meals_keep_it_from_list_to'))}${
+    toggle('never', 'block', tr('meals_not_for_me'), tr('meals_never_offer_it_again'))
+  }${d.another || picksNow.groups ? `<button data-act="another" data-food="${food}"${d.another && !asked.has(d.name) ? '' : ' disabled'}>${icon('search')}<span>${tr('meals_find_another_in_this_store')}${d.another ? '' : `<small>${tr('meals_nothing_like_it_here')}</small>`}</span></button>` : ''}</div>`;
+}
+
+/** A product's photo, with a leaf on what is in season. */
+const shot = (d) => `<span class="shot">${d.image ? `<img src="${esc(d.image)}" alt="" loading="lazy">` : ''}${d.season ? icon('leaf') : ''}</span>`;
+const times = (d) => (d.amount > 1 ? `&nbsp;<span class="amt">×${esc(d.amount)}</span>` : '');
+const off = (d) => (d.have || d.never ? ' off' : '');
+const tag = (text) => ` <span class="tag">${text}</span>`;
+const pictured = (v) => v.dishes.some((d) => d.image); // the list of a push has no pictures
+
+/** A product of the open store: the food and how much of it, the store's name for it and the price.
+ *  A press opens it on the service. */
+function dishHtml(d, v, marks) {
+  const price = d.price == null ? '' : money(d.price, d.currency); // the push of a long list has none
+  const line = [d.group === d.name ? '' : d.group, d.title || d.why, d.by_weight ? tr('meals_per_kg', { price }) : price].filter(Boolean).join(' · ');
+  const mark = d.never ? tr('meals_not_for_me') : d.have ? tr('meals_at_home') : d.pin ? tr('meals_every_list') : d.season ? tr('meals_in_season') : '';
+  const more = unfolded.has(d.name);
+  const url = d.url || v.url; // nor has it links
+  return `<div class="item${off(d)}"><a${url ? ` href="${esc(url)}"` : ''}>${pictured(v) ? shot(d) : ''}
+      <div class="grow"><div><span class="iname">${esc(d.name)}</span>${times(d)}${mark ? tag(mark) : ''}</div>${line ? `<div class="muted">${esc(line)}</div>` : ''}</div></a>${
+    marks ? `<button class="more" data-act="more" data-food="${esc(d.name)}" aria-expanded="${more}" aria-label="${esc(`${tr('today_more')}: ${d.name}`)}">${icon('more')}</button>` : ''}</div>${marks && more ? actsHtml(d) : ''}`;
+}
+
+/** A store: folded, its products as photos and names; a press opens it in place. The main one can
+ *  be ordered from without that. */
+function venueHtml(v, main, marks) {
+  const open = v.name === unrolled;
+  const facts = [v.eta && tr('meals_eta_min', { eta: v.eta.replace('-', '–') }), open && v.km && tr('meals_km_away', { km: Number(v.km).toLocaleString(LOCALE) }), v.kind].filter(Boolean).join(' · ');
+  const names = v.dishes.map((d) => `<span class="${off(d)}">${esc(d.name)}${times(d)}</span>`).join(', ');
+  const link = (look) => (v.url ? `<a class="btn ${look}" href="${esc(v.url)}">${icon('open')}${tr('meals_open_store')}</a>` : '');
+  return `<article class="store${main ? ' main' : ''}${open ? ' open' : ''}">
+      <button class="fold" data-act="store" data-store="${esc(v.name)}" aria-expanded="${open}">
+        <span class="who">${open && v.image ? `<img class="photo" src="${esc(v.image)}" alt="">` : ''}<span class="grow"><span class="vname">${esc(v.name)}</span>${v.to_try || facts ? `<span class="muted">${v.to_try ? tag(tr('meals_to_try')) : ''} ${esc(facts)}</span>` : ''}</span>${icon('chev', 'chev')}</span>
+        ${open ? '' : `<span class="foods">${pictured(v) ? `<span class="shots">${v.dishes.map((d) => `<span class="${off(d)}">${shot(d)}</span>`).join('')}</span>` : ''}<span class="names">${names}</span></span>`}</button>
+      ${open ? link('') + v.dishes.map((d) => `<div class="prod">${dishHtml(d, v, marks)}</div>`).join('') : main ? link(unrolled ? 'tonal' : '') : ''}
     </article>`;
 }
 
-function picksHtml(p) {
-  if (!p?.venues?.length) return `<h2>${tr('meals_picks')}</h2><div class="card muted">${tr('pwa_no_picks_yet_they_come_before')}</div>`;
-  const time = clockAt(p.at);
-  const title = p.meal ? tr('meals_kind_at', { kind: kindName(p.kind), time: p.meal }) : kindName(p.kind);
-  const food = p.venues.filter((v) => !v.store);
-  const shops = p.venues.filter((v) => v.store);
-  // Picks made before the PC named their service are all from Wolt (a brand name: not translated).
-  const service = p.service || 'Wolt';
-  return `<div class="picks-head"><h2>${esc(title)}</h2><span class="muted">${esc(time)}</span></div>
-    <p class="muted" style="margin:0 4px">${esc(tr('meals_picked_at_tap_a_dish', { time, service }))}</p>
-    ${food.length ? `<h3>${icon('restaurant')}${tr('meals_restaurants')}</h3>${food.map((v) => venueHtml(v, service)).join('')}` : ''}
-    ${shops.length ? `<h3>${icon('cart')}${tr('meals_from_stores')}</h3>${shops.map((v) => venueHtml(v, service)).join('')}` : ''}`;
+/** The shopping list, or why there is none. 0.7.0, the version before the shopping list, sends
+ *  restaurants too: they are left out. It has no main store and takes no marks. */
+function listHtml(p, wait) {
+  const stores = p?.venues.filter((v) => v.store !== false) || [];
+  if (!stores.length) return wait ? '' : `<h2>${tr('meals_shopping_list')}</h2><div class="card muted">${esc(p?.note || tr('meals_no_list_yet'))}</div>`;
+  const old = p.note === undefined;
+  if (!stores.some((v) => v.name === unrolled)) unrolled = null;
+  const surface = (list, main) => `<div class="stores">${list.map((v) => venueHtml(v, main, !old)).join('')}</div>`;
+  const part = (title, why, list, main) => (list.length ? `<h3 class="part"><b>${title}</b> · ${why}</h3>${surface(list, main)}` : '');
+  const [first, ...rest] = stores;
+  return `<h2>${esc(p.title || tr('meals_shopping_list'))}</h2><p class="line muted">${esc(p.note ?? tr('meals_made', { made: clockAt(p.at) }))}</p>${
+    old ? surface(stores)
+      : part(p.covers_diet ? tr('meals_all_in_one_order') : tr('meals_the_main_store'), p.covers_diet ? tr('meals_covers_the_whole_diet') : tr('meals_most_of_the_diet_in_one'), [first], true)
+        + part(tr('meals_special_shops'), tr('meals_for_a_change_soonest_first'), rest.filter((v) => v.special))
+        + part(tr('meals_everyday_stores'), tr('meals_a_small_order_soonest_first'), rest.filter((v) => !v.special))}${
+    p.skipped ? `<p class="line muted">${esc(p.skipped)}</p>` : ''}`;
 }
 
-/** Add to the Home Screen first, then allow notifications: the picks and the PC's news come as pushes. */
+/** Add to the Home Screen first, then allow notifications: the lists and the PC's news come as pushes. */
 function notifyStep(s, why) {
   if (!standalone()) return `<div class="card"><p><b>${tr('pwa_add_to_the_home_screen')}</b></p><p class="muted">${tr('pwa_notifications_only_work_from_the')}</p></div>`;
   if (!s.subscribed || Notification.permission !== 'granted') return `<div class="card"><p>${why}</p><div class="row"><button class="btn" data-allow>${icon('bell')}${tr('pwa_allow_notifications')}</button></div></div>`;
   return '';
 }
 
+/** Makes `el` look like `next` by changing only what differs: the pictures don't blink at every press,
+ *  and a finger or VoiceOver on a button doesn't lose it. */
+function morph(el, next) {
+  const was = [...el.childNodes];
+  const now = [...next.childNodes];
+  now.forEach((n, i) => {
+    const o = was[i];
+    if (!o) el.append(n);
+    else if (o.nodeName !== n.nodeName) o.replaceWith(n);
+    else if (!n.attributes) o.data = n.data;
+    else {
+      for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) o.removeAttribute(name);
+      for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
+      morph(o, n);
+    }
+  });
+  was.slice(now.length).forEach((o) => o.remove());
+}
+
+/** The list and what stands above it. It is drawn while the diet is open under it too: that card
+ *  stays where it is on the screen, or `held`, the button that was pressed. */
+function renderList(s = load(), held = null) {
+  const page = shell?.pages.meals;
+  if (!page) return;
+  asked.forEach((at, food) => { if (Date.now() - at > MIN) asked.delete(food); });
+  const wait = waiting(s);
+  if (s.pending && !wait) store({ pending: null }); // over for good
+  shell.waits = wait || asked.size > 0;
+  const p = marked();
+  // A part of its own for each: one that comes or goes doesn't shift the others (see `morph`).
+  const html = [
+    notifyStep(s, tr('pwa_new_shopping_lists_from_the_pc')),
+    `<div class="row"><button class="btn tonal" data-act="new"${wait ? ' disabled' : ''}>${icon('cart')}${tr('meals_new_list')}</button></div>`,
+    `<p class="line muted" role="status">${wait ? tr('pwa_making_a_list_a_notification_comes') : ''}</p>`,
+    p?.failed && !wait ? `<div class="card"><div class="setting"><span class="badge">${icon('warning')}</span><div class="grow"><div class="t">${esc(p.failed)}</div><div class="muted">${esc(p.failed_text)}</div></div></div></div>` : '',
+    listHtml(p, wait),
+  ].map((part) => `<div>${part}</div>`).join('');
+  if (html === shell.list) return;
+  shell.list = html;
+  const next = document.createElement('template');
+  next.innerHTML = html;
+  const still = held || page.querySelector('details[open]');
+  const top = still?.getBoundingClientRect().top;
+  morph(page.querySelector('.list'), next.content);
+  if (still) page.scrollTop += still.getBoundingClientRect().top - top;
+}
+
+/** A press in the list part. */
+function pressed({ target }) {
+  const button = target.closest('button:enabled');
+  const { act, food, store: name } = button?.dataset || {};
+  if (button?.matches('[data-allow]')) subscribe();
+  else if (act === 'new') askForList();
+  else if (act === 'store') {
+    unrolled = unrolled === name ? null : name;
+    renderList(undefined, button);
+  } else if (act === 'more') {
+    if (!unfolded.delete(food)) unfolded.add(food);
+    renderList();
+  } else if (act === 'another') {
+    asked.set(food, Date.now());
+    renderList();
+    tell({ t: 'another', name: food }).then((time) => { if (!time && asked.delete(food)) renderList(); });
+  } else if (act) setMark(food, act, button.getAttribute('aria-pressed') === 'false');
+}
+
+/** Sends a change to the PC and says how it went; the time of it, 0 when it didn't go. */
+async function tell(msg) {
+  try {
+    const time = await send(msg);
+    toast(tr('pwa_sent_to_the_pc_it_applies'));
+    return time;
+  } catch (e) {
+    toast(tr('pwa_couldnt_send', { error: e.message }));
+    return 0;
+  }
+}
+
+/** Asks the PC for a new list. What the page knows by now is what the answer has to be newer than. */
+async function askForList() {
+  // The PC goes by the saved diet: a list by another one than on the screen would be a surprise.
+  const diet = shell.pages.meals.querySelector('#diet');
+  if (diet.value.trim() !== (load().diet?.text || '').trim()) return toast(tr('meals_the_diet_has_changes_that'));
+  renderList(store({ pending: { at: Date.now(), list: picksNow?.at || 0, failed: picksNow?.failed_at || 0 } }));
+  try {
+    // 0.7.0 picks food for a meal and has to be told which.
+    await send({ t: 'pick', kind: 'dinner' });
+  } catch (e) {
+    renderList(store({ pending: null }));
+    toast(tr('pwa_couldnt_send', { error: e.message }));
+  }
+}
+
+/** The list with a mark put on a food or taken off, by the PC's rules (`Groceries::mark` in
+ *  core/src/meals.rs). */
+function withMark(p, { name, mark, on }) {
+  const flags = { ...(on && (mark === 'never' ? { have: false, pin: false } : { never: false })), [mark]: on };
+  let { pins_full } = p;
+  const venues = p.venues.map((v) => ({ ...v, dishes: v.dishes.map((d) => {
+    if (d.name !== name) return d;
+    if (d.pin && flags.pin === false) pins_full = ''; // there is a place again
+    return { ...d, ...flags };
+  }) }));
+  return { ...p, venues, pins_full };
+}
+
+/** The list with the marks the PC's last message doesn't know of yet. */
+const marked = () => [...(picksNow?.marks || []), ...sending].reduce(withMark, picksNow);
+
+/** Marks a food, or takes the mark off: here at once, on the PC when it reads the message. */
+async function setMark(name, mark, on) {
+  const { pins_full } = marked();
+  if (on && mark === 'pin' && pins_full) return toast(pins_full);
+  const msg = { t: 'mark', name, mark, on };
+  sending.push(msg);
+  renderList();
+  // One after another: the PC takes them in the order they reach the relay.
+  const time = await (lastSent = lastSent.then(() => tell(msg)));
+  sending.shift();
+  if (time) keepPicks(picksNow, [...(picksNow.marks || []), { ...msg, time }]);
+  renderList();
+}
+
 function renderMeals(s) {
   const page = shell.pages.meals;
   if (!page) return;
+  renderList(s);
   // Don't redraw under the user's fingers while they edit the diet.
   if (page.querySelector('details[open]')) return;
-  const current = picksNow;
-  const pending = s.pending && Date.now() - s.pending.at < 10 * MIN && !(current && current.at > s.pending.at) ? s.pending : null;
   const diet = s.diet?.text || '';
   const preset = presets().find(([, , text]) => text === diet);
-  page.innerHTML = `<h1>${tr('main_meals')}</h1>${notifyStep(s, tr('pwa_meal_picks_from_the_pc_come'))}
-    <h2>${tr('pwa_order_now')}</h2>
-    <div class="meals">${['breakfast', 'lunch', 'dinner'].map((k) => `<button class="meal ${pending?.kind === k ? 'on' : ''}" data-kind="${k}">${icon(KIND_ICON[k])}${esc(kindName(k))}</button>`).join('')}</div>
-    <p class="muted hint">${pending ? esc(tr('pwa_picking_a_notification_comes_in', { meal: kindName(pending.kind) })) : tr('pwa_the_pc_picks_restaurants_and')}</p>
-    ${picksHtml(current)}
-    <h2>${tr('meals_diet')}</h2>
+  page.querySelector('.diet').innerHTML = `<h2>${tr('meals_diet')}</h2>
     <details class="card"><summary><span>${preset ? esc(preset[1]) : tr('pwa_your_own_diet')}</span>${icon('chev', 'chev')}</summary>
       <div class="chips">${presets().map(([id, name, text]) => `<button class="chip ${text === diet ? 'on' : ''}" data-preset="${id}">${esc(name)}</button>`).join('')}</div>
       <textarea id="diet" rows="10">${esc(diet)}</textarea>
       <div class="row"><button class="btn" id="save">${tr('meals_save_the_diet')}</button></div></details>`;
-  page.querySelectorAll('[data-kind]').forEach((b) => { b.onclick = async () => {
-    try {
-      await send({ t: 'pick', kind: b.dataset.kind });
-      renderMeals(store({ pending: { kind: b.dataset.kind, at: Date.now() } }));
-    } catch (e) { toast(tr('pwa_couldnt_send', { error: e.message })); }
-  }; });
   page.querySelectorAll('[data-preset]').forEach((b) => { b.onclick = () => {
     page.querySelector('#diet').value = presets().find(([id]) => id === b.dataset.preset)[2];
     page.querySelectorAll('[data-preset]').forEach((c) => c.classList.toggle('on', c === b));
@@ -667,14 +845,10 @@ function renderMeals(s) {
   }; });
   page.querySelector('#save').onclick = async () => {
     const text = page.querySelector('#diet').value.trim();
-    try {
-      await send({ t: 'diet', text });
-      const { diet: had, edit } = load();
-      store({ diet: { text, at: pcNow() }, edit: { text, over: edit?.over ?? had?.text } });
-      toast(tr('pwa_sent_to_the_pc_it_applies'));
-    } catch (e) { toast(tr('pwa_couldnt_send', { error: e.message })); }
+    if (!await tell({ t: 'diet', text })) return;
+    const { diet: had, edit } = load();
+    store({ diet: { text, at: pcNow() }, edit: { text, over: edit?.over ?? had?.text } });
   };
-  page.querySelector('[data-allow]')?.addEventListener('click', subscribe);
 }
 
 // ---- Sport ----
@@ -884,10 +1058,12 @@ async function take(msg, time) {
     store({ diet: { text: msg.text, at: msg.at }, edit: msg.text === s.edit?.over ? s.edit : null });
     return true;
   }
-  // A push holds 4 KB: the relay has the whole picks of the same run.
-  if (msg.t === 'picks' && msg.picks && msg.picks.at >= (picksNow?.at || 0) && JSON.stringify(msg.picks) !== JSON.stringify(picksNow)) {
-    picksNow = msg.picks;
-    await keepPicks(msg.picks);
+  // The relay gives its last 12 hours again at every catch-up: an older word on the list that is here
+  // than the last one taken would bring back what has changed since. The copy a push left has no time:
+  // the relay's is the whole one.
+  if (msg.t === 'picks' && msg.picks && (msg.picks.at > (picksNow?.at ?? -1) || (msg.picks.at === picksNow?.at && time >= (picksNow.since || 0)))) {
+    if (time > (picksNow?.since || 0)) asked.clear(); // the same message again answers nothing
+    keepPicks({ ...msg.picks, since: time }, picksNow?.marks);
     return true;
   }
   return false;
@@ -899,6 +1075,20 @@ function refresh() {
   if (!s.link) return;
   if (!shell || shell.key !== `${tabs(s).map(([id]) => id).join()}|${lang}`) build(s);
   else renderAll(s);
+}
+
+/** Takes what the worker left while the page was closed or hidden: the list of a push, the end of a
+ *  run, the wish to see Meals. */
+async function look() {
+  const [kept, over, meals] = await Promise.all([cachedPicks(), left('over'), left('open')]);
+  if (kept?.at > (picksNow?.at || 0)) picksNow = kept;
+  if (over) store({ pending: null });
+  if (meals && !shell) tab = 'meals';
+  refresh();
+  if (!meals) return;
+  // Meals was only just turned on: its page comes with the PC's day, which is still on its way.
+  if (!shell?.pages.meals) await catchUp();
+  if (shell?.pages.meals) select('meals');
 }
 
 /** Everything the PC sent in the last 12 hours (ntfy keeps that long). */
@@ -955,8 +1145,7 @@ async function render() {
     if (code) connect(code);
     return;
   }
-  picksNow = await cachedPicks();
-  refresh();
+  await look();
   catchUp();
   listen();
 }
@@ -965,17 +1154,17 @@ async function render() {
   await setLang(lang);
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
-    // Any push (picks or a failure) ends the wait for a pick.
-    navigator.serviceWorker.addEventListener('message', async () => {
+    // A push about Meals came, or its notification was pressed.
+    navigator.serviceWorker.addEventListener('message', () => {
       if (!load().link) return;
-      store({ pending: null });
-      picksNow = await cachedPicks();
-      refresh();
+      look();
+      catchUp();
     });
   }
   document.addEventListener('visibilitychange', () => {
     if (!load().link) return;
     if (document.hidden) { live?.close(); live = null; return; }
+    look();
     catchUp();
     listen();
   });

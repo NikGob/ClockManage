@@ -142,7 +142,7 @@ impl Settings {
                     self.phone(ui, c, &mut cfg);
                     shown += 1;
                 }
-                if matches(&["еда", "meals", "food", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
+                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
                     let _p = crate::perf::Span::new("s_meals");
                     self.meals(ui, c, &mut cfg);
                     shown += 1;
@@ -465,7 +465,7 @@ fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
 }
 
 /// A tooltip that wraps (the explanations are paragraphs), shown while hovered.
-fn tip(r: &Response, text: &str) {
+pub(super) fn tip(r: &Response, text: &str) {
     let _hp = crate::perf::Span::new("h_tip");
     if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(Id::new("md3e-tooltips"))).unwrap_or(true) {
         return;

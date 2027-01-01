@@ -19,9 +19,8 @@
 //!   length), `ago:n` (the running phase and a pause started n minutes earlier),
 //!   `card:await|break|block|nope` (a preview of the card), `show_card:wake|prep|
 //!   segment|ask|day|gym` (the other cards, as previews: their buttons do nothing), `mini` (the
-//!   mini timer on), `meals_wake` (the Meals thread on: it reads the picks saved in the
-//!   folder's `meals.json`), `sport_wake` (the Sport thread on: it asks ntfy.sh for the lines of
-//!   the folder's link).
+//!   mini timer on), `sport_wake` (the Sport thread on: it asks ntfy.sh for the lines of the
+//!   folder's link).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -298,12 +297,7 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
             app::preview_overlay(s, a.to_owned());
             Ok(())
         }
-        // A preview starts without the Meals thread: this starts it, and it reads the saved picks.
-        "meals_wake" => {
-            clockmanage_backend::meals::wake(s);
-            Ok(())
-        }
-        // The same for Sport: from now on it asks ntfy.sh for the iPhone's lines.
+        // A preview starts without the Sport thread: from now on it asks ntfy.sh for the iPhone's lines.
         "sport_wake" => {
             clockmanage_backend::sport::wake(s);
             Ok(())

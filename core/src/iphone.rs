@@ -1,5 +1,5 @@
 //! The paired iPhone web app (`pwa/`): where it is hosted and the encrypted link to it.
-//! It shows the day (the timer and the plan) and, while Meals is on, the meal picks. Nothing on
+//! It shows the day (the timer and the plan) and, while Meals is on, the shopping list. Nothing on
 //! the iPhone is blocked: a web app can't close other apps.
 
 use serde::{Deserialize, Serialize};

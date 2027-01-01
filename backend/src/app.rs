@@ -10,6 +10,7 @@ use clockmanage_core::day::{fmt_change, fmt_day_min, fmt_min, same_name, worked_
 use clockmanage_core::stats::{self, DayStats};
 use clockmanage_core::view::{self, View};
 use clockmanage_core::mcp::{McpHost, NightStartRequest, PlanRequest};
+use clockmanage_core::meals::OWN_SERVICE;
 use clockmanage_core::{Config, DayState};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1428,26 +1429,15 @@ impl McpHost for McpBridge {
     }
 
     fn get_diet(&self) -> Value {
-        let (m, iphone_paired) = {
-            let g = self.0.lock();
-            (g.cfg.meals.clone(), g.cfg.iphone.subscription.is_some())
-        };
-        json!({
-            "diet": m.diet,
-            "service": clockmanage_core::meals::service_name(&m.service),
-            "address": m.address,
-            "location_set": m.location().is_some(),
-            "max_km": m.max_km,
-            "meal_times": m.times.iter().map(|t| clockmanage_core::config::fmt_hm(*t)).collect::<Vec<_>>(),
-            "lead_min": m.lead_min,
-            "iphone_paired": iphone_paired,
-        })
+        let m = self.0.lock().cfg.meals.clone();
+        json!({ "diet": m.diet, "service": clockmanage_core::meals::service_name(&m.service), "address": m.address, "location_set": m.location().is_some() })
     }
 
     fn set_diet(&self, text: &str) -> Result<Value, String> {
         {
             let mut g = self.0.lock();
             g.cfg.meals.diet = text.trim().to_string();
+            g.cfg.meals.normalize();
             self.0.store.save_config(&g.cfg);
         }
         self.0.host.event(UiEvent::Config);
@@ -1456,16 +1446,16 @@ impl McpHost for McpBridge {
         Ok(json!({ "saved": true, "chars": text.trim().chars().count() }))
     }
 
-    fn food_search(&self, query: Option<&str>) -> Result<Value, String> {
-        crate::meals::food_search(&self.0, query)
+    fn food_search(&self, query: Option<&str>, store: Option<&str>) -> Result<Value, String> {
+        crate::meals::food_search(&self.0, query, store)
     }
 
-    fn food_menu(&self, venue: &str) -> Result<Value, String> {
-        crate::meals::food_menu(&self.0, venue)
+    fn get_shopping_list(&self) -> Result<Value, String> {
+        crate::meals::get_shopping_list(&self.0)
     }
 
-    fn set_meal_options(&self, picks: Vec<clockmanage_core::mcp::MealPick>) -> Result<Value, String> {
-        crate::meals::set_meal_options(&self.0, picks)
+    fn set_shopping_list(&self, draft: clockmanage_core::meals::Draft) -> Result<Value, String> {
+        crate::meals::set_shopping_list(&self.0, draft)
     }
 }
 
@@ -1813,7 +1803,7 @@ pub fn apply_config(shared: &Arc<Shared>, cfg: Config) -> Result<Config, String>
 pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) -> Result<Config, String> {
     cfg.normalize();
     let shared = shared.clone();
-    let (autostart_changed, mcp_changed, phone_changed, meals_changed, sport_changed, saved) = shared.mutate(|g, now| {
+    let (autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, address_changed, sport_changed, saved) = shared.mutate(|g, now| {
         // Paired phones are managed by pairing / "forget" only: a settings screen opened before
         // a phone was paired must not drop its token. Plans set ahead for dates come from MCP.
         cfg.phone.devices = g.cfg.phone.devices.clone();
@@ -1838,6 +1828,14 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let free = by_agent && g.cfg.agent_settings == AgentSettings::Always;
         let ctx = EditContext { locked: g.day.base_lock(now, &g.cfg) && !free };
         g.cfg.check_update(&cfg, ctx)?;
+        // The key for the user's own service goes only to the address it was checked at.
+        let address_changed = cfg.meals.api_url != g.cfg.meals.api_url;
+        if address_changed {
+            if crate::agent::has_login(&cfg.meals.api_url) {
+                return Err(tr("meals_the_address_starts_with_https").into());
+            }
+            crate::api_key::save(&shared.store.dir, OWN_SERVICE, "")?;
+        }
         system::apply_lang(&cfg);
         // A language switch takes the untouched defaults along (today's untouched plan follows below).
         cfg.follow_lang();
@@ -1846,6 +1844,8 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let phone_changed = cfg.phone.enabled != g.cfg.phone.enabled || cfg.phone.port != g.cfg.phone.port;
         let meals_changed = cfg.meals.enabled != g.cfg.meals.enabled;
         let sport_changed = cfg.sport.enabled != g.cfg.sport.enabled;
+        let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min, m.location().is_some());
+        let lists_changed = cfg.meals.enabled && lists(&cfg.meals) != lists(&g.cfg.meals);
         let old = std::mem::replace(&mut g.cfg, cfg.clone());
         // During the lock what would loosen today waits for tomorrow (an earlier day end).
         if ctx.locked {
@@ -1884,8 +1884,14 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
             }
         }
         shared.store.save_config(&g.cfg);
-        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, sport_changed, g.cfg.clone()))
+        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, address_changed, sport_changed, g.cfg.clone()))
     })?;
+    if lists_changed {
+        crate::meals::start_from_now(&shared);
+    }
+    if address_changed {
+        shared.host.event(UiEvent::Meals);
+    }
     if shared.demo {
         shared.host.event(UiEvent::Config);
         shared.host.state(&shared.snapshot());

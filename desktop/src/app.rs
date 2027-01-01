@@ -37,7 +37,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     /// Draws the screen's actions at the right of the title bar, right to left (the first
     /// one added stands rightmost), centred on its line. For the screens (Today's mini timer,
-    /// the log's export, Meals' "pick now"), as the web puts them.
+    /// the log's export, Meals' "New list"), as the web puts them.
     pub fn top_actions<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         let mut child = ui.new_child(UiBuilder::new().max_rect(self.top).layout(Layout::right_to_left(Align::Center)).id_salt("cm-top-actions"));
         child.set_clip_rect(self.top.expand(4.0));
@@ -321,7 +321,7 @@ impl App {
         if route != self.route {
             self.route = route;
             self.route_at = now;
-            self.screens.entered(route);
+            self.screens.entered(route, &self.shared);
         }
     }
 
@@ -522,7 +522,13 @@ impl eframe::App for App {
             }
         }
         let native_win = cfg!(windows) && self.shot.is_none();
-        self.bridge.main_visible.store(!self.hidden && !minimized, Ordering::Relaxed);
+        let visible = !self.hidden && !minimized;
+        // Left open, the window is looked at again when it comes back to the front.
+        let back = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
+        let shown = !self.bridge.main_visible.swap(visible, Ordering::Relaxed);
+        if visible && (shown || back) && self.route == Route::Meals {
+            clockmanage_backend::meals::meals_refresh(&self.shared);
+        }
         self.sync_theme(ctx);
         // The child windows live while this one runs, shown or hidden.
         let screen = self.screen(ctx, frame);

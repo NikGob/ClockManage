@@ -1,8 +1,9 @@
 //! The paired iPhone web app (`pwa/`), whether Meals is on or off: pairing, Web Push out, and the
 //! end-to-end sealed messages both ways (`clockmanage_core::relay`). Down through ntfy.sh go the
-//! day (the timer, the plan and today's workout), the diet and the picks; up through
-//! `crate::inbox` come its push subscription, while Meals is on a pick asked for and diet edits,
-//! and while Sport is on the buttons of its page. Its thread starts once an iPhone is linked.
+//! day (the timer, the plan and today's workout), the diet and the shopping list; up through
+//! `crate::inbox` come its push subscription, while Meals is on a new list asked for, marks and
+//! diet edits, and while Sport is on the buttons of its page. Its thread starts once an iPhone is
+//! linked.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -113,7 +114,7 @@ fn start(shared: Arc<Shared>) -> Thread {
             listen(&shared, &mut line);
             if now - last_diet >= if pairing { 5_000 } else { 15_000 } {
                 last_diet = now;
-                crate::meals::publish_diet(&shared, now);
+                crate::meals::publish(&shared, now);
             }
             publish_day(&shared, now);
             let mut r = rt(&shared);
@@ -180,7 +181,7 @@ pub fn push(shared: &Shared, payload: &str, ttl: u32) -> Result<bool, String> {
         .header("Urgency", "high")
         .body(body)
         .send()
-        .map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e))?;
+        .map_err(|e| tr!("meals_couldnt_send_to_the_iphone", error = e.without_url()))?;
     match res.status().as_u16() {
         200..=299 => Ok(true),
         404 | 410 => {
@@ -365,14 +366,15 @@ fn listen(shared: &Arc<Shared>, line: &mut Line) {
 /// time still to come is a clock set wrong, and mustn't shut out what is sent later.
 fn in_order(written: &mut HashMap<String, i64>, msg: &Value, now: Ts) -> bool {
     let at = msg["at"].as_i64().unwrap_or(0).min(now);
-    let last = written.entry(msg["t"].to_string()).or_default();
+    // Marks of two foods have nothing to do with each other.
+    let last = written.entry(format!("{}{}", msg["t"], msg["name"])).or_default();
     let in_order = at >= *last || matches!(msg["act"].as_str(), Some("there" | "done"));
     *last = at.max(*last);
     in_order
 }
 
 /// Applies one message: the web app's push subscription, a button of its Sport page; while Meals
-/// is on, a pick and the diet.
+/// is on, what steers the list and the diet.
 fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<String, i64>) {
     let msg: Option<Value> = relay::open(key, sealed).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let Some(msg) = msg.filter(|m| in_order(written, m, clock::now_ts())) else { return };
@@ -388,7 +390,7 @@ fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<S
         let title = tr("meals_iphone_connected");
         let body = tr("iphone_it_shows_the_day_now_the");
         shared.notify(title, body);
-        let hello = json!({ "title": title, "body": body }).to_string();
+        let hello = json!({ "title": title, "body": body, "tag": "day" }).to_string();
         if let Err(e) = push(shared, &hello, 7200) {
             rt(shared).error = Some(e);
             emit(shared);
@@ -427,6 +429,9 @@ mod tests {
         assert!(comes("pick", 400), "another kind");
         assert!(comes("diet", 90_000), "from a clock set wrong");
         assert!(comes("diet", 1_000), "and set right again");
+        let mut mark = |name: &str, at: Ts| in_order(&mut written, &json!({ "t": "mark", "name": name, "at": at }), 1_000);
+        assert!(mark("Fish", 600) && mark("Rice", 500), "of another food");
+        assert!(!mark("Fish", 500));
         let mut press = |act: &str, at: Ts| in_order(&mut written, &json!({ "t": "sport", "act": act, "at": at }), 1_000);
         assert!(press("done", 800) && press("there", 300), "both happened");
         assert!(!press("skip", 700));
