@@ -967,30 +967,39 @@ const EFFORTS = () => [[2, tr('sport_easy')], [4, tr('sport_normal')], [7, tr('s
 /** Where today's workout stands. The PC may sleep by then and send nothing new: the clock moves on
  *  what it said last. */
 function sportState(sp, now) {
-  const { state, starts, ends } = sp.now;
+  const { state, starts, until, ends } = sp.now;
   if (new Date(starts).toDateString() !== new Date(now).toDateString()) return 'old';
-  if (!['planned', 'soon', 'late', 'missed'].includes(state)) return state;
-  return now < starts - sp.lead_min * MIN ? 'planned' : now < starts ? 'soon' : now < ends ? 'late' : 'missed';
+  if (!['planned', 'soon', 'window', 'late', 'missed'].includes(state)) return state;
+  return now < starts - sp.lead_min * MIN ? 'planned' : now < starts ? 'soon' : now < until ? 'window' : now < ends ? 'late' : 'missed';
 }
+
+/** When one may come: "18:30–20:30", or "18:30". */
+const sportTime = ({ starts, until }) => clockAt(starts) + (until > starts ? `–${clockAt(until)}` : '');
 
 /** The card in that state: its colours, ring, words and buttons. */
 function sportHero(sp, state, now) {
-  const { starts, ends, visit, next, done } = sp.now;
-  const place = sp.place;
-  const time = clockAt(starts);
+  const { starts, until, ends, visit, next, done } = sp.now;
+  const { place, lead_min, repeat_min } = sp;
+  const time = sportTime(sp.now);
+  const title = `${place} · ${time}`;
   const there = (cls) => ['there', 'pin', tr('sport_im_there'), cls];
   const skip = ['skip', '', tr('sport_skip_today'), 'text'];
   const nextDay = () => tr('sport_next_workout', { day: new Date(`${next}T12:00`).toLocaleDateString(LOCALE, { weekday: 'long' }), time });
   switch (state) {
     case 'old': return { label: '', time: '', title: tr('android_main_waiting_for_data_from_the_pc'), sub: '', acts: [there('tonal')] };
-    case 'planned': return { label: tr('main_today'), time, title: tr('sport_place_today_at', { place, time }), sub: tr('sport_a_reminder_comes_at', { time: clockAt(starts - sp.lead_min * MIN) }), acts: [there('tonal'), skip] };
-    case 'soon': return { cls: 'await', ring: 1 - (starts - now) / (sp.lead_min * MIN), label: tr('sport_starts_in'), time: mmss(starts - now), title: tr('sport_time_to_go'), sub: tr('sport_place_at_a_reminder_comes_every', { place, time, min: sp.repeat_min }), acts: [['going', 'run', tr('sport_im_going'), ''], there('tonal'), skip] };
-    case 'going': return { cls: 'await', label: tr('sport_on_the_way'), time, title: place, sub: tr('sport_reminders_wait_for_30_minutes'), acts: [there(''), skip] };
-    case 'late': return { cls: 'late', label: tr('sport_late_by'), time: mmss(now - starts), title: tr('sport_place_started_at', { place, time }), sub: tr('sport_no_arrival_yet_still_going'), acts: [['going', 'run', tr('sport_on_my_way'), ''], there('tonal'), skip] };
-    case 'gym': return { cls: 'rest', ring: (now - visit.from) / (ends - starts), label: tr('sport_at_the_gym'), time: mmss(now - visit.from), title: tr('sport_place_since', { place, time: clockAt(visit.from) }), sub: visit.start === 'iphone' ? tr('sport_the_iphone_said_you_arrived') : tr('sport_you_checked_in_by_hand'), acts: [['done', 'check', tr('sport_im_done'), ''], ['not_there', '', tr('sport_im_not_there'), 'text']] };
+    case 'planned': return { label: tr('main_today'), time: clockAt(starts), title: tr('sport_place_today', { place, time }), sub: tr('sport_a_reminder_comes_at', { time: clockAt(starts - lead_min * MIN) }), acts: [there('tonal'), skip] };
+    case 'soon':
+    case 'window': {
+      const [from, to, label] = state === 'soon' ? [starts - lead_min * MIN, starts, tr('sport_starts_in')] : [starts, until, tr('sport_time_left')];
+      const again = repeat_min ? `. ${tr('sport_a_reminder_comes_every', { min: repeat_min })}` : '';
+      return { cls: 'await', ring: (now - from) / (to - from), label, time: mmss(to - now), title: tr('sport_time_to_go'), sub: title + again, acts: [['going', 'run', tr('sport_im_going'), ''], there('tonal'), skip] };
+    }
+    case 'going': return { cls: 'await', label: tr('sport_on_the_way'), time: clockAt(starts), title, sub: repeat_min ? tr('sport_reminders_wait_for_30_minutes') : '', acts: [there(''), skip] };
+    case 'late': return { cls: 'late', label: tr('sport_late_by'), time: mmss(now - until), title, sub: tr('sport_no_arrival_yet_still_going'), acts: [['going', 'run', tr('sport_on_my_way'), ''], there('tonal'), skip] };
+    case 'gym': return { cls: 'rest', ring: (now - visit.from) / (ends - until), label: tr('sport_at_the_gym'), time: mmss(now - visit.from), title: tr('sport_place_since', { place, time: clockAt(visit.from) }), sub: visit.start === 'iphone' ? tr('sport_the_iphone_said_you_arrived') : tr('sport_you_checked_in_by_hand'), acts: [['done', 'check', tr('sport_im_done'), ''], ['not_there', '', tr('sport_im_not_there'), 'text']] };
     case 'done': return { cls: 'done', label: tr('art_done'), time: clockAt(visit.to), title: tr('sport_workout_done', { time: dur(visit.to - visit.from) }), sub: tr('sport_from_to_of_this_week', { from: clockAt(visit.from), to: clockAt(visit.to), done, goal: sp.goal }), acts: [], effort: true };
     case 'skipped': return { label: tr('sport_skipped'), time: '–', title: tr('sport_skipped_today'), sub: nextDay(), acts: [['undo', 'refresh', tr('blocking_undo'), 'tonal']] };
-    case 'missed': return { label: tr('main_today'), time, title: tr('sport_the_workout_time_is_over'), sub: nextDay(), acts: [there('text')] };
+    case 'missed': return { label: tr('main_today'), time: clockAt(starts), title: tr('sport_the_workout_time_is_over'), sub: nextDay(), acts: [there('text')] };
     default: return { label: '', time: '–', title: tr('sport_rest_day'), sub: nextDay(), acts: [there('tonal')] };
   }
 }
@@ -1081,7 +1090,7 @@ function monthsHtml(months, goal) {
 }
 
 function sportHtml(sp, h, coach) {
-  const marks = { done: ['check', tr('art_done')], skipped: ['close', tr('sport_skipped')], planned: ['fitness', clockAt(sp.now.starts)] };
+  const marks = { done: ['check', tr('art_done')], skipped: ['close', tr('sport_skipped')], planned: ['fitness', sportTime(sp.now)] };
   const week = sp.now.week.map((mark, i) => {
     const day = esc(new Date(2024, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: 'short' }));
     const [ic, says] = marks[mark] || [];

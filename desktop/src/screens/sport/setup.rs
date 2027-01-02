@@ -20,7 +20,7 @@ use nikgob_md3e::{Icon, Theme, TypeRole};
 use crate::app::Ctx;
 use crate::screens::meals::{heading, text_box};
 use crate::screens::settings::week::weekday;
-use crate::screens::settings::{ai, badge_row, btn, code_line, field, item, row, section, segmented, stepper, switch, time_field, Badge, Step, READABLE};
+use crate::screens::settings::{self, ai, badge_row, btn, code_line, field, item, row, section, segmented, stepper, switch, time_field, Badge, Step, READABLE};
 use crate::screens::Route;
 use crate::widgets::{self, dur};
 
@@ -39,7 +39,7 @@ pub struct Setup {
     replace: bool,
     /// Opened to set the iPhone up: scrolls to it.
     pub to_link: bool,
-    /// Opened to change the city: the same.
+    /// Opened to change where races are looked for: the same.
     pub to_coach: bool,
     /// When the backend was last told that the link is on the screen.
     told: f64,
@@ -137,10 +137,20 @@ impl Setup {
                     buf.clone_from(&cfg.place);
                 }
             });
-            row(ui, tr("log_time"), None, None, |ui| {
-                if let Some(min) = time_field(ui, &mut self.edits, "sport-time", cfg.time_min, true) {
-                    save(c, move |s| s.time_min = min);
-                }
+            row(ui, tr("log_time"), None, Some(tr("sport_come_any_time_in_between")), |ui| {
+                let size = vec2(2.0 * 112.0 + 28.0, 40.0);
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(min) = time_field(ui, &mut self.edits, "sport-time", cfg.time_min, true) {
+                        save(c, move |s| s.time_min = min);
+                    }
+                    ui.add_sized(vec2(12.0, 40.0), egui::Label::new("–"));
+                    match time_field(ui, &mut self.edits, "sport-until", cfg.until_min, true) {
+                        Some(min) if min < cfg.time_min => c.say(tr("sport_the_end_comes_after_the_start")),
+                        Some(min) => save(c, move |s| s.until_min = min),
+                        None => {}
+                    }
+                });
             });
             row(ui, tr("sport_workout_length"), None, Some(tr("sport_the_ring_fills_in_this_time")), |ui| {
                 if let Some(n) = stepper(ui, "sport-min", cfg.minutes, &Step { min: 30, max: 240, step: 15, unit: tr("overlay_min"), ceil: 240 }) {
@@ -161,14 +171,20 @@ impl Setup {
         let paired = c.cfg.iphone.subscription.is_some();
         let mut pair = false;
         section(ui, Some(tr("sport_reminders")), Some(tr("sport_they_stop_once_the_iphone_says")), |ui| {
-            row(ui, tr("sport_first_reminder"), None, Some(tr("sport_before_the_workout_time_to_pack")), |ui| {
+            row(ui, tr("sport_reminder"), None, Some(tr("sport_before_the_workout_time_to_pack")), |ui| {
                 if let Some(n) = stepper(ui, "sport-lead", cfg.lead_min, &Step { min: 5, max: 120, step: 5, unit: tr("overlay_min"), ceil: 120 }) {
                     save(c, move |s| s.lead_min = n);
                 }
             });
-            row(ui, tr("sport_repeat_every"), None, Some(tr("sport_until_you_arrive_skip_or_press")), |ui| {
-                if let Some(n) = stepper(ui, "sport-repeat", cfg.repeat_min, &Step { min: 5, max: 60, step: 5, unit: tr("overlay_min"), ceil: 60 }) {
-                    save(c, move |s| s.repeat_min = n);
+            let (title, desc) = if cfg.repeat { (tr("sport_repeat_every"), tr("sport_until_you_arrive_skip_or_press")) } else { (tr("sport_repeat"), tr("sport_only_one_reminder_comes")) };
+            row(ui, title, None, Some(desc), |ui| {
+                if let Some(on) = switch(ui, "sport-repeat-on", cfg.repeat, tr("sport_repeat"), None, true) {
+                    save(c, move |s| s.repeat = on);
+                }
+                if cfg.repeat {
+                    if let Some(n) = stepper(ui, "sport-repeat", cfg.repeat_min, &Step { min: 5, max: 60, step: 5, unit: tr("overlay_min"), ceil: 60 }) {
+                        save(c, move |s| s.repeat_min = n);
+                    }
                 }
             });
             let desc = if cfg.pc_alarm { tr("sport_a_card_over_everything") } else { tr("sport_only_a_notification") };
@@ -188,12 +204,12 @@ impl Setup {
     }
 
     fn coach(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, seen: Option<&CoachView>) {
-        let cfg = &c.cfg.sport.coach;
-        let mut to_ai = false;
+        let (cfg, address) = (&c.cfg.sport.coach, &c.cfg.address);
+        let mut to = None;
         if std::mem::take(&mut self.to_coach) {
             ui.scroll_to_cursor(Some(Align::TOP));
         }
-        section(ui, Some(tr("coach_coach_and_races")), Some(tr("coach_it_gets_your_city_your_goal")), |ui| {
+        section(ui, Some(tr("coach_coach_and_races")), Some(tr("coach_it_gets_about_where_you_live")), |ui| {
             let desc = if cfg.enabled { tr("coach_it_works_by_itself_and_tells") } else { tr("coach_while_it_is_off_nothing_runs") };
             badge_row(ui, Badge::soft(ui, Icon::AutoAwesome), tr("coach_ai_coach"), None, Some(desc), |ui| {
                 if let Some(on) = switch(ui, "sport-coach", cfg.enabled, tr("coach_ai_coach"), None, true) {
@@ -203,22 +219,14 @@ impl Setup {
             if !cfg.enabled {
                 return;
             }
-            let town = seen.and_then(|v| v.home.as_ref()).map(|town| town.full());
-            let about = match (&town, seen) {
-                (Some(town), _) if cfg.city.is_empty() => tr!("coach_by_the_time_zone_town", town = town),
-                (Some(town), _) => tr!("coach_on_the_map_town", town = town),
-                (None, Some(seen)) => seen.around.clone(),
-                (None, None) => String::new(),
+            let (about, label) = match seen {
+                _ if address.at.is_some() => (address.place.clone(), tr("today_change")),
+                Some(CoachView { home: Some(town), .. }) => (tr!("coach_no_address_yet_so_around", town = town.full()), tr("main_settings")),
+                _ => (seen.map(|v| v.around.clone()).unwrap_or_default(), tr("main_settings")),
             };
-            row(ui, tr("coach_your_city"), None, Some(&about), |ui| {
-                let buf = self.edits.entry("city".into()).or_insert_with(|| cfg.city.clone());
-                let r = field(ui, Id::new("cm-sport-city"), buf, 200.0, None, true);
-                // Left for another window too: what was typed isn't lost.
-                if !r.has_focus() {
-                    let city = self.edits.remove("city").unwrap_or_default();
-                    if city != cfg.city {
-                        save(c, move |s| s.coach.city = city);
-                    }
+            row(ui, tr("settings_address"), None, Some(&about), |ui| {
+                if btn(ui, label, None, Style::Text, true).clicked() {
+                    to = Some("address");
                 }
             });
             row(ui, tr("coach_not_farther_than_km"), None, Some(tr("coach_in_a_straight_line")), |ui| {
@@ -262,11 +270,13 @@ impl Setup {
                 }
             });
             row(ui, tr("settings_who_does_the_work"), None, Some(ai::who(c.cfg)), |ui| {
-                to_ai = btn(ui, tr("settings_ai_settings"), None, Style::Text, true).clicked();
+                if btn(ui, tr("settings_ai_settings"), None, Style::Text, true).clicked() {
+                    to = Some("ai");
+                }
             });
         });
-        if to_ai {
-            ai::show_it(ui, c);
+        if let Some(at) = to {
+            settings::show_it(ui, c, at);
         }
     }
 

@@ -1,7 +1,8 @@
 //! The coach of Sport at work (`clockmanage_core::coach`): it has the AI of Settings → AI look for
-//! races near the user's city and at the training, gives it the tools for that and tells the user
-//! what came of it. Where that city is it asks Open-Meteo's map (`clockmanage_core::geo`). The
-//! pages of the saved races the app reads again itself, twice a day and before one is opened,
+//! races near the user's home and at the training, gives it the tools for that and tells the user
+//! what came of it. Where a race's town is, and the city of the time zone while there is no
+//! address, it asks Open-Meteo's map (`clockmanage_core::geo`). The pages of the saved races the
+//! app reads again itself, twice a day and before one is opened,
 //! without any AI: a race that is sold out must not show. While the coach is off its thread doesn't
 //! even start, or sleeps.
 
@@ -40,7 +41,7 @@ const AT_ONCE: usize = 6;
 /// How many pages of the calendar one search reads after the first ones, and how many races of a
 /// distance the agent gets.
 const PAGES: usize = 80;
-const NEAREST: usize = 30;
+const BEST: usize = 30;
 /// When the map is asked again after it gave no answer.
 const ASK_AGAIN: i64 = 5 * MIN;
 /// How long Apple keeps a push for an iPhone that is off, seconds.
@@ -123,7 +124,7 @@ pub struct CoachView {
     pub looked: Option<Ts>,
     /// The day it looks for races next by itself.
     pub next: NaiveDate,
-    /// The user's town, and a line about it with the kilometres, or what stands in the way.
+    /// What the races are near to, and a line about it with the kilometres, or what stands in the way.
     pub home: Option<Town>,
     pub around: String,
 }
@@ -258,11 +259,11 @@ fn towns(name: &str) -> Result<Vec<Town>, String> {
     Ok(code.map(|code| geo::meant(&format!("{rest}, {code}"), &answers)).unwrap_or_default())
 }
 
-/// Looks the user's city up on the map, unless that is done.
+/// Looks the city of the time zone up on the map, unless that is done or there is an address.
 fn find_home(shared: &Shared) -> Result<(), String> {
     let (cfg, tz) = settings(shared);
     let (asked, lang) = (cfg.coach.near(tz), i18n::get().key().to_string());
-    if asked.is_empty() || rt(shared).notes.home.as_ref().is_some_and(|h| h.asked == asked && h.lang == lang) {
+    if cfg.coach.home.is_some() || asked.is_empty() || rt(shared).notes.home.as_ref().is_some_and(|h| h.asked == asked && h.lang == lang) {
         return Ok(());
     }
     let town = towns(&asked)?.into_iter().next();
@@ -546,18 +547,20 @@ fn find(shared: &Shared, w: &Wanted, cfg: &Coach, home: Point, today: NaiveDate)
             }
         }
     }
-    let nearest = |(km, race): &(Option<u32>, Listed)| (km.unwrap_or(u32::MAX), race.date.clone(), race.link.clone());
+    // One whose place the calendar doesn't tell stands with the farthest.
+    let order = |(km, race): &(Option<u32>, Listed)| (cfg.rank(km.unwrap_or(cfg.km), today, race.date.parse().unwrap_or(to)), race.link.clone());
     let (mut found, mut more) = (vec![], 0);
     for mut list in lists.into_values() {
-        list.sort_by_cached_key(nearest);
-        more += list.len().saturating_sub(NEAREST);
-        list.truncate(NEAREST);
+        list.sort_by_cached_key(order);
+        more += list.len().saturating_sub(BEST);
+        list.truncate(BEST);
         found.extend(list);
     }
     // One with several distances stands in several lists.
-    found.sort_by_cached_key(nearest);
+    found.sort_by_cached_key(order);
     found.dedup_by(|a, b| a.1.link == b.1.link);
-    let races: Vec<Value> = found.into_iter().map(|(km, race)| { let mut v = json!(race); v["km"] = json!(km); v }).collect();
+    // Without the kilometres: from several of them an AI could tell where the address is.
+    let races: Vec<Listed> = found.into_iter().map(|(_, race)| race).collect();
     Ok(json!({ "races": races, "too_far": too_far.len(), "more": more, "closed": closed, "pages_not_read": not_read }))
 }
 
@@ -642,7 +645,7 @@ fn on_the_map(place: &str, home: Point, max: u32) -> Result<Point, String> {
     let first = all.first().ok_or_else(|| tr!("races_the_map_doesnt_know_the_town", place = place))?;
     let (km, large) = (|town: &Town| town.at.km(home), |town: &&Town| town.people * 10 >= first.people);
     if place.split(',').count() < 3 && all.iter().filter(large).any(|town| (km(town) <= max) != (km(first) <= max)) {
-        let list: Vec<String> = all.iter().filter(large).take(8).map(|town| tr!("races_place_km", place = town.full(), km = km(town))).collect();
+        let list: Vec<String> = all.iter().filter(large).take(8).map(Town::full).collect();
         return Err(tr!("races_several_towns_are_called_so", place = place, towns = list.join(" | ")));
     }
     Ok(first.at)
@@ -653,7 +656,7 @@ fn check_draft(shared: &Shared, draft: &Draft, cfg: &Coach, home: Point, tz: TzS
     let known = in_calendar(draft, listing.as_ref());
     let at = known.map_or_else(|| on_the_map(&draft.place, home, cfg.km), Ok).map_err(|why| vec![why])?;
     if at.km(home) > cfg.km {
-        return Err(vec![tr!("races_it_is_too_far", km = at.km(home), max = cfg.km)]);
+        return Err(vec![tr!("races_it_is_too_far", max = cfg.km)]);
     }
     let pages = draft.pages().into_iter().map(|url| { let read = web::page(&url, false).1; (url, read) }).collect();
     if known.is_none() && !races::names_town(&pages, &draft.place) {
@@ -826,18 +829,22 @@ mod tests {
     use super::*;
     use crate::sport::tests::app;
     use clockmanage_core::chrono::{self, Datelike};
+    use clockmanage_core::geo::Address;
     use clockmanage_core::page::Page;
+
+    const PRAHA: Point = Point { lat: 50.088, lon: 14.4208 };
 
     fn on(name: &str) -> (Arc<Shared>, std::sync::Arc<std::sync::Mutex<crate::sport::tests::Seen>>, std::path::PathBuf) {
         let (shared, seen, dir) = app(name);
-        live_in(&shared, "Praha");
+        live_in(&shared, Some(PRAHA));
         shared.lock().cfg.sport.coach.enabled = true;
         (shared, seen, dir)
     }
 
-    fn live_in(shared: &Shared, city: &str) {
-        shared.lock().cfg.sport.coach.city = city.into();
-        let _ = find_home(shared);
+    fn live_in(shared: &Shared, at: Option<Point>) {
+        let mut g = shared.lock();
+        g.cfg.address = Address { at, ..Address::default() };
+        g.cfg.normalize();
     }
 
     fn put(url: &str, text: &str) {
@@ -923,24 +930,33 @@ mod tests {
     fn races_are_looked_for_only_when_it_is_known_where() {
         let (shared, _, dir) = on("where");
         let search = || work(&shared, By::Hand, vec![Job::Races]).unwrap_err();
-        for (city, why) in [("Offline", tr!("races_the_map_doesnt_answer", error = "timed out")), ("Nowhere", tr!("coach_the_map_doesnt_know_city", city = "Nowhere"))] {
-            live_in(&shared, city);
+        // Without an address it is the city of the time zone.
+        live_in(&shared, None);
+        assert_eq!(search(), tr("address_add_your_address_first"), "the zone is a bare offset");
+        let zone = |name: &str| shared.lock().cfg.tz = Some(name.into());
+        for (tz, why) in [("Europe/London", tr!("races_the_map_doesnt_answer", error = "timed out")), ("Europe/Paris", tr!("coach_the_map_doesnt_know_city", city = "Paris"))] {
+            zone(tz);
             assert_eq!(search(), why);
             assert!(tool(&shared, "get_races", json!({})).is_err() && coach_state(&shared).home.is_none());
         }
-        (shared.lock().cfg.tz, shared.lock().cfg.sport.coach.city) = (None, String::new());
-        assert_eq!(search(), tr("coach_say_which_city_you_are"));
-        live_in(&shared, "Praha");
-        assert_eq!(coach_state(&shared).around, tr!("coach_city_up_to_km", city = "Praha, Czechia", km = 50));
-        live_in(&shared, "Wien");
-        assert_eq!(coach_state(&shared).around, tr!("coach_city_up_to_km", city = "Vienna, Austria", km = 50));
+        for (tz, city) in [("Europe/Madrid", "Madrid, Spain"), ("Europe/Vienna", "Vienna, Austria")] {
+            zone(tz);
+            find_home(&shared).unwrap();
+            assert_eq!(coach_state(&shared).around, tr!("coach_city_up_to_km", city = city, km = 50));
+        }
+        // An address needs no map.
+        zone("Europe/London");
+        live_in(&shared, Some(PRAHA));
+        find_home(&shared).unwrap();
+        assert_eq!(coach_state(&shared).around, tr!("coach_up_to_km_from_your_address", km = 50));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn the_calendar_is_searched_near_home() {
         let (shared, _, dir) = on("near");
-        let day = (chrono::Utc::now().date_naive() + chrono::Duration::days(60)).to_string();
+        let in_days = |days: i64| (chrono::Utc::now().date_naive() + chrono::Duration::days(days)).to_string();
+        let day = in_days(60);
         let page = |html: String| Ok::<_, Read>(html);
         // Two lists: both distances of "both" stand in both, and one of the pages has another page after it.
         let race = |slug: &str, date: &str, lat: f64| {
@@ -952,14 +968,16 @@ mod tests {
             at(&format!("{part}/testland"), page(format!("<a href=\"{}/{part}/testland/stred\" class=\"rl-region-link\"><span>Střed</span> <span>7</span></a>", races::CALENDAR)));
         }
         at("10k-races/testland/stred", page(race("both", &day, 50.3) + "<a href=\"?page=2\">2</a>"));
-        at("10k-races/testland/stred?page=2", page(race("near", &day, 50.1) + &race("tomorrow", &(chrono::Utc::now().date_naive() + chrono::Duration::days(1)).to_string(), 50.1)));
+        at("10k-races/testland/stred?page=2", page(race("later", &in_days(330), 50.1) + &race("near", &day, 50.1) + &race("tomorrow", &in_days(1), 50.1)));
         at("half-marathons/testland/stred", page(race("both", &day, 50.3) + &race("far", &day, 53.5)));
         at("marathon-calendar/testland/stred", Err(Read::Gone));
         let find = |args: Value| tool(&shared, "find_races", args);
         assert_eq!(find(json!({ "country": "Testland" })).unwrap()["regions"], json!([{ "region": "stred", "name": "Střed", "races_a_year": { "10k": 7, "half": 7, "marathon": 7 } }]));
         let found = find(json!({ "country": "Testland", "regions": ["stred"] })).unwrap();
-        let names: Vec<_> = found["races"].as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap(), r["km"].as_u64().unwrap())).collect();
-        assert_eq!((names, &found["too_far"]), (vec![("near", 1), ("both", 24)], &json!(1)), "{found}");
+        let races = found["races"].as_array().unwrap();
+        let names: Vec<_> = races.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!((names, &found["too_far"]), (vec!["near", "both", "later"], &json!(1)), "{found}");
+        assert!(races.iter().all(|r| r.get("km").is_none()), "how far each is from the address is nobody's business");
         assert_eq!(find(json!({ "country": "Тестландия" })).unwrap_err(), tr("races_the_country_in_english"));
         // A run that finds nothing near by has done what it was asked for; one with races still to read has not.
         let read = |args: Value| {
@@ -974,7 +992,7 @@ mod tests {
             at(&format!("{part}/downland"), Err(Read::Silent("503".into())));
         }
         assert_eq!(read(json!({ "country": "Testland" })), (Some(None), false), "only its regions");
-        assert_eq!(read(json!({ "country": "Testland", "regions": ["stred"] })), (Some(Some(2)), false));
+        assert_eq!(read(json!({ "country": "Testland", "regions": ["stred"] })), (Some(Some(3)), false));
         assert_eq!(read(json!({ "country": "Noland" })), (Some(Some(0)), true));
         assert_eq!(read(json!({ "country": "Downland" })), (None, false));
         // Turned off in the middle of it: nothing more goes online.
@@ -994,18 +1012,18 @@ mod tests {
             let race = json!({ "name": "Běh", "date": date, "place": place, "page": url, "entry_page": url, "calendar": calendar, "open": [{ "distance": "half", "quote": "Půlmaraton: registrace je otevřena" }] });
             tool(&shared, "add_races", json!({ "races": [race] })).unwrap()["refused"][0]["why"][0].as_str().map(String::from)
         };
-        assert_eq!(save("Madrid, Spain", None), Some(tr!("races_it_is_too_far", km = 1772, max = 50)));
+        assert_eq!(save("Madrid, Spain", None), Some(tr!("races_it_is_too_far", max = 50)));
         assert_eq!(save("Kdesi, Czechia", None), Some(tr!("races_the_map_doesnt_know_the_town", place = "Kdesi, Czechia")));
         assert_eq!(save("Madrid, Czechia", None), Some(tr!("races_the_map_doesnt_know_the_town", place = "Madrid, Czechia")));
         assert_eq!(save("Praha, Czechia", None), Some(tr!("races_no_page_names_the_town", place = "Praha, Czechia")));
         // There are two, and only one of them is near.
         let why = save("Jesenice, Czechia", None).unwrap();
-        assert!(why.contains("Jesenice, Plzeň, Czechia · 98 ") && why.contains("Jesenice, Praha, Czechia · 15 "), "{why}");
-        assert_eq!(save("Jesenice, Plzeň, Czechia", None), Some(tr!("races_it_is_too_far", km = 98, max = 50)));
+        assert!(why.contains("Jesenice, Plzeň, Czechia") && why.contains("Jesenice, Praha, Czechia"), "{why}");
+        assert_eq!(save("Jesenice, Plzeň, Czechia", None), Some(tr!("races_it_is_too_far", max = 50)));
         // The calendar knows better than the agent's words, unless it has another race there.
         let event = |lat: f64, day: NaiveDate| web::tests::HTML.lock().unwrap().insert(calendar.into(), Ok(format!("<script type=\"application/ld+json\">{}</script>", json!({ "startDate": day, "location": { "geo": { "latitude": lat, "longitude": 14.42 } } }))));
         event(53.5, date);
-        assert_eq!(save("Nymburk, Czechia", Some(calendar)), Some(tr!("races_it_is_too_far", km = 379, max = 50)));
+        assert_eq!(save("Nymburk, Czechia", Some(calendar)), Some(tr!("races_it_is_too_far", max = 50)));
         event(50.4, date - chrono::Duration::days(365));
         assert_eq!(save("Praha, Czechia", Some(calendar)), Some(tr!("races_no_page_names_the_town", place = "Praha, Czechia")));
         event(50.4, date);
@@ -1052,10 +1070,10 @@ mod tests {
         put(url, &format!("{}. {}. {}\nPůlmaraton: registrace je otevřena", date.day(), date.month(), date.year()));
         let (cfg, home) = (shared.lock().cfg.sport.coach.clone(), rt(&shared).notes.home.clone());
         rt(&shared).run = Some(Run::new(Job::Races, &cfg, &home));
-        live_in(&shared, "Madrid");
+        live_in(&shared, Some(Point { lat: 40.4165, lon: -3.7026 }));
         let said = tool(&shared, "add_races", json!({ "races": [{ "name": "Běh", "date": date, "place": "Nymburk, Czechia", "page": url, "entry_page": url, "open": [{ "distance": "half", "quote": "Půlmaraton: registrace je otevřena" }] }] })).unwrap();
         assert_eq!((&said["refused"], coach_state(&shared).races.len()), (&json!([]), 0), "it is far from Madrid");
-        live_in(&shared, "Praha");
+        live_in(&shared, Some(PRAHA));
         assert_eq!(coach_state(&shared).races.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }

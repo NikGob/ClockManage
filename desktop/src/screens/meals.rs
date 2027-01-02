@@ -1,6 +1,6 @@
 //! "Еда" (Meals, an optional feature): the shopping list an agent makes for the diet, by store and
 //! by food (`list`), "New list", and the settings: the list days, the marked foods, the delivery
-//! address, the diet and the paired iPhone. The screen shows only while Meals is on.
+//! service, the diet and the paired iPhone. The screen shows only while Meals is on.
 //!
 //! Drawn as the web screen: sections with a coloured heading over rounded surfaces of rows
 //! (`.section`, `.surface`, `.setting`), the settings at most 760 wide.
@@ -16,7 +16,6 @@ use clockmanage_backend::meals::{self, MealsView};
 use clockmanage_backend::{app, Shared};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::meals::{Mark, Meals as MealsCfg};
-use clockmanage_core::tr;
 use clockmanage_core::Config;
 use egui::text::LayoutJob;
 use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2};
@@ -29,8 +28,9 @@ use crate::app::{Ctx, Loader, Undo};
 use crate::widgets;
 use list::List;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Tab {
+    #[default]
     Stores,
     Foods,
     Settings,
@@ -57,8 +57,7 @@ static SAVING: Mutex<()> = Mutex::new(());
 pub struct Meals {
     /// What `meals_state` says, kept between frames.
     state: Loader<Arc<MealsView>>,
-    /// Chosen at the first look: a saved address never switches it.
-    tab: Option<Tab>,
+    tab: Tab,
     list: List,
     /// The next frame starts at the top.
     to_top: bool,
@@ -69,10 +68,6 @@ pub struct Meals {
     /// The diet being edited (`None`: the saved one shows).
     draft: Option<String>,
     diet_saved: Arc<AtomicBool>,
-    /// The address being typed (`None`: the saved one shows).
-    addr: Option<String>,
-    addr_saved: Arc<AtomicBool>,
-    finding: Arc<AtomicBool>,
     asking: Arc<AtomicBool>,
     /// The list time being typed (`time_field`).
     edits: HashMap<String, String>,
@@ -89,7 +84,7 @@ fn presets() -> [(&'static str, &'static str, &'static str); 3] {
 
 /// The address is set: there are stores to make a list from.
 fn ready(cfg: &Config) -> bool {
-    cfg.meals.location().is_some()
+    cfg.address.at.is_some()
 }
 
 /// Apply `f` to the newest config's meals and save it (on a backend thread).
@@ -404,9 +399,6 @@ impl Meals {
         if self.diet_saved.swap(false, Ordering::Relaxed) {
             self.draft = None;
         }
-        if self.addr_saved.swap(false, Ordering::Relaxed) {
-            self.addr = None;
-        }
         let st = self.state.get(c, |s| Ok(Arc::new(meals::meals_state(s)))).and_then(|g| g.clone());
         let st = match st {
             None => {
@@ -458,7 +450,7 @@ impl Meals {
 
     /// Opened: on the list, whatever tab it was left on, with the stores' times of now.
     pub fn entered(&mut self, shared: &Arc<Shared>) {
-        self.tab = None;
+        self.tab = Tab::default();
         self.list = List::default();
         self.to_top = true;
         self.changed();
@@ -471,8 +463,7 @@ impl Meals {
     }
 
     fn body(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &MealsView) {
-        // Until the address is set there is nothing to make a list from: open on Settings.
-        let shown = *self.tab.get_or_insert(if ready(c.cfg) { Tab::Stores } else { Tab::Settings });
+        let shown = self.tab;
         // "New list" in the top bar (the web puts it in `ctx.setActions`).
         c.top_actions(ui, |ui| {
             let busy = self.asking.load(Ordering::Relaxed) || st.running;
@@ -505,7 +496,7 @@ impl Meals {
     }
 
     fn go(&mut self, tab: Tab) {
-        self.tab = Some(tab);
+        self.tab = tab;
         self.list = List::default();
         self.to_top = true;
     }
@@ -577,7 +568,7 @@ impl Meals {
     fn list_tab(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &MealsView, shown: Tab) {
         let Some(list) = &st.list else {
             let ok = ready(c.cfg);
-            let hint = if ok { st.lines.note.as_str() } else { tr("meals_set_the_address_first") };
+            let hint = if ok { st.lines.note.as_str() } else { tr("address_add_your_address_first") };
             // A run that failed for the very reason the hint gives says it once.
             if st.running || st.failed.as_ref().is_some_and(|f| f.text != hint) {
                 self.status(ui, c, st);
@@ -591,7 +582,7 @@ impl Meals {
                 row(ui, "hint", Lead::None, None, Some(hint), if ok { None } else { Some(&mut button) });
             });
             if go {
-                self.go(Tab::Settings);
+                settings::show_it(ui, c, "address");
             }
             return;
         };
@@ -668,7 +659,7 @@ impl Meals {
         });
         ui.add_space(24.0);
 
-        // Delivery: the service (once there are two) and the address.
+        // Delivery: the service (once there are two) and the address, which Settings has.
         section(ui, tr("meals_delivery"), None, |ui| {
             if st.services.len() > 1 {
                 let names: Vec<(&str, Option<&str>)> = st.services.iter().map(|(_, n)| (*n, None)).collect();
@@ -682,30 +673,13 @@ impl Meals {
                 }
                 divider(ui);
             }
-            col(ui, |ui| {
-                ui.label(T_STYLE.rich(tr("meals_address"), s.on_surface));
-                let finding = self.finding.load(Ordering::Relaxed);
-                let mut find = false;
-                // The button first from the right; the field takes the rest.
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let clicked = tonal(ui, tr("meals_find"), Icon::Search, !finding).clicked() && !finding;
-                    let mut addr = self.addr.clone().unwrap_or_else(|| m.address.clone());
-                    let w = ui.available_width().max(1.0);
-                    let r = field(ui, "addr", &mut addr, tr("meals_street_house_city"), w, Kind::Text);
-                    if r.changed() {
-                        self.addr = Some(addr.clone());
-                    }
-                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    find = (clicked || entered) && !finding;
-                });
-                if find {
-                    self.find_address(c, &m);
-                }
-                let place = if m.place.is_empty() { &m.address } else { &m.place };
-                let wh = if m.location().is_some() { tr!("meals_found", place = place) } else { tr("meals_no_address_yet").to_owned() };
-                icon_line(ui, Icon::Pin, &wh, s.on_surface_variant, s.on_surface_variant);
-            });
+            let (place, label) = if ready(c.cfg) { (c.cfg.address.place.as_str(), tr("today_change")) } else { (tr("address_add_your_address_first"), tr("main_settings")) };
+            let mut go = false;
+            let mut button = |ui: &mut Ui| go = tonal(ui, label, Icon::Settings, true).clicked();
+            row(ui, "address", Lead::None, Some(tr("settings_address")), Some(place), Some(&mut button));
+            if go {
+                settings::show_it(ui, c, "address");
+            }
         });
         ui.add_space(24.0);
 
@@ -758,35 +732,8 @@ impl Meals {
             let mut button = |ui: &mut Ui| go = tonal(ui, tr("settings_ai_settings"), Icon::Settings, true).clicked();
             row(ui, "ai", Lead::None, Some(tr("meals_who_makes_the_list")), Some(settings::ai::who(c.cfg)), Some(&mut button));
             if go {
-                settings::ai::show_it(ui, c);
+                settings::show_it(ui, c, "ai");
             }
-        });
-    }
-
-    /// Find the typed address, then save it with its location (the geocoder's label as the
-    /// snackbar).
-    fn find_address(&mut self, c: &Ctx<'_>, m: &MealsCfg) {
-        let address = self.addr.clone().unwrap_or_else(|| m.address.clone()).trim().to_owned();
-        if address.is_empty() {
-            return;
-        }
-        self.finding.store(true, Ordering::Relaxed);
-        let (finding, done) = (self.finding.clone(), self.addr_saved.clone());
-        c.run_say(move |s| {
-            let r = meals::meals_geocode(s, &address);
-            finding.store(false, Ordering::Relaxed);
-            let r = r?;
-            let (lat, lon) = (r["lat"].as_f64(), r["lon"].as_f64());
-            let label = r["label"].as_str().unwrap_or(&address).to_owned();
-            let place = label.clone();
-            save_now(s, move |m| {
-                m.address = address;
-                m.place = place;
-                m.lat = lat;
-                m.lon = lon;
-            })?;
-            done.store(true, Ordering::Relaxed);
-            Ok(label)
         });
     }
 }
@@ -812,12 +759,4 @@ fn about_list(ui: &mut Ui, tabs: Rect, st: &MealsView) {
     title.paint(ui.painter(), at, s.primary);
     note.paint(ui.painter(), at + Vec2::new(0.0, title.size().y), s.on_surface_variant);
     ui.add_space(2.0);
-}
-
-/// The found address, with an icon before it.
-fn icon_line(ui: &mut Ui, icon: Icon, t: &str, color: Color32, icon_color: Color32) {
-    let g = rich(ui, t, D_STYLE, color, ui.available_width() - 26.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), g.size().y), Sense::hover());
-    icon.widget(false, icon_color, 18.0).paint_at(ui, Rect::from_min_size(rect.min + Vec2::new(0.0, 1.0), Vec2::splat(18.0)));
-    g.paint(ui.painter(), rect.min + Vec2::new(26.0, 0.0), color);
 }

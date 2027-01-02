@@ -210,7 +210,7 @@ fn use_tool(shared: &Arc<Shared>, run: Option<u64>, name: &str, args: Value) -> 
     }
     let answer = &mut result["structuredContent"];
     if clockmanage_core::mcp::MEAL_TOOLS.contains(&name) {
-        crate::meals::hide_home(answer, &shared.lock().cfg.meals.place);
+        crate::meals::hide_home(answer, shared.lock().cfg.address.country());
     }
     Ok(answer.to_string())
 }

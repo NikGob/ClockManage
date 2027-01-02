@@ -3,6 +3,7 @@
 //! to show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`sport`], [`coach`],
 //! [`iphone`]) for what the user does.
 
+pub mod address;
 mod agent;
 pub mod ai;
 mod api_key;

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use clockmanage_backend::address;
 use clockmanage_backend::ai::{self, AiView};
 use clockmanage_backend::app::{self, DaySummary, PinView, SegmentPick, WeekView};
 use clockmanage_backend::iphone::{self, IphoneView, PairView};
@@ -14,6 +15,7 @@ use clockmanage_backend::{system, Shared, Snapshot};
 use clockmanage_core::clock::Ts;
 use clockmanage_core::config::DayKind;
 use clockmanage_core::day::{PlanBlock, SingleCfg};
+use clockmanage_core::geo::Address;
 use clockmanage_core::meals::Mark;
 use clockmanage_core::stats::DayStats;
 use clockmanage_core::Config;
@@ -316,9 +318,9 @@ pub fn meals_refresh(s: S) {
 }
 
 #[tauri::command]
-pub async fn meals_geocode(s: S<'_>, address: String) -> Result<Value, String> {
+pub async fn set_address(s: S<'_>, text: String) -> Result<Address, String> {
     let shared = s.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || meals::meals_geocode(&shared, &address)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || address::set_address(&shared, &text)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]

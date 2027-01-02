@@ -24,7 +24,7 @@ use crate::photos;
 use crate::screens::log::seg::{lay, state_layer, text, Text};
 use crate::screens::log::{date_label, month_short};
 use crate::screens::settings::ai;
-use crate::screens::settings::{badge_row, btn, item, section, Badge};
+use crate::screens::settings::{self, badge_row, btn, item, section, Badge};
 use crate::screens::today::btn::click_interact;
 use crate::screens::today::{GAP, WIDE};
 use crate::widgets;
@@ -183,7 +183,7 @@ impl Running {
         go
     }
 
-    /// True: to the settings, where the city is.
+    /// True: to the settings, where the kilometres are and the way to the address.
     pub fn show(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) -> bool {
         let mut change = false;
         // As wide as the scroll bar leaves.
@@ -240,7 +240,7 @@ impl Running {
         Self::talk(ui, Look::Mood(Mood::Sleepy), |ui| {
             says(ui, &s, tr("coach_hi_im_your_coach"), tr("coach_i_look_for_races_and_say"));
             ui.add_space(12.0);
-            widgets::muted(ui, tr("coach_it_gets_your_city_your_goal"));
+            widgets::muted(ui, tr("coach_it_gets_about_where_you_live"));
             widgets::muted(ui, &format!("{}: {}.", tr("settings_who_does_the_work"), ai::who(c.cfg)));
             ui.add_space(16.0);
             ui.horizontal_wrapped(|ui| {
@@ -256,7 +256,7 @@ impl Running {
             });
         }
         if to_ai {
-            ai::show_it(ui, c);
+            settings::show_it(ui, c, "ai");
         }
     }
 
@@ -300,7 +300,7 @@ impl Running {
             }
         });
         if to_ai {
-            ai::show_it(ui, c);
+            settings::show_it(ui, c, "ai");
         }
     }
 

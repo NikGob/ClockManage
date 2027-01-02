@@ -55,13 +55,14 @@ function demoCoach(lang, now) {
     text: L('На прошлой неделе цель взята, уже пятую неделю подряд. До этого бывало по одной-две тренировки в неделю: вы ходите гораздо стабильнее.', 'Last week you met your goal, for the fifth week in a row. Before that there were weeks with one workout or two: you have become much steadier.'),
     next: L('Держите три дня, а одну тренировку сделайте спокойной пробежкой на 30–40 минут.', 'Keep the three days, and make one of them a calm run of 30 to 40 minutes.'),
   };
-  return { t: 'coach', word, races, home: true, near: L('Прага, Чехия · до 50 км', 'Prague, Czechia · up to 50 km'), at_work: null, failed: null, looked: at, fresh: 36 * 60 * MIN, at: now - MIN, since: now - MIN };
+  return { t: 'coach', word, races, home: true, near: L('До 50 км от вашего адреса', 'Up to 50 km from your address'), at_work: null, failed: null, looked: at, fresh: 36 * 60 * MIN, at: now - MIN, since: now - MIN };
 }
 
 /** Today's workout as the PC sends it (`for_phone` in backend/src/sport.rs) in `state`: rest, planned,
- *  soon, going, late, gym, done, skipped or missed. The gym is on Mon, Wed and Fri, and always today. */
+ *  soon, window, going, late, gym, done, skipped or missed. The gym is on Mon, Wed and Fri, and always today. */
 function demoSport(lang, now, state) {
-  const starts = now + ({ planned: 120, soon: 24, going: 12, late: -12, gym: -45, done: -110, missed: -200 }[state] ?? 60) * MIN;
+  const starts = now + ({ planned: 120, soon: 24, window: -35, going: 12, late: -132, gym: -45, done: -110, missed: -320 }[state] ?? 60) * MIN;
+  const until = starts + 120 * MIN;
   const visit = { gym: { from: now - 47 * MIN, to: null, start: 'iphone', end: 'iphone' }, done: { from: now - 107 * MIN, to: now - 24 * MIN, start: 'iphone', end: 'iphone', effort: 4 } }[state] || null;
   const today = (new Date(now).getDay() + 6) % 7;
   const week = [0, 1, 2, 3, 4, 5, 6].map((i) => (i === today && state === 'rest' ? 'none' : i !== today && ![0, 2, 4].includes(i) ? 'none' : i < today ? 'done' : 'planned'));
@@ -80,7 +81,7 @@ function demoSport(lang, now, state) {
   });
   const next = [1, 2, 3].map((n) => new Date(now + n * 24 * 60 * MIN)).find((d) => [1, 3, 5].includes(d.getDay()));
   return {
-    now: { state, starts, ends: starts + 90 * MIN, visit, note: '', next: next.toLocaleDateString('sv'), week, today, done, streak: done < 3 ? 5 : 6, months: months.slice(-3) },
-    place: lang === 'ru' ? 'Спортзал' : 'Gym', goal: 3, time_min: 0, lead_min: 30, repeat_min: 10, link: 'https://ntfy.sh/cmdemo/send?in=3d&tags=3d&m=',
+    now: { state, starts, until, ends: until + 90 * MIN, visit, note: '', next: next.toLocaleDateString('sv'), week, today, done, streak: done < 3 ? 5 : 6, months: months.slice(-3) },
+    place: lang === 'ru' ? 'Спортзал' : 'Gym', goal: 3, lead_min: 30, repeat_min: null, link: 'https://ntfy.sh/cmdemo/send?in=3d&tags=3d&m=',
   };
 }

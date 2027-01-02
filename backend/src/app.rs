@@ -1431,8 +1431,9 @@ impl McpHost for McpBridge {
     }
 
     fn get_diet(&self) -> Value {
-        let m = self.0.lock().cfg.meals.clone();
-        json!({ "diet": m.diet, "service": clockmanage_core::meals::service_name(&m.service), "address": m.address, "location_set": m.location().is_some() })
+        let g = self.0.lock();
+        let (m, address) = (&g.cfg.meals, &g.cfg.address);
+        json!({ "diet": m.diet, "service": clockmanage_core::meals::service_name(&m.service), "address": address.text, "location_set": address.at.is_some() })
     }
 
     fn set_diet(&self, text: &str) -> Result<Value, String> {
@@ -1832,6 +1833,8 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         if cfg.sport.enabled && cfg.sport.topic.is_empty() {
             cfg.sport.new_link();
         }
+        // The address is saved only as the map finds it (`crate::address`).
+        (cfg.address, cfg.sport.coach.home) = (g.cfg.address.clone(), g.cfg.sport.coach.home.clone());
         if cfg.tz.is_some() {
             cfg.tz_offset_min = cfg.tz_offset_at(now);
         }
@@ -1855,7 +1858,7 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let sport_changed = cfg.sport.enabled != g.cfg.sport.enabled;
         let coach = |c: &Config| (c.sport.coach_on(), c.sport.coach.near(c.tz_spec()), c.sport.coach.km, c.sport.coach.distances.clone());
         let coach_changed = coach(&cfg) != coach(&g.cfg);
-        let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min, m.location().is_some());
+        let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min);
         let lists_changed = cfg.meals.enabled && lists(&cfg.meals) != lists(&g.cfg.meals);
         let old = std::mem::replace(&mut g.cfg, cfg.clone());
         // During the lock what would loosen today waits for tomorrow (an earlier day end).

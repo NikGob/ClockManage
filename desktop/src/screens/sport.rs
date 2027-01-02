@@ -81,7 +81,7 @@ struct Hero {
 
 fn hero_of(cfg: &SportCfg, j: &Journal, o: &Overview, tz: TzSpec, now: Ts, s: &ColorScheme) -> Hero {
     use Press::Act as P;
-    let (place, time) = (&cfg.place, hm(cfg.time_min));
+    let (place, time) = (&cfg.place, cfg.time());
     let there = |look, slot| (P(Act::There), tr("sport_im_there"), Icon::Pin, look, Big::Lg, slot);
     let skip = (P(Act::Skip), tr("sport_skip_today"), Icon::Skip, Look::Text, Big::Lg, Slot::Row);
     let next = || tr!("sport_next_workout", day = weekday(o.next.weekday().num_days_from_monday() as usize), time = time);
@@ -102,31 +102,37 @@ fn hero_of(cfg: &SportCfg, j: &Journal, o: &Overview, tz: TzSpec, now: Ts, s: &C
         State::Rest => Hero { art: Some(Art::Rest), title: tr("sport_rest_day").into(), sub: next(), press: vec![there(Look::Tonal, Slot::Main)], ..hero },
         State::Planned => Hero {
             art: Some(Art::Gym),
-            title: tr!("sport_place_today_at", place = place, time = time),
+            title: tr!("sport_place_today", place = place, time = time),
             sub: tr!("sport_a_reminder_comes_at", time = clock::hm(o.starts - i64::from(cfg.lead_min) * MIN, tz)),
             press: vec![there(Look::Tonal, Slot::Main), skip],
             ..hero
         },
-        State::Soon => Hero {
-            bg: s.primary_container,
-            fg: s.on_primary_container,
-            colored: true,
-            radius: 48.0,
-            ring: Some(1.0 - (o.starts - now) as f32 / (i64::from(cfg.lead_min) * MIN) as f32),
-            state: tr("sport_starts_in"),
-            big: mmss(o.starts - now),
-            title: tr("sport_time_to_go").into(),
-            sub: tr!("sport_place_at_a_reminder_comes_every", place = place, time = time, min = cfg.repeat_min),
-            press: vec![(P(Act::Going), tr("sport_im_going"), Icon::Run, Look::Filled, Big::Xl, Slot::Main), there(Look::Tonal, Slot::Row), skip],
-            ..hero
-        },
+        State::Soon | State::Window => {
+            let (from, to, label) = match o.state {
+                State::Soon => (o.starts - i64::from(cfg.lead_min) * MIN, o.starts, tr("sport_starts_in")),
+                _ => (o.starts, o.until, tr("sport_time_left")),
+            };
+            Hero {
+                bg: s.primary_container,
+                fg: s.on_primary_container,
+                colored: true,
+                radius: 48.0,
+                ring: Some((now - from) as f32 / (to - from) as f32),
+                state: label,
+                big: mmss(to - now),
+                title: tr("sport_time_to_go").into(),
+                sub: if cfg.repeat { format!("{}. {}", cfg.title(), tr!("sport_a_reminder_comes_every", min = cfg.repeat_min)) } else { cfg.title() },
+                press: vec![(P(Act::Going), tr("sport_im_going"), Icon::Run, Look::Filled, Big::Xl, Slot::Main), there(Look::Tonal, Slot::Row), skip],
+                ..hero
+            }
+        }
         State::Going => Hero {
             bg: s.primary_container,
             fg: s.on_primary_container,
             colored: true,
             art: Some(Art::Gym),
             title: tr("sport_on_the_way").into(),
-            sub: tr("sport_reminders_wait_for_30_minutes").into(),
+            sub: if cfg.repeat { tr("sport_reminders_wait_for_30_minutes").into() } else { cfg.title() },
             press: vec![(P(Act::There), tr("sport_im_there"), Icon::Pin, Look::Filled, Big::Xl, Slot::Main), skip],
             ..hero
         },
@@ -135,8 +141,8 @@ fn hero_of(cfg: &SportCfg, j: &Journal, o: &Overview, tz: TzSpec, now: Ts, s: &C
             fg: s.on_error_container,
             colored: true,
             state: tr("sport_late_by"),
-            big: mmss(now - o.starts),
-            title: tr!("sport_place_started_at", place = place, time = time),
+            big: mmss(now - o.until),
+            title: cfg.title(),
             sub: tr("sport_no_arrival_yet_still_going").into(),
             press: vec![(P(Act::Going), tr("sport_on_my_way"), Icon::Run, Look::Filled, Big::Xl, Slot::Main), there(Look::Tonal, Slot::Row), skip],
             ..hero
@@ -289,7 +295,7 @@ impl Sport {
         let now = clock::now_ts();
         let o = seen.journal.overview(&c.cfg.sport, c.cfg.tz_spec(), now);
         // The seconds run while there is something to count; the rest changes by the minute.
-        let counting = matches!(o.state, State::Soon | State::Late | State::Gym);
+        let counting = matches!(o.state, State::Soon | State::Window | State::Late | State::Gym);
         widgets::repaint_in(ui.ctx(), if counting { (1000 - now % 1000) as f64 / 1000.0 } else { 20.0 });
         let w = ui.available_width();
         if w < WIDE {
@@ -336,7 +342,7 @@ impl Sport {
                 ui.set_min_height(40.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(Icon::Fitness.widget(false, fg, 20.0));
-                let line = tr!("sport_place_days_at", place = cfg.place, days = days.join(", "), time = hm(cfg.time_min));
+                let line = format!("{} · {} · {}", cfg.place, days.join(", "), cfg.time());
                 ui.add(egui::Label::new(TypeRole::LabelLarge.emphasized().rich(line, fg)).wrap());
             });
             ui.add_space(20.0);
@@ -416,7 +422,7 @@ impl Sport {
                     }
                 });
                 ui.add_space(12.0);
-                week(ui, o, &hm(cfg.time_min), &s);
+                week(ui, o, &cfg.time(), &s);
                 ui.add_space(16.0);
                 ui.label(TypeRole::LabelLarge.emphasized().rich(tr!("sport_workouts_of", done = o.done, goal = cfg.goal), s.on_surface_variant));
                 ui.add_space(8.0);

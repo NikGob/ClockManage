@@ -40,17 +40,17 @@ const cfg = {
   emergency_min: 10, reminder_sec: 60, sound: true, overlay: true, ask_what_now: false, restart_firefox: true, autostart: true, auto_update: true, mcp_enabled: true, mcp_port: 47812, agent_settings: 'outside_study',
   segments: [{ name: L('Обед', 'Lunch'), minutes: 45, alarm: false, open_access: true, prep_min: 0, max_min: 65 }, { name: L('Сон', 'Nap'), minutes: 20, alarm: true, open_access: false, prep_min: 10, max_min: 30 }, { name: L('Прогулка', 'Walk'), minutes: 30, alarm: false, open_access: false, prep_min: 0, max_min: 90 }],
   phone: { enabled: q.get('phone') !== '0', port: 47811, apps: ['org.telegram.messenger', 'com.discord'], devices: [] },
+  // ?address=0: no address yet, so there can't be a shopping list either.
+  address: q.get('address') === '0' ? { text: '', place: '', at: null } : { text: 'Vinohrady, Praha 2', place: 'Vinohrady, Praha, Česko', at: { lat: 50.0755, lon: 14.4378 } },
   meals: {
     // ?meals=0 previews the app with Meals off (its default): no menu item, no MCP tools.
     enabled: q.get('meals') !== '0', service: 'wolt',
     diet: L('Без сахара и жареного. Белок в каждом приёме пищи, овощи — половина тарелки. Обед до 700 ккал, ужин до 500.', 'No sugar, nothing fried. Protein at every meal, vegetables half the plate. Lunch up to 700 kcal, dinner up to 500.'),
-    // ?address=0: no address yet, so there can't be a list either.
-    ...(q.get('address') === '0' ? { address: '', lat: null, lon: null, place: '' } : { address: 'Vinohrady, Praha 2', lat: 50.0755, lon: 14.4378, place: 'Vinohrady, Praha, Česko' }),
     list_days: [true, false, false, true, false, false, false], list_min: 1080,
   },
   // ?agent=api&provider=other: a language model of the user's own.
   ai: { agent: q.get('agent') || 'claude', provider: q.get('provider') || 'anthropic', models: {}, api_url: '', agent_cmd: '' },
-  sport: { enabled: false, days: [true, false, true, false, true, false, false], place: L('Спортзал', 'Gym'), time_min: 1110, minutes: 90, goal: 3, lead_min: 30, repeat_min: 10, pc_alarm: true, topic: '', coach: { enabled: false, every_days: 7, distances: ['10k', 'half', 'marathon'], city: '', km: 50, about: '' } },
+  sport: { enabled: false, days: [true, false, true, false, true, false, false], place: L('Спортзал', 'Gym'), time_min: 1110, until_min: 1230, minutes: 90, goal: 3, lead_min: 30, repeat: false, repeat_min: 10, pc_alarm: true, topic: '', coach: { enabled: false, every_days: 7, distances: ['10k', 'half', 'marathon'], km: 50, about: '' } },
   // ?paired=0 previews it without an iPhone.
   iphone: { pwa_url: 'https://nikgob.github.io/ClockManage/', vapid_key: '', link: q.get('paired') === '0' ? null : { key: '', up: '', up_id: '', down: '' }, subscription: null },
   appearance: { seed: q.get('seed') || '#2E7D32', mode: q.get('mode') || 'system', variant: q.get('variant') || 'fidelity', mini_contrast: q.get('contrast') === '1' },
@@ -154,7 +154,7 @@ function shoppingList() {
 }
 const meals = {
   // ?list=0: no list yet. ?running=1: the agent is at work. ?failed=1: its last run gave no list.
-  list: q.get('list') === '0' || !cfg.meals.address ? null : shoppingList(),
+  list: q.get('list') === '0' || !cfg.address.at ? null : shoppingList(),
   running: q.get('running') === '1',
   failed: q.get('failed') === '1' ? { at: Date.UTC(2026, 11, 14, 15, 40), text: L('Агент работал дольше 10 минут и был остановлен.', 'The agent took longer than 10 minutes and was stopped.'), details: `${L('Ищу магазины рядом…', 'Searching the stores near you…')}\nAPI Error: 529 Overloaded` } : null,
   have: [L('Овсянка', 'Oats')], pins: [L('Голубика', 'Blueberries'), L('Греческий йогурт', 'Greek yogurt')], never: [L('Сардины', 'Sardines')],
@@ -329,13 +329,17 @@ export async function invoke(cmd, args) {
     case 'get_config': return structuredClone(cfg);
     case 'get_default_sites': return [...DEFAULT_SITES];
     case 'save_config':
-      // The address is set: why there was no list is over.
-      if (!cfg.meals.address && args.cfg.meals.address) { meals.failed = null; mealsChanged(); }
       // The key was for the old address.
       if (cfg.ai.api_url !== args.cfg.ai.api_url) apiKeys.delete('other');
-      Object.assign(cfg, args.cfg);
+      Object.assign(cfg, args.cfg, { address: cfg.address });
       (listeners.config || []).forEach((cb) => cb());
       return structuredClone(cfg);
+    case 'set_address':
+      // Why there was no list is over.
+      if (!cfg.address.at) { meals.failed = null; mealsChanged(); }
+      cfg.address = { text: args.text.trim(), place: `${args.text.trim()}, Česko`, at: { lat: 50.0755, lon: 14.4378 } };
+      (listeners.config || []).forEach((cb) => cb());
+      return structuredClone(cfg.address);
     case 'autolock_later': { const t = new Date(Date.now() + 86400000); cfg.profiles[args.profile].autolock_next = { from: t.toISOString().slice(0, 10), min: args.min }; return structuredClone(cfg); }
     case 'autolock_cancel': delete cfg.profiles[args.profile].autolock_next; return structuredClone(cfg);
     case 'get_overlay': return null;
@@ -376,8 +380,8 @@ export async function invoke(cmd, args) {
     case 'meals_state': return mealsState();
     case 'meals_new_list': {
       if (meals.running) throw L('Агент уже составляет список.', 'The agent is already making a list.');
-      if (!cfg.meals.address) {
-        meals.failed = { at: Date.now(), text: L('Сначала укажите адрес доставки: ClockManage → Еда.', 'Set the delivery address first: ClockManage → Meals.'), details: '' };
+      if (!cfg.address.at) {
+        meals.failed = { at: Date.now(), text: L('Сначала укажите адрес на ПК: Настройки → Адрес.', 'Add your address on the PC first: Settings → Address.'), details: '' };
         mealsChanged();
         throw meals.failed.text;
       }
@@ -422,7 +426,6 @@ export async function invoke(cmd, args) {
       } else apiKeys.delete(id);
       return args.key ? L(`Ключ для ${name || cfg.ai.api_url} сохранён`, `The key for ${name || cfg.ai.api_url} is saved`) : L('Ключ удалён', 'Key removed');
     }
-    case 'meals_geocode': return { lat: 50.0755, lon: 14.4378, label: `${args.address}, Česko` };
     case 'open_url': return null;
     case 'iphone_state': return { paired: !!cfg.iphone.link && !iphonePairing, linked: !!cfg.iphone.link, pairing: iphonePairing, error: null };
     case 'iphone_pair': iphonePairing = { code: 'K7QM-4XPT', url: `${cfg.iphone.pwa_url}?pair=K7QM4XPT`, qr: MOCK_QR, until: Date.now() + 10 * MIN }; cfg.iphone.link = { key: '', up: '', down: '' }; return iphonePairing;

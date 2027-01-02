@@ -341,8 +341,8 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
                 "day" => serde_json::json!({"kind": "day", "title": tr("view_day_closed"), "text": tr("app_the_lock_is_off")}),
                 "gym" => {
                     let cfg = s.lock().cfg.sport.clone();
-                    let (title, text) = clockmanage_core::sport::reminder(&cfg, 0, -i64::from(cfg.lead_min) * 60_000);
-                    serde_json::json!({"kind": "gym", "title": title, "text": text, "repeat_min": cfg.repeat_min})
+                    let (title, text) = clockmanage_core::sport::reminder(&cfg, 0, 0, -i64::from(cfg.lead_min) * 60_000);
+                    serde_json::json!({"kind": "gym", "title": title, "text": text, "repeat_min": cfg.repeat.then_some(cfg.repeat_min)})
                 }
                 other => return Err(format!("no card {other}")),
             };

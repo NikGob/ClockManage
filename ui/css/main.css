@@ -531,24 +531,23 @@ table.t td:first-child .body-s { white-space: normal; max-width: 260px; }
 }
 
 /* Meals */
-#meals { max-width: 1120px; overflow-wrap: anywhere; } /* an error can hold a long path or address */
+#meals { max-width: 1120px; }
+#meals, #address, #ai { overflow-wrap: anywhere; } /* there can be a long path or address */
 .meals-top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 24px; margin-bottom: 2px; }
 .meals-top h2 { font: 600 14px/20px var(--font); color: var(--md-sys-color-primary); }
 .meals-top p { font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
 .meals-top + .readable { margin-top: 14px; }
 #meals .removable { height: auto; min-height: 32px; }
-#meals .hstack > .field { flex: 1 1 180px; }
+:is(#meals, #ai) .hstack > .field { flex: 1 1 180px; }
 /* The controls go under the text when the row gets too narrow for both. */
 .setting.fold { flex-wrap: wrap; row-gap: 12px; }
 .setting.fold > .grow { flex-basis: 140px; }
 .setting.fold > :last-child:not(.chips) { margin-left: auto; justify-content: flex-end; }
-@media (max-width: 599px) { #meals .setting .segmented button { padding-inline: 10px; } }
+@media (max-width: 599px) { :is(#meals, #ai) .setting .segmented button { padding-inline: 10px; } }
 .run-status { margin-top: 14px; }
 .run-status:empty { margin: 0; }
 .run-status:empty + .surface { margin-top: 14px; }
 pre.code { margin: 0; white-space: pre-wrap; }
-.about { display: flex; gap: 8px; color: var(--md-sys-color-on-surface-variant); }
-.about .icon { margin-top: 1px; }
 
 /* The shopping list: by store and by food. */
 .groceries { overflow-wrap: normal; }

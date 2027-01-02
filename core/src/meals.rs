@@ -1,5 +1,5 @@
-//! Meals, an optional feature (off until turned on in Settings): a diet, the delivery address and
-//! the days a new shopping list comes. An agent makes the list: what the diet needs until the
+//! Meals, an optional feature (off until turned on in Settings): a diet and the days a new
+//! shopping list comes. An agent makes the list: what the diet needs until the
 //! next one, from grocery stores that deliver. It goes to the Meals screen and the paired iPhone
 //! (`crate::iphone`).
 //!
@@ -55,11 +55,6 @@ pub struct Meals {
     pub service: String,
     /// The user's diet in their own words (loaded through MCP, Settings or the iPhone).
     pub diet: String,
-    pub address: String,
-    pub lat: Option<f64>,
-    pub lon: Option<f64>,
-    /// What the geocoder found for the address, to check it by eye.
-    pub place: String,
     /// The weekdays a new list comes, Monday first: as the study day closes…
     pub list_days: [bool; 7],
     /// …or at this time on a day without study, minutes after midnight.
@@ -84,6 +79,15 @@ pub struct Meals {
     pub old_api_url: Option<String>,
     #[serde(rename = "agent_cmd", skip_serializing)]
     pub old_agent_cmd: Option<String>,
+    /// And so was the address: `Config::normalize` moves it to `address`.
+    #[serde(rename = "address", skip_serializing)]
+    pub old_address: Option<String>,
+    #[serde(rename = "place", skip_serializing)]
+    pub old_place: Option<String>,
+    #[serde(rename = "lat", skip_serializing)]
+    pub old_lat: Option<f64>,
+    #[serde(rename = "lon", skip_serializing)]
+    pub old_lon: Option<f64>,
 }
 
 /// A diet for a clear head on study days; the user's own replaces it.
@@ -97,10 +101,6 @@ impl Default for Meals {
             enabled: false,
             service: SERVICES[0].0.into(),
             diet: default_diet().into(),
-            address: String::new(),
-            lat: None,
-            lon: None,
-            place: String::new(),
             // Monday and Thursday.
             list_days: [true, false, false, true, false, false, false],
             list_min: 18 * 60,
@@ -113,6 +113,10 @@ impl Default for Meals {
             old_models: None,
             old_api_url: None,
             old_agent_cmd: None,
+            old_address: None,
+            old_place: None,
+            old_lat: None,
+            old_lon: None,
         }
     }
 }
@@ -126,10 +130,6 @@ impl Meals {
         if !SERVICES.iter().any(|s| s.0 == self.service) {
             self.service = SERVICES[0].0.into();
         }
-    }
-
-    pub fn location(&self) -> Option<(f64, f64)> {
-        Some((self.lat?, self.lon?))
     }
 }
 
@@ -808,7 +808,7 @@ pub fn lines(cfg: &Config, day: &DayState, g: &Groceries) -> Lines {
     let said = |names: String, say: fn(String) -> String| if names.is_empty() { names } else { say(names) };
     let today = is_list_day(cfg, day.date) && g.done < Some(day.date);
     let next = if today { Some(day.date) } else { next_list_day(cfg, g.done.map_or(day.date, |done| done.max(day.date))) };
-    let ready = cfg.meals.location().is_some();
+    let ready = cfg.address.at.is_some();
     let next = next.filter(|_| ready).map(|d| {
         let free = if d == day.date { is_free(day) } else { cfg.kind_on(d) == DayKind::Off };
         if free {
@@ -822,7 +822,7 @@ pub fn lines(cfg: &Config, day: &DayState, g: &Groceries) -> Lines {
         let note = match next {
             Some(next) => tr!("meals_no_list_yet_the_next_comes", next = next),
             None if ready => tr("meals_no_list_yet").to_string(),
-            None => tr("meals_set_the_address_first").to_string(),
+            None => tr("address_add_your_address_first").to_string(),
         };
         return Lines { note, failed, ..Lines::default() };
     };
@@ -966,6 +966,7 @@ mod tests {
     use super::*;
     use crate::clock::MIN;
     use crate::config::TimeOff;
+    use crate::geo::{Address, Point};
 
     fn date(s: &str) -> NaiveDate {
         s.parse().unwrap()
@@ -978,8 +979,8 @@ mod tests {
 
     /// Lists on Monday and Thursday; every day is a study day but Sunday.
     fn cfg() -> Config {
-        let meals = Meals { lat: Some(50.08), lon: Some(14.43), ..Meals::default() };
-        let mut c = Config { tz_offset_min: 60, day_end_min: 22 * 60, week: [DayKind::Full; 7], meals, ..Config::default() };
+        let address = Address { at: Some(Point { lat: 50.08, lon: 14.43 }), ..Address::default() };
+        let mut c = Config { tz_offset_min: 60, day_end_min: 22 * 60, week: [DayKind::Full; 7], address, ..Config::default() };
         c.week[6] = DayKind::Off;
         c
     }
@@ -1344,7 +1345,7 @@ mod tests {
         // A day without study has a time of its own; without an address none comes.
         let sundays = Config { meals: Meals { list_days: [false, false, false, false, false, false, true], ..c.meals.clone() }, ..c.clone() };
         assert!(lines(&sundays, &DayState::new(at("2026-12-13", 9 * 60), &c), &Groceries::default()).note.contains("вс 13 дек в 18:00"));
-        assert!(lines(&Config { meals: Meals::default(), ..c.clone() }, &day, &g).note.contains("адрес доставки"));
+        assert!(lines(&Config { address: Address::default(), ..c.clone() }, &day, &g).note.contains("укажите адрес"));
         g.put(list_to("2026-12-14", &["a", "b", "c", "d", "e", "f"]), Some(date("2026-12-14")));
         g.put(list(&["1", "2", "3", "4", "5", "6"]), Some(date("2026-12-14")));
         let l = lines(&c, &day, &g);

@@ -13,6 +13,7 @@ use clockmanage_core::chrono::NaiveDate;
 use clockmanage_core::clock::{self, Ts};
 use clockmanage_core::meals::{self, Draft, Failed, Groceries, GroceryList, Lines, Mark, Pack, Product, Store, Venue, SERVICES};
 use clockmanage_core::wolt;
+use clockmanage_core::Config;
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use serde::Serialize;
@@ -107,9 +108,9 @@ pub(crate) fn http() -> &'static reqwest::blocking::Client {
     http_client()
 }
 
-/// JSON from a delivery service, or the geocoder (`from` names it in the error). One that has had
+/// JSON from a delivery service, or from the map (`from` names it in the error). One that has had
 /// too many requests (429: the agent searches ten times at once) is asked again a little later.
-fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
+pub(crate) fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
     let req = req.timeout(Duration::from_secs(25));
     let send = |req: reqwest::blocking::RequestBuilder| req.send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e.without_url()));
     let mut waits = [2, 5, 10].into_iter();
@@ -228,7 +229,7 @@ fn start(shared: Arc<Shared>) -> Thread {
 fn due(shared: &Shared, now: Ts) -> Option<NaiveDate> {
     let done = groceries(shared, |g| g.done);
     let g = shared.lock();
-    g.cfg.meals.location()?;
+    g.cfg.address.at?;
     meals::due(&g.cfg, &g.day, now, done)
 }
 
@@ -356,12 +357,16 @@ impl Service for Wolt {
     }
 }
 
+/// Where the stores have to deliver.
+fn home(cfg: &Config) -> Result<(f64, f64), String> {
+    cfg.address.at.map(|at| (at.lat, at.lon)).ok_or_else(|| tr("address_add_your_address_first").to_string())
+}
+
 /// The chosen service and its stores that deliver to the address (cached for a few minutes).
 fn stores(shared: &Shared) -> Result<(&'static dyn Service, Vec<Venue>), String> {
     let (at, id) = {
         let g = shared.lock();
-        let m = &g.cfg.meals;
-        (m.location().ok_or(tr("meals_set_the_address_first"))?, SERVICES.iter().find(|s| s.0 == m.service).unwrap_or(&SERVICES[0]).0)
+        (home(&g.cfg)?, SERVICES.iter().find(|s| s.0 == g.cfg.meals.service).unwrap_or(&SERVICES[0]).0)
     };
     let svc = service(id);
     let key = (id, at.0, at.1);
@@ -391,7 +396,7 @@ pub fn food_search(shared: &Shared, query: Option<&str>, store: Option<&str>) ->
         let v = near.get(slug).ok_or_else(|| tr!("mcp_meals_no_such_store", store = slug))?;
         svc.search_in(v, q)?.into_iter().filter(|p| p.available).take(10).collect()
     } else {
-        let at = shared.lock().cfg.meals.location().ok_or(tr("meals_set_the_address_first"))?;
+        let at = home(&shared.lock().cfg)?;
         a_few_of_each(svc.search(q, at)?.into_iter().filter(|p| p.available && near.contains_key(p.store.as_str())).collect(), &meals::best_stores(&stores))
     };
     let items: Vec<Value> = found
@@ -635,7 +640,7 @@ fn prepare(shared: &Shared, id: u64) -> Result<(Task, Agent), String> {
     let (_, days) = target(shared);
     let today = {
         let g = shared.lock();
-        g.cfg.meals.location().ok_or(tr("meals_set_the_address_first"))?;
+        home(&g.cfg)?;
         clock::local_date(clock::now_ts(), g.cfg.tz_spec())
     };
     let task = Task {
@@ -651,19 +656,12 @@ fn prepare(shared: &Shared, id: u64) -> Result<(Task, Agent), String> {
     Ok((task, agent))
 }
 
-/// The country of what the geocoder found ("Vinohrady, Praha, 120 00, Česko"); coordinates typed as
-/// the address have none, and neither has a street with its number at the end.
-fn country(place: &str) -> &str {
-    let (_, last) = place.rsplit_once(',').unwrap_or_default();
-    if last.contains(char::is_alphabetic) && !last.contains(char::is_numeric) { last.trim() } else { "" }
-}
-
-/// Takes out of a tool's answer what shows where the user lives: the address, but for its country
+/// Takes out of a tool's answer what shows where the user lives: the address, but for its `country`
 /// (it tells the language of the stores), and the distances, which cross at the door. The order of
 /// the stores tells as much as the distances, so it is by votes, then by name.
-pub(crate) fn hide_home(answer: &mut Value, place: &str) {
+pub(crate) fn hide_home(answer: &mut Value, country: &str) {
     if answer["address"].is_string() {
-        answer["address"] = json!(country(place));
+        answer["address"] = json!(country);
     }
     let no_km = |store: &mut Value| drop(store.as_object_mut().and_then(|s| s.remove("km")));
     match answer.get_mut("stores") {
@@ -742,24 +740,6 @@ pub fn from_phone(shared: &Arc<Shared>, msg: &Value) {
     }
 }
 
-// ---- address ----
-
-/// "60.17, 24.94" as it is, anything else through OpenStreetMap's geocoder.
-pub fn geocode(address: &str) -> Result<(f64, f64, String), String> {
-    let nums: Vec<f64> = address.split([',', ' ', ';']).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
-    if nums.len() == 2 && address.chars().all(|c| c.is_ascii_digit() || " .,;-+".contains(c)) && nums[0].abs() <= 90.0 && nums[1].abs() <= 180.0 {
-        return Ok((nums[0], nums[1], address.trim().to_string()));
-    }
-    let url = reqwest::Url::parse_with_params("https://nominatim.openstreetmap.org/search", &[("q", address), ("format", "jsonv2"), ("limit", "1")]).map_err(|e| e.to_string())?;
-    let list = get_json("OpenStreetMap", http().get(url))?;
-    let first = list.get(0).ok_or(tr("meals_address_not_found"))?;
-    let num = |k: &str| first[k].as_str().and_then(|s| s.parse::<f64>().ok());
-    match (num("lat"), num("lon")) {
-        (Some(lat), Some(lon)) => Ok((lat, lon, first["display_name"].as_str().unwrap_or(address).to_string())),
-        _ => Err(tr("meals_address_not_found").to_string()),
-    }
-}
-
 // ---- what the windows ask for ----
 
 pub fn meals_state(s: &Arc<Shared>) -> MealsView {
@@ -797,13 +777,6 @@ pub fn meals_refresh(s: &Arc<Shared>) {
     });
 }
 
-/// Waits for the geocoder: never on a UI thread.
-pub fn meals_geocode(s: &Arc<Shared>, address: &str) -> Result<Value, String> {
-    check_on(s)?;
-    let (lat, lon, label) = geocode(address)?;
-    Ok(json!({ "lat": lat, "lon": lon, "label": label }))
-}
-
 pub fn open_url(url: &str) -> Result<(), String> {
     open_link(url)
 }
@@ -823,6 +796,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use clockmanage_core::geo::Point;
     use crate::{app, Host, Snapshot, TrayView, UiEvent, UpdateStatus, Updater};
 
     fn v(slug: &str) -> Venue {
@@ -896,7 +870,8 @@ mod tests {
     fn a_run_that_is_over_doesnt_replace_a_newer_list() {
         let dir = std::env::temp_dir().join(format!("cm-late-list-{}", std::process::id()));
         let shared = app_in(&dir);
-        save_cfg(&shared, |m| (m.enabled, m.lat, m.lon) = (true, Some(50.0), Some(14.0)));
+        save_cfg(&shared, |m| m.enabled = true);
+        shared.lock().cfg.address.at = Some(Point { lat: 50.0, lon: 14.0 });
         shared.lock().cfg.ai = ai::Ai { agent: "custom".into(), agent_cmd: "my-agent {mcp_url}".into(), ..ai::Ai::default() };
         {
             // The delivery service has answered already: nobody is asked online.
@@ -952,17 +927,15 @@ mod tests {
 
     #[test]
     fn only_the_country_of_the_address_goes_out() {
-        for (place, country) in [("Vinohrady, Praha, 120 00, Česko", "Česko"), ("60.17, 24.94", ""), ("Hlavní 5 Praha", ""), ("Praha, Hlavní 5", ""), ("", "")] {
-            let mut answer = json!({ "diet": "fish", "address": "Hlavní 5" });
-            hide_home(&mut answer, place);
-            assert_eq!(answer, json!({ "diet": "fish", "address": country }));
-        }
+        let mut answer = json!({ "diet": "fish", "address": "Hlavní 5" });
+        hide_home(&mut answer, "Česko");
+        assert_eq!(answer, json!({ "diet": "fish", "address": "Česko" }));
         // The list of stores and a search in them come with the near ones first.
         let store = |slug: &str, votes: i64| json!({ "slug": slug, "km": 0.4, "votes": votes });
         let mut stores = json!({ "stores": [store("near", 0), store("b", 0), store("a", 7), store("known", 90)] });
         let mut search = json!({ "query": "ryba", "stores": { "a": { "km": 0.4, "eta": "20-30" } }, "items": [{ "id": "1", "store": "near" }, { "id": "3", "store": "a" }, { "id": "2", "store": "a" }] });
         for answer in [&mut stores, &mut search] {
-            hide_home(answer, "Praha, Česko");
+            hide_home(answer, "Česko");
         }
         assert_eq!(stores, json!({ "stores": [{ "slug": "known", "votes": 90 }, { "slug": "a", "votes": 7 }, { "slug": "b", "votes": 0 }, { "slug": "near", "votes": 0 }] }));
         assert_eq!(search, json!({ "query": "ryba", "stores": { "a": { "eta": "20-30" } }, "items": [{ "id": "3", "store": "a" }, { "id": "2", "store": "a" }, { "id": "1", "store": "near" }] }));

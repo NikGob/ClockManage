@@ -241,7 +241,7 @@ pub(crate) mod tests {
     /// The same for what is read as HTML: the calendar.
     pub static HTML: std::sync::LazyLock<Mutex<HashMap<String, Result<String, Read>>>> = std::sync::LazyLock::new(Default::default);
 
-    /// What the map knows in tests: two towns near each other, two far away, two of one name and a country. About "Offline" it gives no answer.
+    /// What the map knows in tests: two towns near each other, two far away, two of one name and a country. About "Offline" and London it gives no answer.
     pub fn map(url: &str) -> Result<serde_json::Value, String> {
         if url.contains("/get?id=4&") {
             return Ok(serde_json::json!({ "id": 4, "name": "Vienna", "country": "Austria", "country_code": "AT", "latitude": 48.2085, "longitude": 16.3721, "feature_code": "PPLC" }));
@@ -251,17 +251,18 @@ pub(crate) mod tests {
             "Praha" => (50.088, 14.4208, "Czechia", "CZ", "PPLC"),
             "Nymburk" => (50.1861, 15.0417, "Czechia", "CZ", "PPL"),
             "Madrid" => (40.4165, -3.7026, "Spain", "ES", "PPLC"),
-            "Wien" => (48.2085, 16.3721, "Österreich", "AT", "PPLC"),
+            "Wien" | "Vienna" => (48.2085, 16.3721, "Österreich", "AT", "PPLC"),
             "Austria" => (47.3333, 13.3333, "Austria", "AT", "PCLI"),
             "Dvur%2DKralove" => return Ok(serde_json::json!({ "results": [{ "id": 7, "name": "Dvur-Kralove", "latitude": 50.4, "longitude": 15.8, "feature_code": "PPL" }] })),
             "Jesenice" => {
                 let town = |id: u32, region: &str, lat: f64, lon: f64, people: u32| serde_json::json!({ "id": id, "name": name, "admin1": region, "country": "Czechia", "country_code": "CZ", "latitude": lat, "longitude": lon, "population": people, "feature_code": "PPL" });
                 return Ok(serde_json::json!({ "results": [town(1, "Praha", 49.968, 14.5135, 9000), town(2, "Plzeň", 49.5, 13.4, 1700)] }));
             }
-            "Offline" => return Err("timed out".into()),
+            "Offline" | "London" => return Err("timed out".into()),
             _ => return Ok(serde_json::json!({})),
         };
-        Ok(serde_json::json!({ "results": [{ "id": name.len(), "name": name, "country": country, "country_code": code, "latitude": lat, "longitude": lon, "feature_code": kind }] }))
+        let id = if name == "Vienna" { 4 } else { name.len() };
+        Ok(serde_json::json!({ "results": [{ "id": id, "name": name, "country": country, "country_code": code, "latitude": lat, "longitude": lon, "feature_code": kind }] }))
     }
 
     #[test]

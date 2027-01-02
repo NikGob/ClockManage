@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::clock::{self, Ts, TzSpec, MIN, SEC};
 use crate::coach::Coach;
+use crate::config::fmt_hm;
 use crate::i18n::tr;
 use crate::relay::{self, NTFY};
 use crate::stats::week_monday;
@@ -53,13 +54,16 @@ pub struct Sport {
     pub days: [bool; 7],
     /// What the reminders call the gym.
     pub place: String,
-    /// When a workout starts (minutes after midnight) and how long it takes.
+    /// One may come from `time_min` to `until_min` (minutes after midnight; both the same: at that
+    /// time), and a workout takes `minutes`.
     pub time_min: u32,
+    pub until_min: u32,
     pub minutes: u32,
     /// Days with a workout a week.
     pub goal: u32,
-    /// The first reminder comes this long before the start, the next ones every `repeat_min`.
+    /// The reminder comes this long before `time_min`, and with `repeat` again every `repeat_min`.
     pub lead_min: u32,
+    pub repeat: bool,
     pub repeat_min: u32,
     /// A reminder rings and stands over everything on the PC; off: only a notification.
     pub pc_alarm: bool,
@@ -76,9 +80,11 @@ impl Default for Sport {
             days: [true, false, true, false, true, false, false],
             place: tr("sport_gym").into(),
             time_min: 18 * 60 + 30,
+            until_min: 20 * 60 + 30,
             minutes: 90,
             goal: 3,
             lead_min: 30,
+            repeat: false,
             repeat_min: 10,
             pc_alarm: true,
             topic: String::new(),
@@ -97,6 +103,7 @@ impl Sport {
             self.place = tr("sport_gym").into();
         }
         self.time_min = self.time_min.min(24 * 60 - 1);
+        self.until_min = self.until_min.clamp(self.time_min, 24 * 60 - 1);
         self.minutes = self.minutes.clamp(30, 240);
         self.goal = self.goal.clamp(1, 7);
         self.lead_min = self.lead_min.clamp(5, 120);
@@ -129,10 +136,21 @@ impl Sport {
         self.days[date.weekday().num_days_from_monday() as usize]
     }
 
-    /// (the first reminder, the start, the end) of a workout on `date`.
-    fn times(&self, date: NaiveDate, tz: TzSpec) -> (Ts, Ts, Ts) {
-        let starts = clock::date_minute(date, tz, self.time_min);
-        (starts - self.lead_min as i64 * MIN, starts, starts + self.minutes as i64 * MIN)
+    /// When one may come: "18:30–20:30", or "18:30".
+    pub fn time(&self) -> String {
+        let (from, until) = (fmt_hm(self.time_min), fmt_hm(self.until_min));
+        if from == until { from } else { format!("{from}–{until}") }
+    }
+
+    /// "Gym · 18:30–20:30".
+    pub fn title(&self) -> String {
+        format!("{} · {}", self.place, self.time())
+    }
+
+    /// On `date`: (the first reminder, from when and until when one may come, the workout's end).
+    fn times(&self, date: NaiveDate, tz: TzSpec) -> (Ts, Ts, Ts, Ts) {
+        let [starts, until] = [self.time_min, self.until_min].map(|min| clock::date_minute(date, tz, min));
+        (starts - self.lead_min as i64 * MIN, starts, until, until + self.minutes as i64 * MIN)
     }
 
     /// Nobody said it was over: a visit ends by itself after this long.
@@ -292,6 +310,8 @@ pub enum State {
     Planned,
     /// Time to get ready: from the first reminder to the start.
     Soon,
+    /// The time one may come in.
+    Window,
     Going,
     Late,
     Gym,
@@ -451,7 +471,7 @@ impl Journal {
         }
         // The arrival got lost (no network at the door). On a workout day, in its time, that was
         // the workout; its start is a guess to correct by hand.
-        let (_, starts, ends) = cfg.times(date, tz);
+        let (_, starts, _, ends) = cfg.times(date, tz);
         let from = starts.max(at - cfg.minutes as i64 * MIN);
         let planned = cfg.on(date) && !self.skips.contains_key(&date);
         // It wasn't lost if it was the iPhone's last word: somebody said "I'm not there" since.
@@ -510,7 +530,7 @@ impl Journal {
 
     pub fn state(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> State {
         let date = clock::local_date(now, tz);
-        let (first, starts, ends) = cfg.times(date, tz);
+        let (first, starts, until, ends) = cfg.times(date, tz);
         if self.open().is_some() {
             State::Gym
         } else if self.on(date, tz, now).is_some() {
@@ -525,6 +545,8 @@ impl Journal {
             State::Planned
         } else if now < starts {
             State::Soon
+        } else if now < until {
+            State::Window
         } else if now < ends {
             State::Late
         } else {
@@ -535,12 +557,16 @@ impl Journal {
     /// When the next reminder of today comes, if one still does.
     pub fn next_reminder(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> Option<Ts> {
         let date = clock::local_date(now, tz);
-        let (first, _, ends) = cfg.times(date, tz);
-        if !cfg.on(date) || !matches!(self.state(cfg, tz, now), State::Planned | State::Soon | State::Going | State::Late) {
+        let (first, _, _, ends) = cfg.times(date, tz);
+        if !cfg.on(date) || !matches!(self.state(cfg, tz, now), State::Planned | State::Soon | State::Window | State::Going | State::Late) {
             return None;
         }
         // Later than now: said while the clock was wrong.
-        let again = self.reminded.filter(|r| (first..=now).contains(r)).map_or(first, |r| r + cfg.repeat_min as i64 * MIN);
+        let again = match self.reminded.filter(|r| (first..=now).contains(r)) {
+            Some(_) if !cfg.repeat => return None,
+            Some(r) => r + cfg.repeat_min as i64 * MIN,
+            None => first,
+        };
         // Gone too soon: the phone may only have lost its place, so it has some minutes to come back.
         let back = self.visits.last().filter(|v| !v.counts(now)).and_then(|v| Some(v.to? + v.flap()));
         let going = self.going.filter(|g| *g <= now).map_or(first, |g| g + GOING);
@@ -610,7 +636,7 @@ impl Journal {
 
     pub fn overview(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> Overview {
         let date = clock::local_date(now, tz);
-        let (_, starts, ends) = cfg.times(date, tz);
+        let (_, starts, until, ends) = cfg.times(date, tz);
         let state = self.state(cfg, tz, now);
         let visit = if state == State::Gym { self.open() } else { self.on(date, tz, now) }.cloned();
         let (done, monday) = (self.done(tz, now), week_monday(date));
@@ -619,6 +645,7 @@ impl Journal {
         Overview {
             state,
             starts,
+            until,
             ends,
             visit,
             note: self.skips.get(&date).cloned().unwrap_or_default(),
@@ -647,8 +674,10 @@ impl Journal {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Overview {
     pub state: State,
-    /// Today's workout by the plan (on a day without one: when it would be).
+    /// Today's workout by the plan (on a day without one: when it would be): from when and until
+    /// when one may come, and the end of one that begins last.
     pub starts: Ts,
+    pub until: Ts,
     pub ends: Ts,
     /// The visit that goes on, or the last one of today.
     pub visit: Option<Visit>,
@@ -678,19 +707,17 @@ pub struct Month {
     pub of: u32,
 }
 
-/// The title and the text of a reminder at `now`.
-pub fn reminder(cfg: &Sport, starts: Ts, now: Ts) -> (String, String) {
-    let time = crate::config::fmt_hm(cfg.time_min);
-    let min = (starts - now).abs() / MIN;
-    if now < starts {
+/// The title and the text of a reminder at `now`, when one may come from `starts` to `until`.
+pub fn reminder(cfg: &Sport, starts: Ts, until: Ts, now: Ts) -> (String, String) {
+    let text = if now < starts {
         // The last seconds of a minute count as the whole: "in 30 min", not 29.
-        let min = (starts - now + MIN - 1) / MIN;
-        (tr!("sport_place_at_time", place = cfg.place, time = time), tr!("sport_in_min_time_to_get_ready", min = min))
-    } else if min == 0 {
-        (tr!("sport_place_at_time", place = cfg.place, time = time), tr("sport_time_to_go").into())
+        tr!("sport_in_min_time_to_get_ready", min = (starts - now + MIN - 1) / MIN)
+    } else if now < until + MIN {
+        tr("sport_time_to_go").into()
     } else {
-        (tr!("sport_place_started_at", place = cfg.place, time = time), tr!("sport_min_late_still_going", min = min))
-    }
+        tr!("sport_min_late_still_going", min = (now - until) / MIN)
+    };
+    (cfg.title(), text)
 }
 
 #[cfg(test)]
@@ -700,7 +727,7 @@ mod tests {
     const TZ: TzSpec = TzSpec::Fixed(180);
 
     fn cfg() -> Sport {
-        Sport { enabled: true, topic: "cmtest".into(), ..Sport::default() }
+        Sport { enabled: true, until_min: 18 * 60 + 30, repeat: true, topic: "cmtest".into(), ..Sport::default() }
     }
 
     /// A time of the week of Monday 28 September 2026: day 0..6, "18:30".
@@ -727,12 +754,16 @@ mod tests {
     }
 
     /// Every reminder of a day, with what happens on it.
-    fn reminders(j: &mut Journal, day: i64, mut happens: impl FnMut(&mut Journal, Ts)) -> Vec<String> {
+    fn reminders(j: &mut Journal, day: i64, happens: impl FnMut(&mut Journal, Ts)) -> Vec<String> {
+        reminders_of(&cfg(), j, day, happens)
+    }
+
+    fn reminders_of(c: &Sport, j: &mut Journal, day: i64, mut happens: impl FnMut(&mut Journal, Ts)) -> Vec<String> {
         let mut out = vec![];
         for m in 0..24 * 60 {
             let now = t(day, "0:00") + m * MIN;
             happens(j, now);
-            if j.next_reminder(&cfg(), TZ, now).is_some_and(|at| at <= now) {
+            if j.next_reminder(c, TZ, now).is_some_and(|at| at <= now) {
                 j.reminded = Some(now);
                 out.push(clock::hm(now, TZ));
             }
@@ -750,6 +781,13 @@ mod tests {
         c.place = " ".into();
         c.normalize();
         assert_eq!(c.place, "Спортзал");
+        // A start after the end takes the end along.
+        for (from, until, saved) in [(600, 720, 720), (600, 600, 600), (600, 500, 600), (1200, 5000, 1439)] {
+            (c.time_min, c.until_min) = (from, until);
+            c.normalize();
+            assert_eq!((c.time_min, c.until_min), (from, saved));
+        }
+        assert_eq!((cfg().time(), Sport::default().title()), ("18:30".into(), "Спортзал · 18:30–20:30".into()));
     }
 
     #[test]
@@ -766,6 +804,34 @@ mod tests {
         assert_eq!(state(&j, t(0, "20:08")), State::Done);
         let v = j.on(NaiveDate::from_ymd_opt(2026, 9, 28).unwrap(), TZ, t(0, "20:08")).unwrap();
         assert_eq!((v.from, v.to), (t(0, "18:42"), Some(t(0, "20:07"))));
+    }
+
+    #[test]
+    fn nobody_is_late_before_the_end_of_the_range() {
+        let c = Sport { until_min: 20 * 60 + 30, ..cfg() };
+        let mut j = Journal::default();
+        for (hm, state) in [("17:59", State::Planned), ("18:29", State::Soon), ("18:30", State::Window), ("20:29", State::Window), ("20:30", State::Late), ("21:59", State::Late), ("22:00", State::Missed)] {
+            assert_eq!(j.state(&c, TZ, t(0, hm)), state, "{hm}");
+        }
+        let o = j.overview(&c, TZ, t(0, "19:00"));
+        assert_eq!([o.starts, o.until, o.ends], [t(0, "18:30"), t(0, "20:30"), t(0, "22:00")]);
+        // The arrival got lost: the guess is the usual length, not the whole range.
+        assert_eq!(j.leave(&c, TZ, t(0, "21:40"), By::Iphone), Meant::Left);
+        assert_eq!(spans(&j), [(t(0, "20:10"), t(0, "21:40"))]);
+    }
+
+    #[test]
+    fn without_repeat_one_reminder_is_all() {
+        let c = Sport { until_min: 20 * 60 + 30, repeat: false, ..cfg() };
+        let day = |c: &Sport, j: Journal, happens: fn(&mut Journal, Ts)| reminders_of(c, &mut j.clone(), 0, happens);
+        assert_eq!(day(&c, Journal::default(), |_, _| ()), ["18:00"]);
+        // It may come later: "I'm going" was pressed before it, or the PC was off.
+        assert_eq!(day(&c, Journal::default(), |j, now| if now == t(0, "17:50") { j.going = Some(now) }), ["18:20"]);
+        let j = Journal { reminded: Some(t(-3, "18:00")), ..Journal::default() };
+        assert_eq!(j.next_reminder(&c, TZ, t(0, "19:10")), Some(t(0, "18:00")));
+        // With it they go on to the end of the last workout.
+        let all = day(&Sport { repeat: true, ..c }, Journal::default(), |_, _| ());
+        assert_eq!((all.len(), all.last().unwrap().as_str()), (24, "21:50"));
     }
 
     #[test]
@@ -1143,10 +1209,9 @@ mod tests {
 
     #[test]
     fn a_reminder_says_how_long_is_left() {
-        let c = cfg();
-        let starts = t(0, "18:30");
-        assert_eq!(reminder(&c, starts, t(0, "18:00") + 3 * SEC), ("Спортзал в 18:30".into(), "Через 30 мин. Пора собираться.".into()));
-        assert_eq!(reminder(&c, starts, starts + 3 * SEC), ("Спортзал в 18:30".into(), "Пора выходить".into()));
-        assert_eq!(reminder(&c, starts, t(0, "18:40")), ("Спортзал: начало было в 18:30".into(), "Опоздание 10 мин. Ещё идёте?".into()));
+        for (hm, text) in [("18:00", "Через 30 мин. Пора собираться."), ("18:30", "Пора выходить"), ("20:30", "Пора выходить"), ("20:40", "Опоздание 10 мин. Ещё идёте?")] {
+            let said = reminder(&Sport::default(), t(0, "18:30"), t(0, "20:30"), t(0, hm) + 3 * SEC);
+            assert_eq!(said, ("Спортзал · 18:30–20:30".into(), text.into()));
+        }
     }
 }

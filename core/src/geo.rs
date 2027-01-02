@@ -1,8 +1,9 @@
-//! Places on the map, for the races near the user: how far one is from another, and which town is
-//! meant by a name.
+//! Places on the map: where the user lives, how far a race is from there, and which town is meant
+//! by a name.
 //!
-//! Pure: the app asks Open-Meteo's search for towns (`backend/src/coach.rs`), which needs no key.
-//! Its towns are those of GeoNames (CC BY 4.0).
+//! Pure: the app asks OpenStreetMap for the user's address (`backend/src/address.rs`) and
+//! Open-Meteo's search for towns (`backend/src/coach.rs`), which needs no key. Its towns are those
+//! of GeoNames (CC BY 4.0).
 
 use std::cmp::Reverse;
 
@@ -25,6 +26,33 @@ impl Point {
         let half = |angle: f64| (angle / 2.0).sin().powi(2);
         let h = half(b - a) + a.cos() * b.cos() * half((to.lon - self.lon).to_radians());
         (12_742.0 * h.sqrt().min(1.0).asin()).round() as u32
+    }
+
+    /// To a tenth of a degree, about ten km: all that an AI learns of where the user lives.
+    pub fn rough(self) -> Point {
+        let tenth = |degrees: f64| (degrees * 10.0).round() / 10.0;
+        Point { lat: tenth(self.lat), lon: tenth(self.lon) }
+    }
+}
+
+/// Where the user lives (Settings → Address): the stores of Meals deliver there, and the coach of
+/// Sport looks for races around it. Saved only as the map has found it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Address {
+    /// As the user typed it.
+    pub text: String,
+    /// What the map found for it, to check it by eye.
+    pub place: String,
+    pub at: Option<Point>,
+}
+
+impl Address {
+    /// The country of what the map found ("Vinohrady, Praha, 120 00, Česko"); coordinates typed as
+    /// the address have none, and neither has a street with its number at the end.
+    pub fn country(&self) -> &str {
+        let (_, last) = self.place.rsplit_once(',').unwrap_or_default();
+        if last.contains(char::is_alphabetic) && !last.contains(char::is_numeric) { last.trim() } else { "" }
     }
 }
 
@@ -135,6 +163,14 @@ mod tests {
         assert_eq!((prague.km(hamburg), prague.km(nymburk), prague.km(prague)), (491, 46, 0));
         // Across the 180th meridian.
         assert_eq!(Point { lat: 0.0, lon: 179.5 }.km(Point { lat: 0.0, lon: -179.5 }), 111);
+        assert_eq!((prague.rough(), hamburg.rough()), (Point { lat: 50.1, lon: 14.4 }, Point { lat: 53.6, lon: 10.0 }));
+    }
+
+    #[test]
+    fn an_address_tells_its_country() {
+        for (place, country) in [("Vinohrady, Praha, 120 00, Česko", "Česko"), ("50.0755, 14.4378", ""), ("Praha, Hlavní 5", ""), ("Praha", ""), ("", "")] {
+            assert_eq!(Address { place: place.into(), ..Address::default() }.country(), country, "{place}");
+        }
     }
 
     #[test]

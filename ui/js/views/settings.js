@@ -4,6 +4,7 @@ import { applyTheme } from '../theme.js';
 import { run, snack, menu, WEEKDAYS, WEEKDAYS_FULL, KINDS, kindLabel, planSummary, hm, isoShift, rangeLabel } from '../ui.js';
 import { tr, LOCALE, dec } from '../i18n.js';
 import { NIKGOB } from '../logo.js';
+import { addressSettings } from './address.js';
 import { aiSettings } from './ai.js';
 import { utcLabel, tzOptions, autolockLaterDialog } from './dialogs.js';
 
@@ -98,6 +99,7 @@ export function mountSettings(root, ctx) {
     </div>`;
   };
 
+  const address = addressSettings({ get: () => cfg, render: () => render() });
   const ai = aiSettings({ get: () => cfg, save: (change) => save(change), render: () => render(), seg });
 
   // The dates typed for new time off survive a re-render until they are added.
@@ -395,6 +397,8 @@ export function mountSettings(root, ctx) {
 
       ${mealsSection()}
 
+      ${address.html()}
+
       ${ai.html()}
 
       <section class="section">
@@ -562,7 +566,7 @@ export function mountSettings(root, ctx) {
   });
   box.addEventListener('input', (e) => {
     if (e.target.id === 'seed-in') applyTheme({ ...cfg.appearance, seed: e.target.value });
-    else ai.input(e.target);
+    else { address.input(e.target); ai.input(e.target); }
   });
 
   // A time field saves when it is left or on Enter, not on `change`: Chromium fires that after
@@ -620,11 +624,11 @@ export function mountSettings(root, ctx) {
     if (e.key !== 'Enter') return;
     if (e.target.type === 'time') commitTime(e.target);
     else if (e.target.id === 'mcpport') commitPort(e.target);
-    else ai.enter(e.target);
+    else { address.enter(e.target); ai.enter(e.target); }
   });
   box.addEventListener('click', async (e) => {
     const t = e.target.closest('button');
-    if (!t || ai.click(t, e)) return;
+    if (!t || address.click(t) || ai.click(t, e)) return;
     if (t.dataset.day !== undefined) pickKind(t);
     else if (t.id === 'off-add') addTimeOff();
     else if (t.dataset.offDel) dropTimeOff(t.dataset.offDel);
@@ -707,8 +711,8 @@ export function mountSettings(root, ctx) {
     },
     async show() {
       await reload();
-      if (ctx.toAi) box.querySelector('#ai').scrollIntoView();
-      ctx.toAi = false;
+      if (ctx.toSection) box.querySelector(`#${ctx.toSection}`).scrollIntoView();
+      ctx.toSection = null;
     },
     config() { reload(); },
     iphone: refreshIphone,

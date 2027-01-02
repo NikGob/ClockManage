@@ -1,6 +1,7 @@
 //! "Настройки": the week and its profiles, the study day, segment types, sounds, the look, the
-//! phones, Meals, Sport, the AI, MCP, the system and the version. Every change saves at once; the backend
-//! refuses what the lock doesn't allow, and the screen then shows the saved settings again.
+//! phones, Meals, Sport, the address, the AI, MCP, the system and the version. Every change saves
+//! at once; the backend refuses what the lock doesn't allow, and the screen then shows the saved
+//! settings again.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -15,8 +16,10 @@ use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole};
 
 use crate::app::{Ctx, Loader};
 use crate::screens::segmented::Part;
+use crate::screens::Route;
 
 mod about;
+mod address;
 pub(super) mod ai;
 mod alerts;
 mod day;
@@ -39,6 +42,7 @@ pub struct Settings {
     edits: HashMap<String, String>,
     iphone: Loader<phone::IphoneState>,
     iphone_dirty: Arc<AtomicBool>,
+    address: address::AddressState,
     ai: ai::AiState,
     /// The time off being picked, until it is added.
     off_from: Option<clockmanage_core::chrono::NaiveDate>,
@@ -144,7 +148,7 @@ impl Settings {
                     self.phone(ui, c, &mut cfg);
                     shown += 1;
                 }
-                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address"]) {
+                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery"]) {
                     let _p = crate::perf::Span::new("s_meals");
                     self.meals(ui, c, &mut cfg);
                     shown += 1;
@@ -153,6 +157,11 @@ impl Settings {
                 if matches(&["напоминания о тренировках", "тренировки", "workout reminders", "workouts", "зал", "gym", "iphone", "айфон"]) || ["спорт", "sport"].iter().any(|k| k.starts_with(&q)) {
                     let _p = crate::perf::Span::new("s_sport");
                     self.sport(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["адрес", "address", "дом", "home", "где вы живёте", "where you live", "город", "city", "улица", "street", "доставк", "delivery", "забег", "races"]) {
+                    let _p = crate::perf::Span::new("s_address");
+                    self.address(ui, c);
                     shown += 1;
                 }
                 if matches(&["ии", "ai", "нейросет", "модель", "model", "claude code", "клод", "агент", "agent", "api", "ключ", "key", "anthropic", "openai", "gpt", "gemini", "deepseek", "openrouter", "ollama", "тренер", "coach"]) {
@@ -262,6 +271,28 @@ impl Settings {
             });
         });
         ui.add_space(12.0);
+    }
+}
+
+/// Which section Settings keeps at the top of the window, and until when.
+fn jump_id() -> Id {
+    Id::new("cm-set-jump")
+}
+
+/// Opens Settings at a section: "address" or "ai".
+pub(super) fn show_it(ui: &Ui, c: &mut Ctx<'_>, at: &'static str) {
+    // The rows above measure themselves in the first frames.
+    let until = ui.input(|i| i.time) + 0.4;
+    ui.data_mut(|d| d.insert_temp(jump_id(), (at, until)));
+    *c.navigate = Some(Route::Settings);
+}
+
+/// Here begins a section that [`show_it`] opens.
+fn jump(ui: &mut Ui, at: &str) {
+    let now = ui.input(|i| i.time);
+    if ui.data(|d| d.get_temp::<(&'static str, f64)>(jump_id())).is_some_and(|(to, until)| to == at && now < until) {
+        ui.scroll_to_cursor_animation(Some(Align::Min), egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
     }
 }
 

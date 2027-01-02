@@ -8,14 +8,13 @@ use clockmanage_backend::ai::{self, AiView};
 use clockmanage_core::ai::{Ai, Provider, OWN_SERVICE};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::{tr, Config};
-use egui::{Align, Id, Key, Layout, Ui, Vec2};
+use egui::{Align, Key, Layout, Ui, Vec2};
 use nikgob_md3e::components::Style;
 use nikgob_md3e::{Icon, Theme};
 
 use super::{btn, item, row, section, segmented, sides, Badge, Settings};
 use crate::app::{Ctx, Loader};
 use crate::screens::meals::{code, field, heading, open, para, pill, Kind, D_STYLE};
-use crate::screens::Route;
 
 #[derive(Default)]
 pub(super) struct AiState {
@@ -43,19 +42,6 @@ pub(crate) fn who(cfg: &Config) -> &'static str {
     }
 }
 
-/// Until when Settings keeps the AI at the top of the window.
-fn jump_id() -> Id {
-    Id::new("cm-set-to-ai")
-}
-
-/// Opens Settings at the AI.
-pub(crate) fn show_it(ui: &Ui, c: &mut Ctx<'_>) {
-    // The rows above measure themselves in the first frames.
-    let until = ui.input(|i| i.time) + 0.4;
-    ui.data_mut(|d| d.insert_temp(jump_id(), until));
-    *c.navigate = Some(Route::Settings);
-}
-
 /// The text of a field.
 fn text<'a>(ai: &'a mut Ai, id: &str) -> &'a mut String {
     match id {
@@ -71,10 +57,7 @@ impl Settings {
             self.ai.key.clear();
         }
         let now = ui.input(|i| i.time);
-        if ui.data(|d| d.get_temp::<f64>(jump_id())).is_some_and(|until| now < until) {
-            ui.scroll_to_cursor_animation(Some(Align::Min), egui::style::ScrollAnimation::none());
-            ui.ctx().request_repaint();
-        }
+        super::jump(ui, "ai");
         let view = self.ai.view.get(c, |s| Ok(Arc::new(ai::ai_state(s)))).and_then(|g| g.as_ref().and_then(|r| r.as_ref().ok().cloned()));
         section(ui, Some(tr("settings_ai")), Some(tr("settings_it_makes_the_shopping_lists")), |ui| {
             let agents = [("claude", tr("meals_claude_code")), ("api", tr("meals_api_key")), ("custom", tr("meals_custom_command"))];

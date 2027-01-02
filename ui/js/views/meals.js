@@ -76,11 +76,10 @@ const typed = {};
 export function mountMeals(root, ctx) {
   let cfg = null;
   let st = null;
-  let tab = null;
+  let tab = 'stores';
   let opened = null; // the store whose details show
   let details = false; // what the agent printed before it failed shows
   let asking = false;
-  let finding = false;
   let menuOpen = false;
 
   root.innerHTML = `<div id="meals"></div>`;
@@ -89,7 +88,7 @@ export function mountMeals(root, ctx) {
   const newBtn = document.querySelector('[data-top="new-list"]');
   ctx.onAction = (e) => { if (e.target.closest('[data-top="new-list"]')) newList(); };
 
-  const ready = () => cfg.meals.lat != null && cfg.meals.lon != null;
+  const ready = () => !!cfg.address.at;
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const unsavedDiet = () => typed.diet != null && typed.diet !== cfg.meals.diet;
 
@@ -109,12 +108,12 @@ export function mountMeals(root, ctx) {
 
   function listTab() {
     const { list, lines, running, failed } = st;
-    const hint = ready() ? lines.note : tr('meals_set_the_address_first');
+    const hint = ready() ? lines.note : tr('address_add_your_address_first');
     // Without a list the hint may be the very reason the last run failed: it is said once.
     const status = `<div class="run-status" role="status">${running || (failed && (list || failed.text !== hint)) ? statusCard() : ''}</div>`;
     if (!list) {
       return status + (running ? '' : `<div class="surface"><div class="setting fold"><div class="grow"><div class="d">${esc(hint)}</div></div>
-        ${ready() ? '' : `<button class="btn tonal interactive" data-tab="settings">${icon('settings')}${tr('main_settings')}</button>`}</div></div>`);
+        ${ready() ? '' : `<button class="btn tonal interactive" id="address-open">${icon('settings')}${tr('main_settings')}</button>`}</div></div>`);
     }
     return `${status}<div class="groceries">${tab === 'foods' ? byFood() : byStore()}${lines.skipped ? `<p class="last">${esc(lines.skipped)}</p>` : ''}</div>`;
   }
@@ -202,10 +201,8 @@ export function mountMeals(root, ctx) {
         <div class="surface">
           ${st.services.length > 1 ? `<div class="setting fold"><div class="grow"><div class="t">${tr('meals_delivery_service')}</div></div>
             <div class="segmented" role="group">${st.services.map(([id, name]) => `<button class="interactive" data-service="${id}" aria-pressed="${m.service === id}">${CHECK}${esc(name)}</button>`).join('')}</div></div>` : ''}
-          <div class="setting col"><div class="t">${tr('meals_address')}</div>
-            <div class="hstack"><div class="field grow"><input id="addr" placeholder="${tr('meals_street_house_city')}" aria-label="${tr('meals_address')}"></div>
-              <button class="btn tonal interactive" id="addr-find">${icon('search')}${tr('meals_find')}</button></div>
-            <div class="about">${icon('pin', 's18')}<span>${ready() ? esc(tr('meals_found', { place: m.place || m.address })) : tr('meals_no_address_yet')}</span></div></div>
+          <div class="setting fold">${heading(tr('settings_address'), ready() ? esc(cfg.address.place) : tr('address_add_your_address_first'))}
+            <button class="btn tonal interactive" id="address-open">${icon('settings')}${ready() ? tr('today_change') : tr('main_settings')}</button></div>
         </div>
       </section>
       <section class="section">
@@ -239,9 +236,6 @@ export function mountMeals(root, ctx) {
   function render(stays = opened) {
     // A row stays where its open menu hangs: what changed meanwhile shows when the menu closes.
     if (!cfg || !st || menuOpen) return;
-    // Without an address there is nothing to make a list from: open on Settings. Chosen once, so
-    // that saving the address doesn't switch the tab.
-    tab ??= ready() ? 'stores' : 'settings';
     newBtn.disabled = asking || st.running;
     const next = document.createElement('template');
     const settings = tab === 'settings';
@@ -262,7 +256,7 @@ export function mountMeals(root, ctx) {
     const left = top - card();
     if (Math.abs(left) > 1 && !calm()) box.animate([{ transform: `translateY(${left}px)` }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2, 0, 0, 1)' });
     const m = cfg.meals;
-    const saved = { diet: m.diet, addr: m.address, 'list-time': hm(m.list_min) };
+    const saved = { diet: m.diet, 'list-time': hm(m.list_min) };
     box.querySelectorAll('input, textarea').forEach((el) => {
       const text = typed[el.id] ?? saved[el.id] ?? '';
       if (el.value !== text) el.value = text;
@@ -299,8 +293,9 @@ export function mountMeals(root, ctx) {
   let queue = Promise.resolve();
   const inTurn = (job) => { queue = queue.then(job).catch(console.warn); };
 
-  /** `text` is what the save makes of the field `id`; typed on since, the field keeps the newer. */
-  function save(mut, okText, id, text = typed[id]) {
+  /** Saves what is typed into the field `id`; typed on since, the field keeps the newer text. */
+  function save(mut, okText, id) {
+    const text = typed[id];
     inTurn(async () => {
       const saved = await run(async () => {
         // The newest: the snackbar can save the diet when this screen is gone and `cfg` is old.
@@ -336,16 +331,6 @@ export function mountMeals(root, ctx) {
     await run(() => call('meals_new_list'));
     asking = false;
     refresh();
-  }
-
-  async function findAddress() {
-    const text = box.querySelector('#addr').value;
-    const address = text.trim();
-    if (!address || finding) return;
-    finding = true;
-    const r = await run(() => call('meals_geocode', { address }), box.querySelector('#addr-find'));
-    finding = false;
-    if (r) save((m) => { Object.assign(m, { address, place: r.label, lat: r.lat, lon: r.lon }); }, r.label, 'addr', text);
   }
 
   /** The time saves when the field is left or on Enter: Chromium reports one after every typed digit. */
@@ -403,9 +388,7 @@ export function mountMeals(root, ctx) {
   });
   box.addEventListener('focusout', (e) => commit(e.target));
   box.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
-    if (e.target.id === 'addr') findAddress();
-    else commit(e.target);
+    if (e.key === 'Enter') commit(e.target);
   });
   box.addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -428,9 +411,8 @@ export function mountMeals(root, ctx) {
       details = !details;
       render();
     } else if (b.id === 'again') newList();
-    else if (b.id === 'addr-find') findAddress();
-    else if (b.id === 'ai-open') {
-      ctx.toAi = true;
+    else if (b.id === 'address-open' || b.id === 'ai-open') {
+      ctx.toSection = b.id.replace('-open', '');
       ctx.navigate('settings');
     }
     else if (b.id === 'diet-save') saveDiet();

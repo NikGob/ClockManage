@@ -51,7 +51,7 @@ impl SportRt {
     fn look_every(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> i64 {
         let every = match self.journal.state(cfg, tz, now) {
             _ if now < self.setup => LOOK_SETUP,
-            State::Soon | State::Going | State::Late | State::Gym => LOOK_SOON,
+            State::Soon | State::Window | State::Going | State::Late | State::Gym => LOOK_SOON,
             _ => LOOK,
         };
         (every << self.fails.min(6)).min(LOOK_MAX)
@@ -223,13 +223,13 @@ fn remind(shared: &Arc<Shared>, cfg: &Sport, tz: TzSpec, now: Ts) {
         shared.store.save_sport(&r.journal);
         r.journal.overview(cfg, tz, now)
     };
-    let (title, text) = sport::reminder(cfg, today.starts, now);
+    let (title, text) = sport::reminder(cfg, today.starts, today.until, now);
     if cfg.pc_alarm {
         shared.play(Sound::Alarm);
         // A card that waits for an answer about the study day stays; the notice says it too.
         if shared.waiting_card().is_none_or(|kind| kind == "gym") {
             // The last one has no next.
-            let again = (now + i64::from(cfg.repeat_min) * MIN < today.ends).then_some(cfg.repeat_min);
+            let again = (cfg.repeat && now + i64::from(cfg.repeat_min) * MIN < today.ends).then_some(cfg.repeat_min);
             shared.show_overlay(json!({ "kind": "gym", "passive": false, "title": title, "text": text, "repeat_min": again }));
         }
     } else {
@@ -241,7 +241,7 @@ fn remind(shared: &Arc<Shared>, cfg: &Sport, tz: TzSpec, now: Ts) {
 
 /// Closes a reminder's card once there is nothing to remind of.
 fn close_card(shared: &Shared, cfg: &Sport, tz: TzSpec, now: Ts) {
-    let calling = matches!(rt(shared).journal.state(cfg, tz, now), State::Soon | State::Late);
+    let calling = matches!(rt(shared).journal.state(cfg, tz, now), State::Soon | State::Window | State::Late);
     if !calling && shared.waiting_card().as_deref() == Some("gym") {
         shared.host.hide_overlay();
     }
@@ -327,8 +327,8 @@ pub fn for_phone(shared: &Shared, now: Ts) -> Option<Value> {
     }
     let today = rt(shared).journal.overview(&cfg, tz, now);
     Some(json!({
-        "now": today, "place": cfg.place, "goal": cfg.goal, "time_min": cfg.time_min,
-        "lead_min": cfg.lead_min, "repeat_min": cfg.repeat_min, "link": cfg.link(), "coach": cfg.coach.enabled,
+        "now": today, "place": cfg.place, "goal": cfg.goal, "lead_min": cfg.lead_min,
+        "repeat_min": cfg.repeat.then_some(cfg.repeat_min), "link": cfg.link(), "coach": cfg.coach.enabled,
     }))
 }
 
@@ -446,7 +446,7 @@ pub(crate) mod tests {
         // A zone in which it is noon now: no test crosses midnight.
         let utc = clock::minute_of_day(clock::now_ts(), TzSpec::Fixed(0)) as i32;
         (cfg.tz, cfg.tz_offset_min) = (None, 12 * 60 - utc);
-        cfg.sport = Sport { enabled: true, days: [true; 7], time_min: 11 * 60 + 50, ..cfg.sport };
+        cfg.sport = Sport { enabled: true, days: [true; 7], time_min: 11 * 60 + 50, until_min: 11 * 60 + 50, repeat: true, ..cfg.sport };
         crate::app::apply_config(&shared, cfg).unwrap();
         (shared, seen, dir)
     }
@@ -492,6 +492,19 @@ pub(crate) mod tests {
         assert!(seen.lock().unwrap().card.is_some());
         close_card(&shared, &cfg, tz, ends);
         assert!(seen.lock().unwrap().card.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn without_repeat_nothing_promises_another_reminder() {
+        let (shared, seen, dir) = app("once");
+        let phone = || for_phone(&shared, clock::now_ts()).unwrap()["repeat_min"].as_u64();
+        assert_eq!(phone(), Some(10));
+        shared.lock().cfg.sport.repeat = false;
+        let ((cfg, tz), now) = (settings(&shared), clock::now_ts());
+        remind(&shared, &cfg, tz, now);
+        assert!(seen.lock().unwrap().card.as_ref().unwrap()["repeat_min"].is_null() && phone().is_none());
+        assert_eq!(rt(&shared).journal.next_reminder(&cfg, tz, now + 30 * MIN), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
