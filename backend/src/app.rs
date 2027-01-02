@@ -1005,7 +1005,8 @@ fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
 
 // ---------------- MCP bridge ----------------
 
-pub struct McpBridge(pub Arc<Shared>);
+/// What MCP calls reach, and the run of the meal agent they come from (`None`: the coach or the user's own assistant).
+pub struct McpBridge(pub Arc<Shared>, pub Option<u64>);
 
 impl McpHost for McpBridge {
     fn session_state(&self) -> Value {
@@ -1456,7 +1457,7 @@ impl McpHost for McpBridge {
     }
 
     fn set_shopping_list(&self, draft: clockmanage_core::meals::Draft) -> Result<Value, String> {
-        crate::meals::set_shopping_list(&self.0, draft)
+        crate::meals::set_shopping_list(&self.0, draft, self.1)
     }
 
     fn coach_enabled(&self) -> bool {

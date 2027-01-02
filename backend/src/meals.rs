@@ -43,6 +43,8 @@ pub enum By {
 /// A run of the agent and what its list is for: as it was when the run began, however long it takes.
 #[derive(Clone, Copy)]
 struct Run {
+    /// Its calls carry it. Random: an agent left behind by an app that was closed isn't taken for a new one.
+    id: u64,
     /// The list day it takes care of.
     day: NaiveDate,
     days: (NaiveDate, NaiveDate),
@@ -127,14 +129,23 @@ fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value,
 
 /// Reads or changes what Meals remembers.
 fn groceries<T>(shared: &Shared, f: impl FnOnce(&mut Groceries) -> T) -> T {
-    let mut r = rt(shared);
-    f(r.groceries.get_or_insert_with(|| crate::store::read_json(&shared.store.dir.join("groceries.json")).unwrap_or_default()))
+    in_run(shared, |g, _| f(g))
+}
+
+/// The same next to the run of the agent that is on: it neither ends nor gives way to another one meanwhile.
+fn in_run<T>(shared: &Shared, f: impl FnOnce(&mut Groceries, &mut Option<Run>) -> T) -> T {
+    let r = &mut *rt(shared);
+    f(r.groceries.get_or_insert_with(|| crate::store::read_json(&shared.store.dir.join("groceries.json")).unwrap_or_default()), &mut r.run)
 }
 
 /// Changes and saves it. The file is written under the lock, so two changes never cross.
 fn change<T>(shared: &Shared, f: impl FnOnce(&mut Groceries) -> Result<T, String>) -> Result<T, String> {
-    let out = groceries(shared, |g| -> Result<T, String> {
-        let out = f(g)?;
+    change_in_run(shared, |g, _| f(g))
+}
+
+fn change_in_run<T>(shared: &Shared, f: impl FnOnce(&mut Groceries, &mut Option<Run>) -> Result<T, String>) -> Result<T, String> {
+    let out = in_run(shared, |g, run| -> Result<T, String> {
+        let out = f(g, run)?;
         let text = serde_json::to_string_pretty(g).map_err(|e| e.to_string())?;
         crate::store::write_atomic(&shared.store.dir.join("groceries.json"), &text).map_err(|e| e.to_string())?;
         Ok(out)
@@ -457,13 +468,12 @@ pub fn get_shopping_list(shared: &Shared) -> Result<Value, String> {
     }))
 }
 
-pub fn set_shopping_list(shared: &Shared, mut draft: Draft) -> Result<Value, String> {
+/// Saves the list of the agent's run `by`, or of the user's own assistant.
+pub fn set_shopping_list(shared: &Shared, mut draft: Draft, by: Option<u64>) -> Result<Value, String> {
+    // An agent that was set up by hand doesn't say who it is: what comes during a run is the run's.
+    let by = by.or(rt(shared).run.map(|run| run.id));
     let (svc, venues) = stores(shared)?;
     let (day, days) = target(shared);
-    // A run makes a new list; what it saves after that corrects it.
-    if let Some(run) = rt(shared).run {
-        draft.change = run.saved;
-    }
     let products = rt(shared).products.clone();
     // A changed list may keep what the current one has without another search.
     let current = groceries(shared, |g| g.list.clone()).unwrap_or_default();
@@ -479,7 +489,15 @@ pub fn set_shopping_list(shared: &Shared, mut draft: Draft) -> Result<Value, Str
         };
         Some(Pack { id: p.id.clone(), title: p.title.clone(), price: p.price, currency: p.currency.clone(), by_weight: p.by_weight, url: svc.item_url(venue(slug)?, id), image: svc.image(&p.image, 160) })
     };
-    let mut answer = change(shared, |g| {
+    let (mut answer, first) = change_in_run(shared, |g, run| {
+        // Cut off at its time limit, it may still send a list, older than the one that is there by now.
+        if by.is_some() && run.map(|run| run.id) != by {
+            return Err(tr("mcp_meals_this_run_is_over").to_string());
+        }
+        // A run makes a new list; what it saves after that corrects it.
+        if let Some(run) = run {
+            draft.change = run.saved;
+        }
         let old = g.list.as_ref().filter(|_| draft.change).map(|l| (l.from, l.to));
         draft.change = old.is_some();
         let (groups, stores) = g.check(draft, store, pack)?;
@@ -487,23 +505,22 @@ pub fn set_shopping_list(shared: &Shared, mut draft: Draft) -> Result<Value, Str
         g.put(GroceryList { at: clock::now_ts(), from, to, service: svc.name().into(), groups, stores, skipped: vec![] }, day);
         let is_new: Vec<bool> = g.list.iter().flat_map(GroceryList::items).map(|i| i.new || g.past.is_empty()).collect();
         let new = is_new.iter().filter(|n| **n).count();
-        Ok(json!({ "saved": true, "new": new, "repeated": is_new.len() - new, "missing": g.missing() }))
+        let first = run.as_mut().map(|run| !std::mem::replace(&mut run.saved, true));
+        Ok((json!({ "saved": true, "new": new, "repeated": is_new.len() - new, "missing": g.missing() }), first))
     })?;
     let list = groceries(shared, |g| g.list.clone()).unwrap_or_default();
     let diet = shared.lock().cfg.meals.diet.clone();
-    let mut r = rt(shared);
-    if let Some(run) = &mut r.run {
+    if let Some(first) = first {
         // The agent may still correct it: its run tells at the end. What the list lacks is no reason to
         // refuse it: if the agent stopped there, the user would get none.
         answer["lacks"] = json!(list.lacks(venues.len()));
-        if !run.saved {
+        if first {
             // Next to the diet it sees what it let through among so many products.
-            let foods: Vec<&String> = list.items().map(|i| &i.name).collect();
+            let titles = |packs: &[Pack]| packs.iter().map(|p| p.title.clone()).collect::<Vec<_>>();
+            let foods: Vec<Value> = list.items().map(|i| json!({ "name": i.name, "product": i.pack.title, "others": titles(&i.others) })).collect();
             answer["look_again"] = json!({ "do": tr("mcp_meals_compare_every_food_with_the"), "foods": foods, "diet": diet });
         }
-        run.saved = true;
     } else {
-        drop(r);
         tell(shared);
     }
     Ok(answer)
@@ -552,12 +569,13 @@ fn fail(shared: &Shared, by: By, text: String, details: String) {
 pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
     check_on(shared)?;
     let (day, days) = target(shared);
+    let id = rand::random();
     {
         let mut r = rt(shared);
         if r.run.is_some() {
             return Err(tr("meals_the_agent_is_already_making_a_list").to_string());
         }
-        r.run = Some(Run { day, days, saved: false });
+        r.run = Some(Run { id, day, days, saved: false });
         r.waiting = false;
         r.products.clear();
     }
@@ -565,7 +583,7 @@ pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
         g.failed = None;
         Ok(())
     })
-    .and_then(|()| prepare(shared));
+    .and_then(|()| prepare(shared, id));
     let end = move |shared: &Shared| {
         rt(shared).run = None;
         emit(shared);
@@ -612,8 +630,8 @@ pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
     Ok(())
 }
 
-/// The task of a run and who gets it, or what is missing for it.
-fn prepare(shared: &Shared) -> Result<(Task, Agent), String> {
+/// The task of the run `id` and who gets it, or what is missing for it.
+fn prepare(shared: &Shared, id: u64) -> Result<(Task, Agent), String> {
     let (_, days) = target(shared);
     let today = {
         let g = shared.lock();
@@ -626,6 +644,7 @@ fn prepare(shared: &Shared) -> Result<(Task, Agent), String> {
         tools: &meals::AGENT_TOOLS,
         saves: "set_shopping_list",
         web: false,
+        run: Some(id),
         on: enabled,
     };
     let agent = agent(shared, &task)?;
@@ -801,13 +820,130 @@ pub fn open_link(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{a_few_of_each, hide_home, Product, Venue};
-    use serde_json::json;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::{app, Host, Snapshot, TrayView, UiEvent, UpdateStatus, Updater};
+
+    fn v(slug: &str) -> Venue {
+        Venue { slug: slug.into(), name: slug.into(), km: 1.0, eta: String::new(), closed: false, votes: 0, tags: vec![], url: String::new(), currency: String::new(), image: String::new() }
+    }
+
+    /// A product; its title is its id too.
+    fn p(store: &str, title: &str) -> Product {
+        Product { id: title.into(), store: store.into(), title: title.into(), description: String::new(), price: 1, currency: String::new(), by_weight: false, available: true, image: String::new() }
+    }
+
+    struct NoWindow;
+
+    impl Host for NoWindow {
+        fn state(&self, _: &Snapshot) {}
+        fn event(&self, _: UiEvent) {}
+        fn notify(&self, _: &str, _: &str) {}
+        fn show_overlay(&self, _: &Value, _: bool) {}
+        fn hide_overlay(&self) {}
+        fn overlay_visible(&self) -> bool {
+            false
+        }
+        fn main_visible(&self) -> bool {
+            false
+        }
+        fn show_main(&self) {}
+        fn tray(&self, _: Option<&TrayView>, _: &TrayView) {}
+    }
+
+    impl Updater for NoWindow {
+        fn status(&self) -> UpdateStatus {
+            UpdateStatus::default()
+        }
+        fn check(&self, _: &Arc<Shared>, _: bool) {}
+        fn install(&self, _: &Arc<Shared>, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// The app without its windows, threads and servers. Not `crate::start`: that sets the language of
+    /// the whole process, and the other tests run in it at the same time.
+    fn app_in(dir: &std::path::Path) -> Arc<Shared> {
+        let (cfg, store) = (clockmanage_core::Config::default(), crate::store::Store::new(dir.to_path_buf()));
+        let day = app::load_today(&store, &cfg, clock::now_ts());
+        let blocker = crate::blocker::Blocker::new(dir.join("blocker.json"));
+        let (sport, coach) = (crate::sport::SportRt::load(&store), crate::coach::CoachRt::load(&store));
+        Arc::new(Shared {
+            inner: Mutex::new(app::Inner { cfg, day, force_emit: false, last_emit_sec: 0, last_access_sec: 0, last_save: 0, last_kill_note: 0, resync: false }),
+            store,
+            blocker_status: Mutex::new(blocker.status()),
+            blocker: Mutex::new(blocker),
+            mcp: Default::default(),
+            phone: Default::default(),
+            updates: Box::new(NoWindow),
+            host: Box::new(NoWindow),
+            admin: false,
+            overlay: Mutex::new(None),
+            tray: Mutex::new(None),
+            finish_token: Mutex::new(None),
+            apk_dir: None,
+            meals: Default::default(),
+            sport: Mutex::new(sport),
+            coach: Mutex::new(coach),
+            iphone: Default::default(),
+            phone_theme: Mutex::new(None),
+            demo: true,
+        })
+    }
+
+    #[test]
+    fn a_run_that_is_over_doesnt_replace_a_newer_list() {
+        let dir = std::env::temp_dir().join(format!("cm-late-list-{}", std::process::id()));
+        let shared = app_in(&dir);
+        save_cfg(&shared, |m| (m.enabled, m.lat, m.lon) = (true, Some(50.0), Some(14.0)));
+        shared.lock().cfg.ai = ai::Ai { agent: "custom".into(), agent_cmd: "my-agent {mcp_url}".into(), ..ai::Ai::default() };
+        {
+            // The delivery service has answered already: nobody is asked online.
+            let mut r = rt(&shared);
+            r.stores = Some((clock::now_ts(), ("wolt", 50.0, 14.0), vec![v("corner")]));
+            r.products = ["Kale", "Oats", "Tofu"].map(|food| (("corner".into(), food.into()), p("corner", food))).into();
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        shared.mcp.start(shared.clone(), true, port);
+        while !shared.mcp.status.lock().unwrap().running {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let begin = |id: u64| rt(&shared).run = Some(Run { id, day: NaiveDate::MIN, days: (NaiveDate::MIN, NaiveDate::MIN), saved: false });
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        // Sends a list of one food to an address of the MCP server; whether it was saved.
+        let save = |path: &str, food: &str| {
+            let list = json!({ "excluded": [], "stores": [], "groups": [{ "name": "Food", "why": "", "items": [{ "name": food, "store": "corner", "id": food, "why": "", "amount": 1 }] }] });
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "set_shopping_list", "arguments": list } });
+            let answer: Value = client.post(format!("http://127.0.0.1:{port}{path}")).json(&call).send().unwrap().json().unwrap();
+            answer["result"]["isError"] == json!(false)
+        };
+        let foods = || groceries(&shared, |g| g.list.iter().flat_map(GroceryList::items).map(|i| i.name.clone()).collect::<Vec<_>>());
+
+        // Each run gets an address of its own.
+        let Ok((_, Agent::Program(command))) = prepare(&shared, 1) else { panic!("no agent") };
+        assert!(format!("{command:?}").contains("/mcp/1") && std::fs::read_to_string(dir.join("mcp-set_shopping_list.json")).unwrap().contains("/mcp/1\""));
+        begin(1);
+        assert!(save("/mcp/1", "Kale") && rt(&shared).run.unwrap().saved);
+        // Its time is up, and the user has had a list made in a chat.
+        rt(&shared).run = None;
+        assert!(save("/mcp", "Oats") && !save("/mcp/1", "Kale"));
+        assert_eq!(foods(), ["Oats"]);
+        // A newer run is on.
+        begin(2);
+        assert!(!save("/mcp/1", "Kale") && !rt(&shared).run.unwrap().saved);
+        assert!(save("/mcp/2", "Tofu") && !save("/mcp/1", "Kale"));
+        assert_eq!(foods(), ["Tofu"]);
+        // An agent that was set up by hand comes to the common address: what it sends is the run's.
+        begin(3);
+        assert!(save("/mcp", "Kale") && rt(&shared).run.unwrap().saved);
+        shared.mcp.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_wide_search_shows_the_best_stores_first() {
-        let v = |slug: &str| Venue { slug: slug.into(), name: slug.into(), km: 1.0, eta: String::new(), closed: false, votes: 0, tags: vec![], url: String::new(), currency: String::new(), image: String::new() };
-        let p = |store: &str, title: &str| Product { id: String::new(), store: store.into(), title: title.into(), description: String::new(), price: 1, currency: String::new(), by_weight: false, available: true, image: String::new() };
         let (a, b) = (v("albert"), v("branch"));
         let found = vec![p("kiosk", "Blueberry vape"), p("branch", "Borůvky 125 g"), p("albert", "Borůvky 125 g"), p("albert", "Borůvky 250 g"), p("albert", "Borůvky mražené")];
         let few = a_few_of_each(found, &[&a, &b]);

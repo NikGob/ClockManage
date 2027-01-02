@@ -369,6 +369,9 @@ pub struct Excluded {
     #[serde(default)]
     pub diet_says: String,
     pub foods: Vec<String>,
+    /// The same foods in the words of the stores' product names, which are often in another language.
+    #[serde(default)]
+    pub in_stores: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -505,6 +508,14 @@ impl Groceries {
             let group = label(&g.name, 40);
             for it in g.items {
                 let name = label(&it.name, 40);
+                let product = pack(&it.store, &it.id);
+                // What the user keeps on every list is their own exception.
+                let excluded = if has(&self.pins, &name) { &[][..] } else { &draft.excluded };
+                // The agent names a food as it likes: what the store calls the product counts too.
+                let ruled_out = [Some(&name), product.as_ref().map(|p| &p.title)].into_iter().flatten().find_map(|n| {
+                    let rule = excluded.iter().find(|x| x.foods.iter().any(|f| is_a(n, f)))?;
+                    Some((n, short(&rule.diet_says, 90)))
+                });
                 let product_twice = stores.iter().any(|s| s.slug == it.store && s.items.iter().any(|i| i.pack.id == it.id));
                 if product_twice || has(&names, &name) {
                     bad.push(tr!("mcp_meals_is_on_the_list_twice", name = name));
@@ -513,11 +524,11 @@ impl Groceries {
                 } else if !draft.change && has(&self.have, &name) {
                     // On the list it was marked on it stays.
                     bad.push(tr!("mcp_meals_is_at_home_already", name = name));
-                } else if let Some(x) = draft.excluded.iter().find(|x| x.foods.iter().any(|f| is_a(&name, f)) && !has(&self.pins, &name)) {
-                    bad.push(tr!("mcp_meals_is_ruled_out_by_the_diet", name = name, rule = short(&x.diet_says, 90)));
+                } else if let Some((name, rule)) = ruled_out {
+                    bad.push(tr!("mcp_meals_is_ruled_out_by_the_diet", name = name, rule = rule));
                 }
                 names.push(name.clone());
-                let (Some(found), Some(p)) = (store(&it.store), pack(&it.store, &it.id)) else {
+                let (Some(found), Some(p)) = (store(&it.store), product) else {
                     bad.push(tr!("mcp_meals_unknown_product", name = name, id = it.id, store = it.store));
                     continue;
                 };
@@ -525,9 +536,11 @@ impl Groceries {
                     stores.push(found);
                     stores.len() - 1
                 });
-                // One that reads the same would make a swap look like nothing happened.
+                // Nobody has named these: what the store calls them is all there is to go by. One that
+                // reads the same would make a swap look like nothing happened.
+                let fits = |o: &Pack| !excluded.iter().flat_map(|x| x.foods.iter().chain(&x.in_stores)).any(|f| is_a(&o.title, f));
                 let mut others = Vec::<Pack>::new();
-                for o in it.others.iter().filter_map(|o| pack(&it.store, o)) {
+                for o in it.others.iter().filter_map(|o| pack(&it.store, o)).filter(fits) {
                     if others.len() < 3 && !others.iter().chain([&p]).any(|x| x.title == o.title) {
                         others.push(o);
                     }
@@ -941,7 +954,7 @@ pub fn agent_prompt(today: NaiveDate, (from, to): (NaiveDate, NaiveDate), lang: 
          6) Before saving, check every product and the packs in `others` against `excluded` and every other rule of the diet, and drop the ones that break any (foods of on_every_list stay). \
          Then check that the main store alone has a food of every group on the list, count the stores and their products and what 3 d) and e) say, \
          and search, swap or add foods until all of it holds.\n\
-         7) Call set_shopping_list, with what the stores call a food translated into the user's language (\"{lang}\"), \
+         7) Call set_shopping_list, with what the stores call a food translated into the user's language (\"{lang}\"; only `in_stores` is in theirs), \
          and in `stores` what kind of shop each of them is. \
          If it refuses, fix what it says and call it again. Once the list is saved, act on the answer: put right what it `lacks`, \
          compare the foods with the diet as `look_again` asks, and add foods that are `missing` if a store sells them. If something has to change, save the whole list again: it takes the place of the first. Then stop."
@@ -1244,13 +1257,34 @@ mod tests {
     fn what_the_agent_says_the_diet_rules_out_isnt_on_the_list() {
         let g = Groceries { pins: vec!["Eggs".into()], ..Groceries::default() };
         let excluded = vec![
-            Excluded { diet_says: "зелень отдельно не нужна".into(), foods: vec!["kale".into(), "spinach".into()] },
-            Excluded { diet_says: String::new(), foods: ["egg", "eggs", "white bread", "lamb", "мёд", ""].map(String::from).to_vec() },
+            Excluded { diet_says: "зелень отдельно не нужна".into(), foods: vec!["kale".into(), "spinach".into()], ..Excluded::default() },
+            Excluded { foods: ["egg", "eggs", "white bread", "lamb", "мёд", ""].map(String::from).to_vec(), ..Excluded::default() },
         ];
         let with = |name: &str| check(&g, Draft { excluded: excluded.clone(), ..draft(&[("Tofu", "a", "1"), (name, "a", "2")]) });
         assert!(with("Baby Spinach").unwrap_err().contains("«Baby Spinach» не подходит диете: «зелень отдельно не нужна»") && with("White bread").is_err() && with("Мед").is_err());
         // What the user keeps on every list is their own exception.
         assert!(with("Eggplant").is_ok() && with("Lamb’s lettuce").is_ok() && with("Lamb's lettuce").is_ok() && with("Rye bread").is_ok() && with("Eggs").is_ok());
+    }
+
+    #[test]
+    fn what_the_diet_rules_out_isnt_offered_as_another_product_either() {
+        let g = Groceries { pins: vec!["Ham".into()], ..Groceries::default() };
+        let excluded = vec![Excluded { diet_says: "no fried food, no meat".into(), foods: vec!["fried tempeh".into(), "ham".into()], in_stores: vec!["smažený".into(), "šunkou".into()] }];
+        let store = |slug: &str| Some(Store { slug: slug.into(), ..Store::default() });
+        let item = |name: &str, id: &str, others: &[&str]| DraftItem { name: name.into(), store: "a".into(), id: id.into(), others: others.iter().map(|o| o.to_string()).collect(), ..DraftItem::default() };
+        // What the stores call the products is their id here.
+        let titles = |item: DraftItem| {
+            let groups = vec![DraftGroup { name: "Protein".into(), items: vec![item], ..DraftGroup::default() }];
+            let (_, stores) = g.check(Draft { excluded: excluded.clone(), groups, ..Draft::default() }, store, |_, id| Some(pack(id)))?;
+            Ok::<_, String>(stores[0].items[0].others.iter().map(|o| o.title.clone()).collect::<Vec<_>>())
+        };
+        // In the user's language and in the store's. One that is left out takes nobody's place.
+        let others = ["Tempeh smažený BIO 210 g", "Fried tempeh 200 g", "Hummus se šunkou", "Tempeh uzený 200 g", "Tempeh natural", "Tempeh Asia"];
+        assert_eq!(titles(item("Tempeh", "Tempeh 200 g", &others)).unwrap(), ["Tempeh uzený 200 g", "Tempeh natural", "Tempeh Asia"]);
+        // The name the agent gave doesn't hide what the product is.
+        assert!(titles(item("Pea soup", "Pea soup with ham 400 g", &[])).unwrap_err().contains("«Pea soup with ham 400 g» не подходит диете: «no fried food, no meat»"));
+        // What the user keeps on every list is their own exception.
+        assert_eq!(titles(item("Ham", "Smoked ham 100 g", &["Prague ham"])).unwrap(), ["Prague ham"]);
     }
 
     #[test]

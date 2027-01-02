@@ -32,6 +32,8 @@ pub struct Task {
     pub saves: &'static str,
     /// It may search the web, where the agent can: Claude Code does.
     pub web: bool,
+    /// Its calls carry it, where a result that comes after the end must not count.
+    pub run: Option<u64>,
     /// The feature that asked for it. Turned off, it stops the work.
     pub on: fn(&Shared) -> bool,
 }
@@ -64,9 +66,11 @@ pub fn agent(shared: &Shared, task: &Task) -> Result<Agent, String> {
         // On, but its port is taken: say that, not "turn it on".
         return Err(mcp.error.filter(|_| mcp.enabled).unwrap_or_else(|| tr("ai_turn_on_the_mcp_server").to_string()));
     }
-    let config = shared.store.dir.join("meals-mcp.json");
-    let _ = crate::store::write_atomic(&config, &json!({ "mcpServers": { "clockmanage": { "type": "http", "url": mcp.url } } }).to_string());
-    let mut command = shell(&agent_line(&ai, task, &config.display().to_string(), &mcp.url)?);
+    let url = task.run.map_or(mcp.url.clone(), |id| format!("{}/{id}", mcp.url));
+    // A file of its own: two tasks may begin at the same time.
+    let config = shared.store.dir.join(format!("mcp-{}.json", task.saves));
+    let _ = crate::store::write_atomic(&config, &json!({ "mcpServers": { "clockmanage": { "type": "http", "url": url } } }).to_string());
+    let mut command = shell(&agent_line(&ai, task, &config.display().to_string(), &url)?);
     if ai.agent != "custom" {
         // Set for all of Windows, a key would pay for the work instead of the plan.
         command.env_remove("ANTHROPIC_API_KEY");
@@ -185,22 +189,22 @@ fn wait(shared: &Shared, on: fn(&Shared) -> bool, mut done: impl FnMut() -> bool
     Ok(())
 }
 
-/// A request to the app's own MCP tools, the server running or not.
-fn mcp(shared: &Arc<Shared>, method: &str, params: Value) -> Value {
+/// A request to the app's own MCP tools, the server running or not, for the task's `run`.
+fn mcp(shared: &Arc<Shared>, run: Option<u64>, method: &str, params: Value) -> Value {
     let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let answer = clockmanage_core::mcp::handle(&request.to_string(), &McpBridge(shared.clone())).unwrap_or_default();
+    let answer = clockmanage_core::mcp::handle(&request.to_string(), &McpBridge(shared.clone(), run)).unwrap_or_default();
     serde_json::from_str::<Value>(&answer).unwrap_or_default()["result"].take()
 }
 
 /// The tools with these names, as MCP lists them.
 fn tools(shared: &Arc<Shared>, names: &[&str]) -> Vec<Value> {
-    let mut tools: Vec<Value> = serde_json::from_value(mcp(shared, "tools/list", json!({}))["tools"].take()).unwrap_or_default();
+    let mut tools: Vec<Value> = serde_json::from_value(mcp(shared, None, "tools/list", json!({}))["tools"].take()).unwrap_or_default();
     tools.retain(|t| names.iter().any(|name| t["name"] == *name));
     tools
 }
 
-fn use_tool(shared: &Arc<Shared>, name: &str, args: Value) -> Result<String, String> {
-    let mut result = mcp(shared, "tools/call", json!({ "name": name, "arguments": args }));
+fn use_tool(shared: &Arc<Shared>, run: Option<u64>, name: &str, args: Value) -> Result<String, String> {
+    let mut result = mcp(shared, run, "tools/call", json!({ "name": name, "arguments": args }));
     if result["isError"] != json!(false) {
         return Err(result["content"][0]["text"].as_str().unwrap_or_default().to_string());
     }
@@ -216,7 +220,7 @@ fn ask_model(shared: &Arc<Shared>, service: agent::Service, task: Task) -> Resul
     let (going, on) = (Arc::new(AtomicBool::new(true)), task.on);
     let run = {
         let (shared, going) = (shared.clone(), going.clone());
-        std::thread::spawn(move || service.run(&task.prompt, &tools(&shared, task.tools), task.saves, &|name, args| use_tool(&shared, name, args), &|| going.load(Ordering::Relaxed)))
+        std::thread::spawn(move || service.run(&task.prompt, &tools(&shared, task.tools), task.saves, &|name, args| use_tool(&shared, task.run, name, args), &|| going.load(Ordering::Relaxed)))
     };
     let ended = wait(shared, on, || run.is_finished());
     // A request still out there comes back to a run that is over.
@@ -313,7 +317,7 @@ mod tests {
 
     #[test]
     fn claude_is_asked_for_sonnet_5_6_not_the_retired_one() {
-        let task = Task { prompt: String::new(), role: "You make lists.", tools: &["get_diet", "set_shopping_list"], saves: "set_shopping_list", web: false, on: |_| true };
+        let task = Task { prompt: String::new(), role: "You make lists.", tools: &["get_diet", "set_shopping_list"], saves: "set_shopping_list", web: false, run: None, on: |_| true };
         let flags = claude_flags(&task, r"C:\cfg.json");
         assert!(flags.contains("--model claude-sonnet-5-6 --tools ToolSearch --system-prompt \"You make lists.\""), "{flags}");
         assert!(!flags.contains("claude-sonnet-4-5"), "{flags}");

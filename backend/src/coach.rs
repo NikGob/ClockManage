@@ -287,6 +287,7 @@ fn task(job: Job) -> Task {
         tools,
         saves,
         web: job == Job::Races,
+        run: None,
         on: enabled,
     }
 }
