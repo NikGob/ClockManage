@@ -1030,7 +1030,7 @@ function raceHtml(r, picked) {
     <span class="pic" style="background-image: url(race-${r.drawn}.svg)">${r.photo ? `<img src="${esc(r.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
       <span class="when">${esc(raceDays(r))}</span>${picked ? `<span class="pick">${icon('spark')}${tr('coach_coachs_pick')}</span>` : ''}</span>
     <b>${esc(r.name)}</b><span class="fact">${icon('pin')}${esc(r.place)}</span><span class="fact">${icon('run')}${r.distances.map((d) => names[d]).join(', ')}</span>
-    <small>${esc(until + tr('coach_places_checked', { time: moment(r.checked) }))}</small></a>`;
+    <small>${esc(until + tr('coach_checked_on_the_organisers_site', { time: moment(r.checked) }))}</small></a>`;
 }
 
 function runningHtml(coach) {
@@ -1040,7 +1040,7 @@ function runningHtml(coach) {
   const step = (ic, label, what) => `<div class="step">${icon(ic)}<span><b>${label}</b>${esc(what)}</span></div>`;
   const ask = (job, ic, label) => `<button class="btn tonal" data-ask="${job}"${at_work || waits ? ' disabled' : ''}>${icon(ic)}${label}</button>`;
   const empty = unchecked ? [tr('coach_places_unchecked'), tr('pwa_coach_the_pc_checks_them')]
-    : looked ? [tr('coach_no_races_with_places'), tr('pwa_coach_allow_more_kilometres')] : [tr('coach_no_races_yet'), tr('coach_press_find_races')];
+    : looked ? [tr('coach_no_races_found_that_surely'), tr('pwa_coach_allow_more_kilometres')] : [tr('coach_no_races_yet'), tr('coach_press_find_races')];
   return `<div class="coach"></div>
     <div class="says"><div class="title">${esc(title)}</div><p>${esc(text)}</p>
       ${next ? step('arrow', tr('coach_next_step'), next) : ''}${pick ? step('run', tr('coach_coachs_pick'), `${pick.name} · ${raceDays(pick)}`) : ''}
@@ -1048,7 +1048,7 @@ function runningHtml(coach) {
     ${coach.failed && !at_work ? `<div class="line error">${icon('warning')}<span>${esc(`${tr('coach_the_coach_couldnt_do_it')}: ${coach.failed}`)}</span></div>` : ''}
     <div class="races-top"><h2>${tr('coach_races')}</h2>${ask('races', 'search', tr('coach_find_races'))}</div>
     ${near ? `<div class="near">${icon('pin')}<span>${esc(near)}</span></div>` : ''}
-    <div class="muted">${at_work === 'races' ? tr('coach_looking_for_races_it_takes') : looked ? esc(tr('coach_looked_for', { time: moment(looked) })) : ''}</div>
+    <div class="muted">${at_work === 'races' ? tr('coach_looking_for_races_it_takes') : looked ? esc(tr('coach_last_search', { time: moment(looked) })) : ''}</div>
     ${races.length ? `<div class="races">${races.map((r) => raceHtml(r, r === pick)).join('')}</div><p class="muted">${tr('pwa_coach_only_races_with_places')}</p>`
     : at_work === 'races' || !home ? '' : `<div class="card"><b>${empty[0]}</b><div class="muted">${empty[1]}</div></div>`}`;
 }
@@ -1310,6 +1310,8 @@ async function look() {
   if (!to) return;
   // Meals was only just turned on: its page comes with the PC's day, which is still on its way.
   if (!shell?.pages[to]) await catchUp();
+  // What the coach said stands on top.
+  if (to === 'sport' && shell?.pages.sport) shell.pages.sport.scrollTop = 0;
   if (shell?.pages[to]) select(to);
 }
 

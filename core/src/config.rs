@@ -498,8 +498,9 @@ pub const AGENT_FIXED: [&str; 10] = [
 /// The paired iPhone: never changed by the agent (`iphone` is fixed as a whole) and left out of
 /// what it reads (its keys).
 const AGENT_IPHONE: &str = "iphone";
-/// Left out of what the agent reads: tokens and keys (plans set ahead come with `get_plan`).
-const AGENT_HIDDEN: [&str; 4] = ["plan_overrides", "phone.devices", "sport.topic", AGENT_IPHONE];
+/// Left out of what the agent reads: tokens and keys, and what the user wrote for the coach's review
+/// alone (plans set ahead come with `get_plan`).
+const AGENT_HIDDEN: [&str; 5] = ["plan_overrides", "phone.devices", "sport.topic", "sport.coach.about", AGENT_IPHONE];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -970,12 +971,8 @@ impl Config {
     pub fn agent_view(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();
         for path in AGENT_HIDDEN {
-            let (parent, key) = path.rsplit_once('.').map_or((None, path), |(p, k)| (Some(p), k));
-            let obj = match parent {
-                Some(p) => v.get_mut(p),
-                None => Some(&mut v),
-            };
-            if let Some(serde_json::Value::Object(m)) = obj {
+            let (parent, key) = path.rsplit_once('.').map_or((String::new(), path), |(p, k)| (format!("/{}", p.replace('.', "/")), k));
+            if let Some(serde_json::Value::Object(m)) = v.pointer_mut(&parent) {
                 m.remove(key);
             }
         }
@@ -1497,8 +1494,9 @@ mod tests {
         assert!(c.agent_patch(&serde_json::json!({ "no_such": 1 })).is_err());
         assert!(c.agent_patch(&serde_json::json!({ "sound": "loud" })).is_err());
         assert!(c.agent_patch(&serde_json::json!({ "profiles": { "full": 840 } })).unwrap_err().ends_with(": profiles.full"));
-        // Tokens and keys never reach the agent.
+        // Tokens and keys never reach the agent, nor what the user wrote for the coach.
         let v = c.agent_view();
+        assert!(v["sport"]["coach"]["city"].is_string() && v["sport"]["coach"].get("about").is_none() && v["sport"].get("topic").is_none());
         assert!(v["phone"].get("devices").is_none() && v.get("iphone").is_none() && v.get("plan_overrides").is_none());
         assert_eq!(v["agent_settings"], "outside_study");
     }

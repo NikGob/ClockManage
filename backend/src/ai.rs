@@ -19,7 +19,7 @@ use crate::agent;
 use crate::app::{McpBridge, Shared};
 
 /// The longest a task may take.
-const TIMEOUT: Duration = Duration::from_secs(600);
+pub const TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What the AI is to do.
 pub struct Task {

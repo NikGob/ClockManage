@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clockmanage_core::ai;
 use clockmanage_core::chrono::NaiveDate;
@@ -24,7 +24,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ai::{agent, Task};
+use crate::ai::{agent, Task, TIMEOUT};
 use crate::app::Shared;
 use crate::{store, web};
 
@@ -57,19 +57,18 @@ pub enum By {
 /// What it does now.
 struct Run {
     job: Job,
+    began: Instant,
     /// What it looks for, and where: the settings may change meanwhile.
     cfg: Coach,
     home: Option<Home>,
-    /// The races it has found that weren't there.
-    new: usize,
-    /// It has read pages of races; it has saved what it was asked for.
+    /// It has read pages of races, or there are none to read; it has saved what it was asked for.
     read: bool,
     saved: bool,
 }
 
 impl Run {
     fn new(job: Job, cfg: &Coach, home: &Option<Home>) -> Self {
-        Self { job, cfg: cfg.clone(), home: home.clone(), new: 0, read: false, saved: false }
+        Self { job, began: Instant::now(), cfg: cfg.clone(), home: home.clone(), read: false, saved: false }
     }
 }
 
@@ -173,6 +172,8 @@ pub fn wake(shared: &Arc<Shared>) {
 /// the next day at the earliest.
 pub fn switched(shared: &Arc<Shared>) {
     if !enabled(shared) {
+        // What a run came to before is no news when it is turned on again.
+        rt(shared).waiting = None;
         return emit(shared);
     }
     let _ = change(shared, |n| {
@@ -236,14 +237,25 @@ fn start(shared: Arc<Shared>) -> Thread {
 
 // ---- the map ----
 
-/// The town of that name; `None`: the map doesn't know one.
-fn town(name: &str) -> Result<Option<Town>, String> {
+/// The towns that may be meant, the likeliest first; none: the map doesn't know one.
+fn towns(name: &str) -> Result<Vec<Town>, String> {
     let (name_of, own) = (geo::name_of(name), i18n::get().key());
-    let langs = std::iter::once(own).chain(geo::LANGS.into_iter().filter(|lang| *lang != own)).collect();
-    let answers = each(langs, |lang| web::json(&geo::question(name_of, lang)).map(|answer| geo::towns(&answer, name_of)));
-    // A smaller one of that name may be all that is left when one language gives no answer.
-    let answers = answers.into_iter().collect::<Result<Vec<_>, _>>().map_err(|e| tr!("races_the_map_doesnt_answer", error = e))?;
-    Ok(geo::meant(name, &answers))
+    let ask = |name: &str| {
+        let langs = std::iter::once(own).chain(geo::LANGS.into_iter().filter(|lang| *lang != own)).collect();
+        // A smaller one of that name may be all that is left when one language gives no answer.
+        each(langs, |lang| web::json(&geo::question(name, lang))).into_iter().collect::<Result<Vec<_>, _>>().map_err(|e| tr!("races_the_map_doesnt_answer", error = e))
+    };
+    let of = |name: &str| ask(name).map(|answers| answers.iter().map(geo::towns).collect::<Vec<_>>());
+    let mut answers = of(name_of)?;
+    if answers.iter().all(Vec::is_empty) && name_of.contains(' ') {
+        // The map has "Нью-Йорк" only with its hyphen.
+        answers = of(&name_of.replace(' ', "-"))?;
+    }
+    let found = geo::meant(name, &answers);
+    let Some((rest, country)) = name.rsplit_once(',').filter(|_| found.is_empty()) else { return Ok(found) };
+    // "Wien, Austria": no language has both names.
+    let code = ask(country.trim())?.iter().find_map(|answer| geo::country(answer, country));
+    Ok(code.map(|code| geo::meant(&format!("{rest}, {code}"), &answers)).unwrap_or_default())
 }
 
 /// Looks the user's city up on the map, unless that is done.
@@ -253,7 +265,7 @@ fn find_home(shared: &Shared) -> Result<(), String> {
     if asked.is_empty() || rt(shared).notes.home.as_ref().is_some_and(|h| h.asked == asked && h.lang == lang) {
         return Ok(());
     }
-    let town = town(&asked)?;
+    let town = towns(&asked)?.into_iter().next();
     change(shared, |n| {
         n.home = Some(Home { asked, lang, town });
         Ok(())
@@ -315,7 +327,7 @@ pub fn work(shared: &Arc<Shared>, by: By, mut jobs: Vec<Job>) -> Result<(), Stri
     }
     let shared = shared.clone();
     thread::spawn(move || {
-        let (mut new, mut looked, mut failed) = (0, false, None);
+        let (mut looked, mut failed, began) = (false, None, clock::now_ts());
         let told = (jobs.len() == 1).then_some(jobs[0]);
         for job in jobs {
             rt(&shared).run = Some(Run::new(job, &cfg.coach, &home));
@@ -328,7 +340,6 @@ pub fn work(shared: &Arc<Shared>, by: By, mut jobs: Vec<Job>) -> Result<(), Stri
                 return emit(&shared);
             }
             let Some(run) = run else { continue };
-            new += run.new;
             // There may be no race one can still enter: then there is nothing to save.
             let done = run.saved || run.read && ended.as_ref().is_ok_and(|end| end.well);
             looked |= done && job == Job::Races;
@@ -340,9 +351,11 @@ pub fn work(shared: &Arc<Shared>, by: By, mut jobs: Vec<Job>) -> Result<(), Stri
                 failed.get_or_insert(Failed { at: clock::now_ts(), text, details });
             }
         }
+        // Only those the user sees: they may have moved meanwhile.
+        let ((sport, tz), now) = (settings(&shared), clock::now_ts());
+        let new = rt(&shared).notes.shown(&sport.coach, tz, now).iter().filter(|r| r.found >= began).count();
         // Nobody asked, and there is nothing new: no news.
         let quiet = by == By::Schedule && told == Some(Job::Races) && new == 0 && failed.is_none();
-        let (now, tz) = (clock::now_ts(), settings(&shared).1);
         let _ = change(&shared, |n| {
             n.failed = failed;
             if looked {
@@ -406,7 +419,7 @@ pub fn tool(shared: &Arc<Shared>, name: &str, args: Value) -> Result<Value, Stri
         notes
     };
     let home = || notes.home(&cfg.coach, tz).map(|town| town.at);
-    match name {
+    let mut answer = match name {
         "get_training" => Ok(coach::training(&crate::sport::journal(shared), &cfg, &notes, tz, now)),
         "set_coach_word" => {
             let word: Word = parse(args)?;
@@ -421,7 +434,14 @@ pub fn tool(shared: &Arc<Shared>, name: &str, args: Value) -> Result<Value, Stri
             Ok(json!({ "saved": true }))
         }
         "get_races" => coach::wishes(&notes, &cfg.coach, tz, now),
-        "find_races" => find(&parse(args)?, &cfg.coach, home()?, clock::local_date(now, tz)),
+        "find_races" => {
+            let found = find(shared, &parse(args)?, &cfg.coach, home()?, clock::local_date(now, tz))?;
+            // No race near by: an answer too, with no pages to read.
+            if found["races"].as_array().is_some_and(Vec::is_empty) {
+                in_run(shared, Job::Races, |run| run.read = true);
+            }
+            Ok(found)
+        }
         "read_race_pages" => {
             #[derive(Deserialize)]
             struct Args {
@@ -430,10 +450,13 @@ pub fn tool(shared: &Arc<Shared>, name: &str, args: Value) -> Result<Value, Stri
             let mut pages = parse::<Args>(args)?.pages;
             pages.truncate(6);
             in_run(shared, Job::Races, |run| run.read = true);
-            Ok(json!({ "pages": each(pages, |url| for_agent(&url)) }))
+            Ok(json!({ "pages": each(pages, |url| while_on(shared, Value::Null, || for_agent(&url))) }))
         }
         _ => save(shared, args, &cfg.coach, home()?, tz),
-    }
+    }?;
+    // An agent has no clock: it stops far too early or never.
+    in_run(shared, Job::Races, |run| answer["minutes_left"] = json!(TIMEOUT.saturating_sub(run.began.elapsed()).as_secs() / 60));
+    Ok(answer)
 }
 
 /// Does `f` with every item, a few at once.
@@ -449,6 +472,11 @@ fn each<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
     out
 }
 
+/// Nothing more goes online once the coach is turned off.
+fn while_on<T>(shared: &Shared, off: T, f: impl FnOnce() -> T) -> T {
+    if enabled(shared) { f() } else { off }
+}
+
 #[derive(Deserialize)]
 struct Wanted {
     country: String,
@@ -459,26 +487,26 @@ struct Wanted {
 /// Pages of the calendar's lists: of a distance, in a region.
 type List<'a> = (Distance, Option<&'a str>, u32);
 
-fn read_lists<'a>(country: &str, lists: Vec<List<'a>>) -> Vec<(List<'a>, Result<String, Read>)> {
+fn read_lists<'a>(shared: &Shared, country: &str, lists: Vec<List<'a>>) -> Vec<(List<'a>, Result<String, Read>)> {
     each(lists, |list| {
         let url = races::calendar_url(list.0, country, list.1, list.2).unwrap_or_default();
-        (list, web::html(&url).map(|(_, html)| html))
+        (list, while_on(shared, Err(Read::Gone), || web::html(&url).map(|(_, html)| html)))
     })
 }
 
 /// The races of the calendar that are as near `home` as wanted, or the regions of the country to
 /// choose from.
-fn find(w: &Wanted, cfg: &Coach, home: Point, today: NaiveDate) -> Result<Value, String> {
+fn find(shared: &Shared, w: &Wanted, cfg: &Coach, home: Point, today: NaiveDate) -> Result<Value, String> {
     let regions: Vec<Option<&str>> = if w.regions.is_empty() { vec![None] } else { w.regions.iter().take(12).map(|r| Some(r.as_str())).collect() };
     if regions.iter().any(|region| races::calendar_url(Distance::Ten, &w.country, *region, 1).is_none()) {
         return Err(tr("races_the_country_in_english").into());
     }
-    let first = read_lists(&w.country, regions.iter().flat_map(|region| cfg.distances.iter().map(|d| (*d, *region, 1))).collect());
+    let first = read_lists(shared, &w.country, regions.iter().flat_map(|region| cfg.distances.iter().map(|d| (*d, *region, 1))).collect());
     if let (false, Some(why)) = (first.iter().any(|(_, html)| html.is_ok()), first.iter().find_map(|(_, html)| html.as_ref().err())) {
-        return Err(match why {
-            Read::Silent(why) => tr!("races_the_calendar_doesnt_answer", error = why),
-            _ => tr("races_the_calendar_has_no_such_page").into(),
-        });
+        return match why {
+            Read::Silent(why) => Err(tr!("races_the_calendar_doesnt_answer", error = why)),
+            _ => Ok(json!({ "races": [], "why": tr("races_the_calendar_has_no_such_page") })),
+        };
     }
     if w.regions.is_empty() {
         let mut found: BTreeMap<String, (String, serde_json::Map<String, Value>)> = BTreeMap::new();
@@ -499,7 +527,7 @@ fn find(w: &Wanted, cfg: &Coach, home: Point, today: NaiveDate) -> Result<Value,
     rest.truncate(PAGES);
     let (from, to) = coach::days(today);
     let (mut lists, mut too_far, mut closed): (BTreeMap<Distance, Vec<(Option<u32>, Listed)>>, _, _) = (BTreeMap::new(), BTreeSet::new(), 0);
-    for ((distance, ..), html) in first.into_iter().chain(read_lists(&w.country, rest)) {
+    for ((distance, ..), html) in first.into_iter().chain(read_lists(shared, &w.country, rest)) {
         let Ok(html) = html else {
             not_read += 1;
             continue;
@@ -573,7 +601,8 @@ fn save(shared: &Shared, args: Value, cfg: &Coach, home: Point, tz: TzSpec) -> R
     let list = parse::<Args>(args)?.races;
     let checked = each(list, |race| {
         let name = race["name"].as_str().unwrap_or_default().to_string();
-        (name, serde_json::from_value::<Draft>(race).map_err(|e| vec![e.to_string()]).and_then(|draft| check_draft(shared, &draft, cfg, home, tz)))
+        let check = |draft: Draft| while_on(shared, Err(vec![]), || check_draft(shared, &draft, cfg, home, tz));
+        (name, serde_json::from_value::<Draft>(race).map_err(|e| vec![e.to_string()]).and_then(check))
     });
     let (mut found, mut refused) = (vec![], vec![]);
     for (name, race) in checked {
@@ -590,35 +619,52 @@ fn save(shared: &Shared, args: Value, cfg: &Coach, home: Point, tz: TzSpec) -> R
         let new = found.into_iter().map(|race| races::add(&mut n.races, race)).filter(|new| *new).count();
         Ok((new, n.shown(cfg, tz, now).len()))
     })?;
-    if !in_run(shared, Job::Races, |run| (run.new, run.saved) = (run.new + new, true)) && new > 0 {
+    if !in_run(shared, Job::Races, |run| run.saved = true) && new > 0 {
         shared.notice(tr("coach_races"), &tr!("coach_new_races", n = new));
     }
     Ok(json!({ "saved": names, "refused": refused, "races_in_the_app": all }))
 }
 
-/// Where a race is: as the calendar has it, or else the map.
-fn place(draft: &Draft, listed: Option<&Result<InCalendar, Read>>) -> Result<Point, String> {
-    if let Some(at) = listed.and_then(|l| l.as_ref().ok()?.at) {
-        return Ok(at);
+/// Where the calendar has a race, if its page is about this one: with days far apart it is another
+/// edition, or another race.
+fn in_calendar(draft: &Draft, listed: Option<&Result<InCalendar, Read>>) -> Option<Point> {
+    let race = listed?.as_ref().ok()?;
+    race.at.filter(|_| race.day.is_some_and(|day| (day - draft.date).num_days().abs() <= 4))
+}
+
+/// Where the town of a race is. One of several that a race may be near to or far from has to be told
+/// from the others by its region.
+fn on_the_map(place: &str, home: Point, max: u32) -> Result<Point, String> {
+    let all = towns(place)?;
+    let first = all.first().ok_or_else(|| tr!("races_the_map_doesnt_know_the_town", place = place))?;
+    let (km, large) = (|town: &Town| town.at.km(home), |town: &&Town| town.people * 10 >= first.people);
+    if place.split(',').count() < 3 && all.iter().filter(large).any(|town| (km(town) <= max) != (km(first) <= max)) {
+        let list: Vec<String> = all.iter().filter(large).take(8).map(|town| tr!("races_place_km", place = town.full(), km = km(town))).collect();
+        return Err(tr!("races_several_towns_are_called_so", place = place, towns = list.join(" | ")));
     }
-    town(&draft.place)?.map(|town| town.at).ok_or_else(|| tr!("races_the_map_doesnt_know_the_town", place = draft.place))
+    Ok(first.at)
 }
 
 fn check_draft(shared: &Shared, draft: &Draft, cfg: &Coach, home: Point, tz: TzSpec) -> Result<Race, Vec<String>> {
-    let in_calendar = listed(draft.calendar.as_deref());
-    let at = place(draft, in_calendar.as_ref()).map_err(|why| vec![why])?;
+    let listing = listed(draft.calendar.as_deref());
+    let known = in_calendar(draft, listing.as_ref());
+    let at = known.map_or_else(|| on_the_map(&draft.place, home, cfg.km), Ok).map_err(|why| vec![why])?;
     if at.km(home) > cfg.km {
         return Err(vec![tr!("races_it_is_too_far", km = at.km(home), max = cfg.km)]);
     }
     let pages = draft.pages().into_iter().map(|url| { let read = web::page(&url, false).1; (url, read) }).collect();
+    if known.is_none() && !races::names_town(&pages, &draft.place) {
+        return Err(vec![tr!("races_no_page_names_the_town", place = draft.place)]);
+    }
     let now = clock::now_ts();
     let race = draft.check(&pages, &cfg.distances, at, now, clock::local_date(now, tz))?;
-    let old = rt(shared).notes.races.iter().find(|r| r.same(&race)).cloned();
-    let in_calendar = in_calendar.or_else(|| listed(old.as_ref()?.calendar.as_deref()));
-    if against(in_calendar.as_ref(), old.as_ref().is_some_and(|r| r.checked == 0)).is_some() {
+    let known = rt(shared).notes.races.clone();
+    let old = known.iter().find(|r| r.same(&race));
+    let listing = listing.or_else(|| listed(old?.calendar.as_deref()));
+    if against(listing.as_ref(), old.is_some_and(|r| r.checked == 0)).is_some() {
         return Err(vec![tr("races_the_calendar_says_its_closed").into()]);
     }
-    if old.is_some_and(|old| !race.back(&old)) {
+    if known.iter().any(|old| race.maybe_same(old) && !race.back(old)) {
         return Err(vec![tr("races_it_was_found_closed").into()]);
     }
     Ok(race)
@@ -744,7 +790,7 @@ pub fn coach_state(s: &Shared) -> CoachView {
         checking: r.checking || !s.demo && r.unchecked_for(CHECK_SEEN, now),
         failed: r.notes.failed.clone(),
         looked: r.notes.looked(&cfg.coach, tz),
-        next: r.notes.next(Job::Races, &cfg.coach, tz, now),
+        next: r.notes.next_by_itself(Job::Races, &cfg.coach, tz, now),
         home: r.notes.home(&cfg.coach, tz).ok().cloned(),
         around: r.notes.around(&cfg.coach, tz),
     }
@@ -766,7 +812,7 @@ pub fn coach_seen(s: &Arc<Shared>) {
 pub fn coach_open(s: &Shared, page: &str, date: NaiveDate) -> Result<(), String> {
     check_on(s)?;
     if check_races(s, Some((page, date))).first().is_none_or(|(found, _)| *found == Check::Closed) {
-        return Err(tr("races_its_entries_have_closed").into());
+        return Err(tr("races_something_about_entries_has_changed").into());
     }
     let url = web::address(page).ok_or(tr("races_only_public_https_pages"))?;
     crate::system::open_page(url.as_str())
@@ -792,7 +838,7 @@ mod tests {
     }
 
     fn put(url: &str, text: &str) {
-        let text = format!("{text}\nTrať vede po rovné cyklostezce podél řeky a zpět na náměstí. Zázemí, šatny, sprchy a úschovna jsou ve sportovní hale hned vedle startu, parkování je zdarma na louce za stadionem.");
+        let text = format!("{text}\nTrať vede po rovné cyklostezce podél řeky v Nymburku a zpět na náměstí. Zázemí, šatny, sprchy a úschovna jsou ve sportovní hale hned vedle startu, parkování je zdarma na louce za stadionem.");
         web::tests::SITES.lock().unwrap().insert(url.into(), Read::Page(Page { text, ..Page::default() }));
     }
 
@@ -832,6 +878,14 @@ mod tests {
         // New words of the organiser do.
         page("Uvolnili jsme padesát míst, přihlášky běží");
         assert_eq!((again("Půlmaraton: registrace je otevřena"), again("Uvolnili jsme padesát míst, přihlášky běží"), races()), (0, 1, 1));
+        // Sold out once more: the English page that nobody has brought up to date doesn't bring it back.
+        page("Půlmaraton: VYPRODÁNO");
+        check_all(&shared);
+        let english = format!("{url}/en");
+        put(&english, &format!("{}. {}. {}\nHalf marathon: registration is open", date.day(), date.month(), date.year()));
+        let other = json!({ "name": "Run around the river", "date": date, "place": "Nymburk, Czechia", "page": english, "entry_page": english, "entries_until": "", "open": [{ "distance": "half", "quote": "Half marathon: registration is open" }] });
+        let said = tool(&shared, "add_races", json!({ "races": [other] })).unwrap();
+        assert_eq!((&said["refused"][0]["why"][0], races()), (&json!(tr("races_it_was_found_closed")), 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -856,6 +910,13 @@ mod tests {
     }
 
     #[test]
+    fn a_town_and_its_country_may_be_written_in_two_languages() {
+        assert_eq!(towns("Wien, Austria").unwrap()[0].code, "AT");
+        assert!(towns("Wien, Madrid").unwrap().is_empty() && towns("Wien, Offline").is_err());
+        assert_eq!(towns("Dvur Kralove").unwrap()[0].name, "Dvur-Kralove");
+    }
+
+    #[test]
     fn races_are_looked_for_only_when_it_is_known_where() {
         let (shared, _, dir) = on("where");
         let search = || work(&shared, By::Hand, vec![Job::Races]).unwrap_err();
@@ -865,7 +926,7 @@ mod tests {
             assert!(tool(&shared, "get_races", json!({})).is_err() && coach_state(&shared).home.is_none());
         }
         (shared.lock().cfg.tz, shared.lock().cfg.sport.coach.city) = (None, String::new());
-        assert_eq!(search(), tr("coach_say_first_which_city"));
+        assert_eq!(search(), tr("coach_say_which_city_you_are"));
         live_in(&shared, "Praha");
         assert_eq!(coach_state(&shared).around, tr!("coach_city_up_to_km", city = "Praha, Czechia", km = 50));
         let _ = std::fs::remove_dir_all(dir);
@@ -895,6 +956,26 @@ mod tests {
         let names: Vec<_> = found["races"].as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap(), r["km"].as_u64().unwrap())).collect();
         assert_eq!((names, &found["too_far"]), (vec![("near", 1), ("both", 24)], &json!(1)), "{found}");
         assert_eq!(find(json!({ "country": "Тестландия" })).unwrap_err(), tr("races_the_country_in_english"));
+        // A run that finds nothing near by has done what it was asked for; one with races still to read has not.
+        let read = |args: Value| {
+            let (cfg, home) = (shared.lock().cfg.sport.coach.clone(), rt(&shared).notes.home.clone());
+            rt(&shared).run = Some(Run::new(Job::Races, &cfg, &home));
+            let found = find(args);
+            assert!(found.as_ref().is_ok_and(|f| f["minutes_left"] == 9) || found.is_err());
+            (found.map(|f| f["races"].as_array().map(Vec::len)).ok(), rt(&shared).run.take().unwrap().read)
+        };
+        for part in ["10k-races", "half-marathons", "marathon-calendar"] {
+            at(&format!("{part}/noland"), Err(Read::Gone));
+            at(&format!("{part}/downland"), Err(Read::Silent("503".into())));
+        }
+        assert_eq!(read(json!({ "country": "Testland" })), (Some(None), false), "only its regions");
+        assert_eq!(read(json!({ "country": "Testland", "regions": ["stred"] })), (Some(Some(2)), false));
+        assert_eq!(read(json!({ "country": "Noland" })), (Some(Some(0)), true));
+        assert_eq!(read(json!({ "country": "Downland" })), (None, false));
+        // Turned off in the middle of it: nothing more goes online.
+        shared.lock().cfg.sport.coach.enabled = false;
+        assert_eq!(read(json!({ "country": "Testland", "regions": ["stred"] })).0, Some(Some(0)));
+        assert_eq!(tool(&shared, "read_race_pages", json!({ "pages": ["https://coach-off.cz"] })).unwrap(), json!({ "pages": [null] }));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -911,12 +992,19 @@ mod tests {
         assert_eq!(save("Madrid, Spain", None), Some(tr!("races_it_is_too_far", km = 1772, max = 50)));
         assert_eq!(save("Kdesi, Czechia", None), Some(tr!("races_the_map_doesnt_know_the_town", place = "Kdesi, Czechia")));
         assert_eq!(save("Madrid, Czechia", None), Some(tr!("races_the_map_doesnt_know_the_town", place = "Madrid, Czechia")));
-        // The calendar knows better than the agent's words.
-        let event = |lat: f64| Ok(format!("<script type=\"application/ld+json\">{}</script>", json!({ "location": { "geo": { "latitude": lat, "longitude": 14.42 } } })));
-        web::tests::HTML.lock().unwrap().insert(calendar.into(), event(53.5));
+        assert_eq!(save("Praha, Czechia", None), Some(tr!("races_no_page_names_the_town", place = "Praha, Czechia")));
+        // There are two, and only one of them is near.
+        let why = save("Jesenice, Czechia", None).unwrap();
+        assert!(why.contains("Jesenice, Plzeň, Czechia · 98 ") && why.contains("Jesenice, Praha, Czechia · 15 "), "{why}");
+        assert_eq!(save("Jesenice, Plzeň, Czechia", None), Some(tr!("races_it_is_too_far", km = 98, max = 50)));
+        // The calendar knows better than the agent's words, unless it has another race there.
+        let event = |lat: f64, day: NaiveDate| web::tests::HTML.lock().unwrap().insert(calendar.into(), Ok(format!("<script type=\"application/ld+json\">{}</script>", json!({ "startDate": day, "location": { "geo": { "latitude": lat, "longitude": 14.42 } } }))));
+        event(53.5, date);
         assert_eq!(save("Nymburk, Czechia", Some(calendar)), Some(tr!("races_it_is_too_far", km = 379, max = 50)));
-        web::tests::HTML.lock().unwrap().insert(calendar.into(), event(50.4));
-        assert_eq!(save("Nymburk, Czechia", Some(calendar)), None);
+        event(50.4, date - chrono::Duration::days(365));
+        assert_eq!(save("Praha, Czechia", Some(calendar)), Some(tr!("races_no_page_names_the_town", place = "Praha, Czechia")));
+        event(50.4, date);
+        assert_eq!(save("Praha, Czechia", Some(calendar)), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -975,6 +1063,12 @@ mod tests {
         assert_eq!(due(), [Job::Races, Job::Word], "never worked; it is noon here");
         switched(&shared);
         assert_eq!(due(), []);
+        // What a run came to before it was turned off is no news afterwards.
+        rt(&shared).waiting = Some((1, None));
+        shared.lock().cfg.sport.coach.enabled = false;
+        switched(&shared);
+        assert!(rt(&shared).waiting.is_none());
+        shared.lock().cfg.sport.coach.enabled = true;
         for every_days in coach::EVERY_DAYS {
             shared.lock().cfg.sport.coach.every_days = every_days;
             assert_eq!(Some(coach_state(&shared).next), clock::local_date(clock::now_ts(), tz).succ_opt(), "however often");

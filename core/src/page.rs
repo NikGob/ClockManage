@@ -16,6 +16,11 @@ pub struct Page {
     pub photos: Vec<String>,
     /// It asks for a password.
     pub login: bool,
+    /// How many fields it shows to type into or to choose in, those switched off left out.
+    pub fields: usize,
+    /// Its data says that there is something to buy. That proves nothing, most sites say it of sold out
+    /// races too; but one that stops saying it has stopped selling.
+    pub sells: bool,
     /// Where its address led to.
     pub at: String,
 }
@@ -30,6 +35,12 @@ impl Page {
         };
         self.text.chars().filter(shows).collect()
     }
+
+    /// One enters a race here: the forms for that ask for a name, a birthday, an e-mail and have ten
+    /// fields or more; with a search, a newsletter and a contact form a page has up to four.
+    pub fn form(&self) -> bool {
+        self.fields > 6 && !self.login
+    }
 }
 
 /// Signs of fonts, which the words of a page don't have here.
@@ -37,8 +48,8 @@ pub const HIDDEN: char = '\u{e000}';
 pub const SHOWN: char = '\u{e001}';
 
 /// Tags that stand inside a line; every other one begins a new line.
-const INLINE: [&str; 24] = [
-    "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "em", "font", "i", "ins", "label", "mark", "s", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
+const INLINE: [&str; 26] = [
+    "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "em", "font", "i", "ins", "label", "mark", "s", "small", "span", "strike", "strong", "sub", "sup", "time", "u", "var", "wbr",
 ];
 /// Tags that end where the next one like them begins.
 const ENDLESS: [&str; 8] = ["li", "p", "td", "th", "tr", "dt", "dd", "option"];
@@ -108,14 +119,16 @@ impl Tag {
         self.attrs.iter().find(|a| a.0 == name).map(|a| a.1.as_str())
     }
 
+    /// A browser doesn't show what is in it, or crosses it out.
     fn hides(&self) -> bool {
         /// As the usual kits call it.
-        const NAMES: [&str; 8] = ["hidden", "hide", "d-none", "is-hidden", "invisible", "visually-hidden", "sr-only", "screen-reader-text"];
+        const NAMES: [&str; 9] = ["hidden", "hide", "d-none", "is-hidden", "invisible", "visually-hidden", "sr-only", "screen-reader-text", "line-through"];
         let style = self.attr("style").unwrap_or_default().to_ascii_lowercase().replace(' ', "");
         let hidden = self.class(|c| NAMES.contains(&c) || c.contains("hid") && c.contains("desktop"));
         // "hidden md:block", "d-none d-lg-flex": only on a phone.
         let wide = self.class(|c| (c.contains(':') || c.starts_with("d-")) && ["block", "flex", "grid", "inline", "table"].iter().any(|s| c.contains(s)));
-        self.attr("hidden").is_some() || style.contains("display:none") || style.contains("visibility:hidden") || hidden && !wide && !["html", "body"].contains(&self.name.as_str())
+        let styled = ["display:none", "visibility:hidden", "line-through"].iter().any(|s| style.contains(s));
+        self.attr("hidden").is_some() || styled || ["s", "strike", "del"].contains(&self.name.as_str()) || hidden && !wide && !["html", "body"].contains(&self.name.as_str())
     }
 
     /// A button or a choice that is switched off. One that is switched off and chosen is the
@@ -145,6 +158,7 @@ impl Tag {
             "title" | "aria-label" => says(value).then(|| format!("label: {value}")),
             "alt" if self.name == "img" => says(value).then(|| format!("picture: {value}")),
             "src" | "data-src" | "data-lazy-src" if self.name == "img" => Some(file(value)).filter(|f| says(f)).map(|f| format!("picture: {f}")),
+            "srcset" | "data-srcset" if ["img", "source"].contains(&self.name.as_str()) => value.split(',').map(|one| file(one.trim().split(' ').next().unwrap_or_default())).find(|f| says(f)).map(|f| format!("picture: {f}")),
             "style" => value.split_once("url(").map(|(_, src)| file(src)).filter(|f| says(f)).map(|f| format!("picture: {f}")),
             _ => None,
         })
@@ -158,7 +172,8 @@ fn end_of(s: &str, name: &str) -> usize {
 
 /// Reads a page. Comments are left out: old states of a page live on in them.
 pub fn read(html: &str) -> Page {
-    let mut page = Page::default();
+    let sells = html.split("schema.org").skip(1).any(|s| s.trim_start_matches(['\\', '/']).starts_with("InStock"));
+    let mut page = Page { sells, ..Page::default() };
     let text = &mut page.text;
     let mut rest = html;
     // The tags that are open, and which of them hides, with where its words begin; the link that is
@@ -180,6 +195,7 @@ pub fn read(html: &str) -> Page {
             rest = &rest[1..];
             continue;
         };
+        let alone = rest[..tag.len].ends_with("/>");
         rest = &rest[tag.len..];
         let name = tag.name.as_str();
         if name.is_empty() {
@@ -222,7 +238,8 @@ pub fn read(html: &str) -> Page {
             continue;
         }
         if SKIPPED.contains(&name) || name == "title" {
-            let end = end_of(rest, name);
+            // Of these only a drawing may end where it begins.
+            let end = if name == "svg" && alone { 0 } else { end_of(rest, name) };
             let inside = &rest[..end];
             rest = &rest[end..];
             match name {
@@ -234,6 +251,12 @@ pub fn read(html: &str) -> Page {
                 }
                 // The entry form often stands in a frame of another site.
                 "iframe" => page.links.extend(tag.attr("src").map(|to| ("[frame]".to_string(), to.to_string()))),
+                "svg" => {
+                    let drawn = || inside.split('<').filter_map(|s| s.split_once('>')).map(|(_, words)| words.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                    if let Some(said) = tag.sign().or_else(|| Some(drawn()).filter(|s| !crate::races::closed(s).is_empty()).map(|s| format!("picture: {s}"))) {
+                        note(text, &said);
+                    }
+                }
                 _ => {}
             }
             continue;
@@ -259,6 +282,10 @@ pub fn read(html: &str) -> Page {
             if let Some(state) = tag.attr("content").or(tag.attr("href")).and_then(not_for_sale) {
                 note(text, state);
             }
+        }
+        let typed = || ["text", "email", "tel", "date", "number"].contains(&tag.attr("type").unwrap_or("text").to_ascii_lowercase().as_str());
+        if (name == "select" || name == "input" && typed()) && hidden.is_none() && !tag.hides() && !tag.off() {
+            page.fields += 1;
         }
         match name {
             "a" => link = tag.attr("href").map(|to| (text.len(), to.to_string())),
@@ -406,8 +433,8 @@ fn photo(photos: &mut Vec<String>, src: &str) {
 /// `&amp;`, `&#237;` and `&eacute;` as signs. An accented letter written by its name loses the
 /// accent: that is enough to read, and comparing drops it anyway ([`fold`]).
 fn unescape(s: &str) -> String {
-    const NAMED: [(&str, &str); 24] = [
-        ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("ensp", " "), ("emsp", " "), ("thinsp", " "), ("ndash", "–"), ("mdash", "—"), ("hellip", "…"),
+    const NAMED: [(&str, &str); 25] = [
+        ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("copy", "©"), ("nbsp", " "), ("ensp", " "), ("emsp", " "), ("thinsp", " "), ("ndash", "–"), ("mdash", "—"), ("hellip", "…"),
         ("laquo", "«"), ("raquo", "»"), ("bdquo", "„"), ("ldquo", "“"), ("rdquo", "”"), ("lsquo", "‘"), ("rsquo", "’"), ("middot", "·"), ("bull", "•"), ("euro", "€"), ("szlig", "ß"), ("shy", ""),
     ];
     const ACCENTS: [&str; 10] = ["acute", "grave", "circ", "uml", "tilde", "cedil", "ring", "caron", "slash", "strok"];
@@ -594,6 +621,19 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_form_has_many_fields() {
+        let person = "<input name=jmeno><input type=TEXT name=prijmeni><input type=number name=rok><input type=email name=email><input type=tel name=telefon><select name=narodnost><option>Česko</select>";
+        let form = |html: &str| { let page = read(html); (page.fields, page.form()) };
+        assert_eq!(form(&format!("<form>{person}<input name=klub></form>")), (7, true));
+        // A search, a newsletter, a contact form.
+        assert_eq!(form("<input type=search name=s><input type=text name=q><input type=email name=news><input type=radio><input type=checkbox><input type=hidden><input name=name><input type=submit>"), (3, false));
+        for off in [format!("<div hidden>{person}<input></div>"), format!("<form>{}</form>", person.replace("name=", "disabled name=")), format!("{person}<input style='display: none'>")] {
+            assert!(!form(&off).1, "{off}");
+        }
+        assert!(!form(&format!("{person}<input name=klub><input type=password>")).1, "a login");
+    }
+
+    #[test]
     fn a_sign_says_it_too() {
         for (html, text) in [
             ("<button disabled>Register</button> now", "\u{e000}Register\u{e001}\nnow"),
@@ -609,8 +649,19 @@ mod tests {
             ("<div class=\"hide_on_mobile hide_on_desktop\">Ended</div><div class=\"d-none d-lg-block\">Open</div><body class=\"hidden scroll-disabled\">Race", "\u{e000}Ended\u{e001}\nOpen\nRace"),
             ("One <span class=sr-only>big</span> race <p hidden> </p>", "One \u{e000}big\u{e001} race"),
             ("<button><span hidden>Menu</button>Open<ul><li hidden>A<li>B</ul></b>C", "\u{e000}Menu\u{e001}\nOpen\n\u{e000}A\u{e001}\nB\nC"),
+            // A stamp drawn over the picture, a drawing like any other, and one that ends where it begins.
+            ("<svg viewBox=\"0 0 9 9\"><text>SOLD</text><text> OUT</text></svg> Half", "[data: picture: SOLD OUT]\nHalf"),
+            ("<svg aria-label=\"Sold out\"><path d=\"M0\"/></svg> Half", "[data: label: Sold out]\nHalf"),
+            ("<svg><title>Menu</title><path d=\"M0\"/></svg> Half", "Half"), ("<svg class=x /> Half", "Half"),
+            ("<picture><source srcset=\"/a/half-sold-out.webp 1x, /a/b.webp 2x\"><img src=\"/a/b.png\"></picture> Half", "[data: picture: half-sold-out.webp]\nHalf"),
+            // Crossed out.
+            ("<s>Registration is open</s> Half", "\u{e000}Registration is open\u{e001} Half"), ("<p>Free <del>Sold out</del></p>", "Free \u{e000}Sold out\u{e001}"),
+            ("<span style=\"text-decoration: line-through\">Open</span> Half", "\u{e000}Open\u{e001} Half"),
         ] {
             assert_eq!(read(html).text, text, "{html}");
+        }
+        for (html, sells) in [("\"availability\": \"https://schema.org/InStock\"", true), ("\"availability\":\"http:\\/\\/schema.org\\/InStock\"", true), ("href=\"https://schema.org/SoldOut\"", false), ("InStock", false)] {
+            assert_eq!(read(&format!("<script type=\"application/ld+json\">{html}</script>")).sells, sells, "{html}");
         }
         assert_eq!(read("One <span hidden>\u{e001} &#xe001;big</span> race").shown(), "One  race");
     }

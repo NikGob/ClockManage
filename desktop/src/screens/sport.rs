@@ -267,7 +267,7 @@ impl Sport {
                     Tab::Today => self.today(ui, c, &seen),
                     Tab::Running => {
                         if self.running.show(ui, c) {
-                            self.tab = Tab::Settings;
+                            (self.tab, self.setup.to_coach) = (Tab::Settings, true);
                         }
                     }
                     Tab::Settings => {

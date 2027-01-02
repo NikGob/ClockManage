@@ -109,23 +109,37 @@ fn whole(mut from: impl std::io::Read, end: Instant) -> std::io::Result<Vec<u8>>
     }
 }
 
-/// Whether the site lets programs read `url`. A site without rules does.
-fn allowed(url: &Url) -> bool {
-    static RULES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// The rules of a site (RFC 9309): one that has none or keeps them to itself allows everything; of
+/// one that gives no answer nobody knows.
+fn rules_in(robots: Result<(Url, Vec<u8>), Read>) -> Result<String, Read> {
+    match robots {
+        Ok((_, bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(Read::Silent(why)) if !why.starts_with("HTTP 4") || why == "HTTP 429" => Err(silent(why)),
+        Err(_) => Ok(String::new()),
+    }
+}
+
+/// Whether the site lets programs read `url`, or why not.
+fn allowed(url: &Url) -> Result<(), Read> {
+    const A_DAY: Duration = Duration::from_secs(24 * 3600);
+    static RULES: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
     let rules = RULES.get_or_init(Default::default);
     let host = url.domain().unwrap_or_default().to_string();
+    let closed = || silent(tr("races_the_site_closes_it_to_programs"));
     if NOT_FOR_PROGRAMS.iter().any(|site| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))) {
-        return false;
+        return Err(closed());
     }
-    let known = rules.lock().unwrap_or_else(|e| e.into_inner()).get(&host).cloned();
-    let txt = known.unwrap_or_else(|| {
-        let txt = url.join("/robots.txt").ok().and_then(|robots| get(&robots, 1 << 20, "text/plain").ok());
-        let txt = txt.map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-        rules.lock().unwrap_or_else(|e| e.into_inner()).insert(host, txt.clone());
-        txt
-    });
+    let known = rules.lock().unwrap_or_else(|e| e.into_inner()).get(&host).filter(|(at, _)| at.elapsed() < A_DAY).map(|(_, txt)| txt.clone());
+    let txt = match known {
+        Some(txt) => txt,
+        None => {
+            let txt = rules_in(get(&url.join("/robots.txt").map_err(silent)?, 1 << 20, ""))?;
+            rules.lock().unwrap_or_else(|e| e.into_inner()).insert(host, (Instant::now(), txt.clone()));
+            txt
+        }
+    };
     let path = url.query().map_or_else(|| url.path().to_string(), |q| format!("{}?{q}", url.path()));
-    page::robots_allow(&txt, &path)
+    if page::robots_allow(&txt, &path) { Ok(()) } else { Err(closed()) }
 }
 
 /// The address as the app may visit it, without the part for the browser.
@@ -145,12 +159,10 @@ pub fn html(url: &str) -> Result<(Url, String), Read> {
         return read.clone().map(|html| (Url::parse(url).unwrap(), html));
     }
     let url = address(url).ok_or_else(|| silent(tr("races_only_public_https_pages")))?;
-    if !allowed(&url) {
-        return Err(silent(tr("races_the_site_closes_it_to_programs")));
-    }
+    allowed(&url)?;
     let (at, bytes) = get(&url, MAX_PAGE, "html")?;
-    if at.domain() != url.domain() && !allowed(&at) {
-        return Err(silent(tr("races_the_site_closes_it_to_programs")));
+    if at.domain() != url.domain() {
+        allowed(&at)?;
     }
     let html = String::from_utf8_lossy(&bytes);
     // An old encoding: "vyprodáno" wouldn't be found in it.
@@ -190,8 +202,10 @@ pub fn page(url: &str, again: bool) -> (String, Read) {
 fn in_full(mut page: Page, at: &Url) -> Page {
     // Without what a visit adds to it.
     page.at = at.as_str().split('?').next().unwrap_or_default().to_string();
+    // RACE RESULT draws its form with a program, but its data offers an entry while one can enter.
+    let over = at.domain().is_some_and(|d| d.starts_with("my") && d.ends_with(".raceresult.com")) && !page.sells;
     // A Google form that takes no more entries says so in the visitor's language, and here in all.
-    if at.path().ends_with("/closedform") {
+    if over || at.path().ends_with("/closedform") {
         page.text += "\n[data: registration closed]";
     }
     let full = |to: &str| at.join(to.trim()).ok().and_then(|to| address(to.as_str()));
@@ -227,17 +241,24 @@ pub(crate) mod tests {
     /// The same for what is read as HTML: the calendar.
     pub static HTML: std::sync::LazyLock<Mutex<HashMap<String, Result<String, Read>>>> = std::sync::LazyLock::new(Default::default);
 
-    /// What the map knows in tests: two towns near each other and one far away. About "Offline" it gives no answer.
+    /// What the map knows in tests: two towns near each other, two far away, two of one name and a country. About "Offline" it gives no answer.
     pub fn map(url: &str) -> Result<serde_json::Value, String> {
         let name = url.split("&name=").nth(1).unwrap();
-        let (lat, lon, country) = match name {
-            "Praha" => (50.088, 14.4208, "Czechia"),
-            "Nymburk" => (50.1861, 15.0417, "Czechia"),
-            "Madrid" => (40.4165, -3.7026, "Spain"),
+        let (lat, lon, country, code, kind) = match name {
+            "Praha" => (50.088, 14.4208, "Czechia", "CZ", "PPLC"),
+            "Nymburk" => (50.1861, 15.0417, "Czechia", "CZ", "PPL"),
+            "Madrid" => (40.4165, -3.7026, "Spain", "ES", "PPLC"),
+            "Wien" => (48.2085, 16.3721, "Österreich", "AT", "PPLC"),
+            "Austria" => (47.3333, 13.3333, "Austria", "AT", "PCLI"),
+            "Dvur%2DKralove" => return Ok(serde_json::json!({ "results": [{ "id": 7, "name": "Dvur-Kralove", "latitude": 50.4, "longitude": 15.8, "feature_code": "PPL" }] })),
+            "Jesenice" => {
+                let town = |id: u32, region: &str, lat: f64, lon: f64, people: u32| serde_json::json!({ "id": id, "name": name, "admin1": region, "country": "Czechia", "country_code": "CZ", "latitude": lat, "longitude": lon, "population": people, "feature_code": "PPL" });
+                return Ok(serde_json::json!({ "results": [town(1, "Praha", 49.968, 14.5135, 9000), town(2, "Plzeň", 49.5, 13.4, 1700)] }));
+            }
             "Offline" => return Err("timed out".into()),
             _ => return Ok(serde_json::json!({})),
         };
-        Ok(serde_json::json!({ "results": [{ "name": name, "country": country, "country_code": &country[..2], "latitude": lat, "longitude": lon, "feature_code": "PPL" }] }))
+        Ok(serde_json::json!({ "results": [{ "id": name.len(), "name": name, "country": country, "country_code": code, "latitude": lat, "longitude": lon, "feature_code": kind }] }))
     }
 
     #[test]
@@ -259,10 +280,22 @@ pub(crate) mod tests {
         assert_eq!(address("http://www.beh.cz/a?b#c").unwrap().as_str(), "https://www.beh.cz/a?b");
         // Their terms say no: nothing is asked of them at all.
         for closed in ["https://www.nazavody.cz/zavod/1", "https://finishers.com/"] {
-            assert!(!allowed(&address(closed).unwrap()), "{closed}");
+            assert!(allowed(&address(closed).unwrap()).is_err(), "{closed}");
         }
         // A name that leads home: most systems know this one.
         assert!(matches!(html("https://localhost.localdomain/").unwrap_err(), Read::Silent(_)));
+    }
+
+    #[test]
+    fn a_site_whose_rules_dont_come_is_left_alone() {
+        let here = Url::parse("https://www.beh.cz/robots.txt").unwrap();
+        assert_eq!(rules_in(Ok((here, b"User-agent: *".to_vec()))), Ok("User-agent: *".into()));
+        for none in [Read::Gone, silent("HTTP 403")] {
+            assert_eq!(rules_in(Err(none)), Ok(String::new()));
+        }
+        for unknown in ["HTTP 429", "HTTP 503", "error sending request"] {
+            assert_eq!(rules_in(Err(silent(unknown))), Err(silent(unknown)));
+        }
     }
 
     #[test]
@@ -278,6 +311,19 @@ pub(crate) mod tests {
         let form = |at: &str| Read::Page(in_full(page::read("<p>このフォームは回答の受け付けを終了しました</p>"), &Url::parse(at).unwrap()));
         assert!(form("https://docs.google.com/forms/d/e/1/closedform").page().is_some_and(|p| !clockmanage_core::races::closed(&p.text).is_empty()));
         assert!(form("https://docs.google.com/forms/d/e/1/viewform").page().is_none());
+    }
+
+    #[test]
+    fn a_race_result_form_says_in_its_data_whether_one_can_enter() {
+        let form = |at: &str, offers: &str| {
+            let data = format!("<script type=\"application/ld+json\">{{\"@type\": \"SportsEvent\", \"name\": \"Lauf\", \"startDate\": \"2027-05-15\", \"offers\": {offers}}}</script>");
+            let Read::Page(page) = Read::Page(in_full(page::read(&data), &Url::parse(at).unwrap())) else { panic!() };
+            clockmanage_core::races::closed(&page.text).len()
+        };
+        let open = "{\"availability\": \"https://schema.org/InStock\"}";
+        for (at, offers, closed) in [("https://my.raceresult.com/1/registration", open, 0), ("https://my2.raceresult.com/1/registration", "null", 1), ("https://my.raceresult.com/1/registration", "null", 1), ("https://www.beh.cz/", "null", 0), ("https://www.raceresult.com/", "null", 0)] {
+            assert_eq!(form(at, offers), closed, "{at} {offers}");
+        }
     }
 
     #[test]

@@ -8,19 +8,21 @@
 //! step). Then the app reads the same pages again and again, without the agent: once the proof, the
 //! day or the distance is gone or there is one such word more, the race is gone too
 //! ([`Race::check`]), and one that wasn't checked for a day and a half doesn't show
-//! ([`Race::shown`]). What can't be known doesn't show.
+//! ([`Race::shown`]). No list of words is complete, so a race also goes when any new sentence about
+//! entries stands there, until the agent has read it. What can't be known doesn't show.
 //!
 //! Pure: the app fetches the pages (`backend/src/web.rs`) and keeps the races (`backend/src/coach.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::OnceLock;
 
-use chrono::{Datelike, Duration, NaiveDate};
-use serde::{Deserialize, Serialize};
+use chrono::{Datelike, Duration, Months, NaiveDate};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use crate::clock::{Ts, MIN};
-use crate::geo::Point;
+use crate::geo::{self, Point};
 use crate::i18n::tr;
 use crate::page::{fold, Folded, Page, HIDDEN, SHOWN};
 use crate::tr;
@@ -95,31 +97,33 @@ pub fn names_a_distance(html: &str) -> bool {
 /// Words that say nobody can enter, or not everybody, or not yet. Seen on the sites of races, or
 /// what their languages say; compared without accents and signs ([`fold`]). Parts of words on
 /// purpose: endings differ, and pages glue words together. One with a space after it is whole.
-const CLOSED: [&str; 27] = [
-    "sold out|soldout|out of stock|fully booked|fully subscribed|oversubscribed|now full|is full|are full|race full|event full|marathon full|km full|k full|registration full|entries full|no places left|no spots left|no more places|unavailable|not accepting|no more spots|no more tickets|no more bibs|no more entries|no longer available|no longer possible|no longer accept|no longer taking|no longer open|0 remaining places|0 places left|0 spots left|0 spots remaining|has been reached|limit reached|capacity reached|reached capacity|reached its|reached the limit|reached the maximum|at capacity|full capacity|marathon closed|km closed|k closed|no entries available|no places available|no spots available|no tickets available|none available",
-    "waiting list|waitlist|wait list|ballot|lottery|has been drawn|charity places|charity entries|registration code|with code|resale|cancelled|canceled|postponed",
-    "not yet open|not open yet|is not open|are not open|isn't open|aren't open|opens on|open on|opening soon|coming soon|registration opens|entries open on|will open|in preparation",
-    "vyprodán|vyprodan|naplněn|vyčerpán|kapacita je pln|není dostupný žádný|žádný dostupný|ukončeno|uzavřeno|obsazeno|plně obsazen|kapacita obsazen|nejsou volná míst|žádná volná míst|čekací listin|náhradníc|losování|zrušen|s kódem|není spuštěn|není otevřen|neotevřen|nespuštěn|nezahájen|neprobíh|registrace bude|registrace začne|registrace se připravuje",
-    "vypredan|naplnen|vyčerpan|obsadené|čakac|registrácia sa pripravuje|registrácia bude",
-    "ausverkauft|ausgebucht|ausgeschöpft|vergriffen|keine startplätze|keine plätze|keine freien|warteliste|limit erreicht|limit ist|teilnehmerlimit|startplatzbörse|verlosung|losverfahren|auslosung|abgesagt|verschoben|keine anmeldung|anmeldung nicht möglich|derzeit nicht möglich|anmeldung startet|anmeldung öffnet|anmeldestart",
-    "est complet|sont complet|course complète|épreuve complète|affiche complet|marathon complet|plus de dossard|plus de place|plus aucun|épuisé|liste d'attente|tirage au sort|seconde chance|annulé|reporté |reportée |reportés |reportées |ouverture des inscriptions",
-    "agotad|agotar los|no quedan|no hay plazas|no hay dorsales|sin plazas|lista de espera|completo el cupo|plazas completas|sorteo|cancelad|aplazad|apertura de inscripciones",
-    "esaurit|lista d'attesa|sorteggio|annullat|rinviat|apertura iscrizioni",
-    "esgotad|adiad",
-    "uitverkocht|volgeboekt|volzet|wachtlijst|loting|afgelast",
-    "wyczerpan|lista rezerwowa|lista oczekujących|brak miejsc|brak wolnych|nie ma miejsc|limit miejsc został|limit uczestników został|wyprzedan|losowani|odwołan|zapisy ruszą|zapisy wystartują|start zapisów",
-    "betelt|várólista|létszámot|elkelt|telt ház|sorsolás|elmarad",
-    "epuizat|listă de așteptare|lista de așteptare|anulat",
-    "slutsål|fullbokat|fulltecknat|kölista|väntelista|lottning|inställt",
-    "udsolgt|venteliste|lodtrækning|aflyst",
-    "utsolgt|fulltegnet|avlyst|loddtrekning",
-    "loppuunmyyty|täynnä|jonotuslista|peruttu|peruutettu",
+const CLOSED: [&str; 28] = [
+    "sold out|soldout|out of stock|fully booked|fully subscribed|oversubscribed|now full|is full|are full|race full|event full|marathon full|km full|k full|registration full|entries full|no places left|no spots left|no more places|unavailable|not accepting|no more spots|no more tickets|no more bibs|no more entries|no longer available|no longer possible|no longer accept|no longer being|no longer taking|no longer open|no remaining|not available|has been reached|limit reached|capacity reached|reached capacity|reached its|reached the limit|reached the maximum|at capacity|full capacity|marathon closed|km closed|k closed|no entries available|no places available|no spots available|no tickets available|none available|been sold|tickets sold|sales ended|sales have ended|sales closed|deadline has passed|not take place|not be held|called off",
+    // How many are left.
+    "0 remaining|0 places|0 spots|0 slots|0 bibs|left 0 |remaining 0 |0 míst|0 volných|míst 0 |místa 0 |0 voľných|miest 0 |0 freie|0 plätze|0 startpl|plätze 0 |plätze frei 0 |0 dossard|0 places|restantes 0 |restants 0 |disponibles 0 |0 plazas|0 dorsal|plazas 0 |0 posti|0 pettoral|posti 0 |disponibili 0 |0 vagas|vagas 0 |0 plaatsen|plaatsen 0 |0 miejsc|0 wolnych|miejsc 0 |0 hely|helyek száma 0 |0 platser|kvar 0 |0 ledige|pladser 0 |plasser 0 |0 мест|мест 0 |0 слотов|слотов 0 |осталось 0 |0 місць|місць 0 ",
+    "waiting list|waitlist|wait list|reserve list|ballot|lottery|has been drawn|charity places|charity entries|registration code|with code|resale|cancelled|canceled|postponed",
+    "not yet open|not open yet|is not open|are not open|isn't open|aren't open|opens on|opens in|open on|opens soon|open soon|opening soon|coming soon|registration opens|entries open on|will open|in preparation",
+    "vyprodán|vyprodan|naplněn|vyčerpán|kapacita je pln|není dostupný žádný|žádný dostupný|nedostupn|zaplněn|žádné volné|bez volných|ukončeno|uzavřeno|obsazeno|plně obsazen|kapacita obsazen|nejsou volná míst|žádná volná míst|čekací listin|náhradníc|náhradníků|seznam náhradník|losování|zrušen|nekoná|neuskuteční|je odložen|byl odložen|odložen na|s kódem|není spuštěn|není otevřen|neotevřen|nespuštěn|nezahájen|neprobíh|registrace bude|registrace začne|registrace se připravuje",
+    "vypredan|naplnen|vyčerpan|obsadené|zaplnen|neuskutoční|čakac|registrácia sa pripravuje|registrácia bude",
+    "ausverkauft|ausgebucht|ausgeschöpft|vergriffen|keine startplätze|keine startnummern|keine plätze|keine freien|nicht verfügbar|warteliste|nachrück|limit erreicht|limit ist|teilnehmerlimit|startplatzbörse|verlosung|losverfahren|auslosung|abgesagt|fällt aus|nicht statt|verschoben|keine anmeldung|anmeldung nicht möglich|derzeit nicht möglich|anmeldung startet|anmeldung öffnet|anmeldestart",
+    "est complet|sont complet|course complète|épreuve complète|affiche complet|marathon complet|plus de dossard|plus de place|plus aucun|aucun dossard|aucune place|indisponib|épuisé|liste d'attente|tirage au sort|seconde chance|annulé|aura pas lieu|reporté |reportée |reportés |reportées |ouverture des inscriptions",
+    "agotad|agotar los|no quedan|no hay plazas|no hay dorsales|sin plazas|sin dorsales|no disponib|lista de espera|completo el cupo|plazas completas|sorteo|cancelad|aplazad|apertura de inscripciones",
+    "esaurit|nessun pettorale|nessun posto|non disponib|lista d'attesa|lista di attesa|sorteggio|annullat|rinviat|apertura iscrizioni",
+    "esgotad|sem vagas|indisponív|adiad",
+    "uitverkocht|volgeboekt|volzet|is vol |zit vol |niet beschikbaar|geen startbewij|wachtlijst|reservelij|loting|afgelast",
+    "wyczerpan|lista rezerwowa|listę rezerwow|liście rezerwow|lista oczekujących|brak miejsc|brak wolnych|nie ma miejsc|limit miejsc został|limit uczestników został|wyprzedan|koniec zapisów|losowani|odwołan|nie odbędzie|zapisy ruszą|zapisy wystartują|start zapisów",
+    "betelt|megtelt|nincs szabad|várólista|létszámot|elkelt|telt ház|sorsolás|elmarad",
+    "epuizat|nu mai sunt|listă de așteptare|lista de așteptare|anulat",
+    "slutsål|fullboka|fullteckna|inga platser|kölista|väntelista|lottning|inställt",
+    "udsolgt|ingen ledige|venteliste|lodtrækning|aflyst",
+    "utsolgt|fulltegn|ingen plasser|avlyst|loddtrekning",
+    "loppuunmyy|täynnä|jonotuslista|peruttu|peruutettu",
     "välja müüdud|izpārdot|išparduot",
-    "razprodan|rasprodan|lista čekanja|čakalna lista|popunjen|otkazan",
-    "εξαντλ|λίστα αναμονής|ακυρώθηκε",
+    "razprodan|rasprodan|lista čekanja|listu čekanja|čakalna lista|popunjen|zapolnjen|zaseden|otkazan",
+    "εξαντλ|συμπληρώθηκ|λίστα αναμονής|ακυρώθηκε",
     "tükendi|kontenjan dol|bekleme listesi",
-    "распродан|мест нет|мест больше нет|нет мест|нет свободных мест|лист ожидания|лимит участников|лимит исчерпан|лотере|жеребьёвк|отменён|отменен|перенесён|перенесен|регистрация откроется|открытие регистрации",
-    "розпродан|місць немає|немає місць|лист очікування|скасован",
+    "распродан|недоступ|солд аут|солдаут|слотов нет|слотов больше нет|нет слотов|билетов нет|мест нет|мест больше нет|нет мест|нет свободных мест|лист ожидания|лимит участников|лимит исчерпан|лотере|жеребьёвк|отменён|отменен|перенесён|перенесен|отложен|не состоится|регистрация откроется|открытие регистрации",
+    "розпродан|слотів немає|немає слотів|місць немає|немає місць|лист очікування|скасован",
     "разпродаден|списък на чакащите",
     "完売|受付終了|締め切り|締切|満員|定員に達し|抽選",
     "售罄|报名截止|報名截止|额满|額滿|名额已满|抽签|抽籤|매진|마감|대기자|אזל|ההרשמה נסגרה|نفدت|أغلق التسجيل",
@@ -127,22 +131,23 @@ const CLOSED: [&str; 27] = [
 
 /// Words that say it together, one of each side in a line: "Registration for the 10 km is now
 /// closed". Alone the second ones are about roads, offices and lists of results.
-const CLOSED_TO: [[&str; 2]; 23] = [
+const CLOSED_TO: [[&str; 2]; 24] = [
     ["registration|entry|entries|sign up|signup|booking|application", "closed|ended|finished|suspended|paused"],
     ["places|spots|slots|bibs|entries|tickets", "gone |been taken|all taken|been allocated|been filled|are filled"],
-    ["registrac|přihláš|přihlás|volná míst|volných míst|voľn", "není možn|nelze se|ukončena|ukončeny|ukončené|uzavřena|uzavřeny|uzavřené|uzavret|uzatvoren|skončil|pozastaven|zastavil|již není|již nejsou|již nelze|už není|už nejsou|už nelze|už nie|zavřen|nepřijím"],
-    ["míst|kapacit", "obsazen|došl|naplněn"],
-    ["anmeldung|meldeportal|meldeschluss|meldefrist|startpl|plätze|registrierung", "geschlossen|beendet|nicht mehr möglich|nicht mehr verfügbar|abgelaufen|vorbei|vergeben|erreicht"],
-    ["inscription|dossard", "closes|fermée|terminée|clôturée|suspendue|plus possible|plus disponible|vendus|attribués"],
+    ["registr|přihláš|přihlás|volná míst|volných míst|voľn", "není možn|nelze se|ukončena|ukončeny|ukončené|ukončen |uzavřena|uzavřeny|uzavřené|uzavřen |vypršel|uzavret|uzatvoren|skončil|pozastaven|zastavil|již není|již nejsou|již nelze|už není|už nejsou|už nelze|už nie|zavřen|nepřijím"],
+    ["míst|kapacit|limit", "obsazen|došl|naplněn|plná |plný |plné |jsou pln"],
+    ["marat|halb|km|závod|registr", "geschlossen |plno "],
+    ["anmeldung|meldeportal|meldeschluss|meldefrist|startpl|plätze|registrierung|kontingent", "belegt|erschöpft|besetzt|geschlossen|beendet|nicht mehr möglich|nicht mehr verfügbar|abgelaufen|vorbei|vergeben|erreicht"],
+    ["inscription|dossard|places", "prises |closes|fermée|terminée|clôturée|suspendue|plus possible|plus disponible|vendus|attribués"],
     ["marathon|semi|km|course|épreuve|inscription|dossard", "complet |complets |complète |complètes "],
-    ["inscripcion|plazas|dorsal", "cerrad|finalizad|terminad|suspendid|cubiert|completad"],
+    ["inscripcion|plazas|dorsal", "cerrad|finalizad|terminad|suspendid|cubiert|completad|ocupad"],
     ["cupo|aforo|plazas|dorsales", "completo |completos |completas |lleno "],
-    ["iscrizion|pettoral|posti", "chiuse|chiusa|terminat|conclus|sospes|finit|non è più|non sono più"],
+    ["iscrizion|pettoral|posti", "chiuse|chiusa|vendut|assegnat|terminat|conclus|sospes|finit|non è più|non sono più"],
     ["inscriç|vagas", "encerrad|fechad|terminad|suspens|preenchid"],
     ["inschrij|startbewij", "gesloten|beëindigd|niet meer|niet langer"],
     ["zapis|rejestrac|pakiet", "zakończone|zakończona|zakończyły|zamknięt|wstrzyman"],
     ["miejsc|pakiet", "zajęte|skończył|rozdysponowan"],
-    ["nevez|regisztr", "lezárt|lezárult|véget ért|befejeződött"],
+    ["nevez|regisztr", "lezár|lejárt|véget ért|befejeződött"],
     ["înscrier", "închis|încheiat|suspendat"],
     ["anmäl|tilmeld|påmeld", "stängd|stängt|avslutad|lukket|afsluttet|stengt|avsluttet"],
     ["ilmoittautum|registreerim", "päättyn|suljett|sulkeutun|suletud|lõppenud"],
@@ -150,7 +155,7 @@ const CLOSED_TO: [[&str; 2]; 23] = [
     ["εγγραφ", "έκλεισ|κλείσει|κλειστ|ολοκληρώθηκ|έληξ"],
     ["kayıt|başvur", "kapand|kapanmış|kapalı|sona erdi|sona ermiş"],
     ["регистрац|слот|заявок|реєстрац", "закрыта|закрыто|закрыты|завершен|окончен|закончил|приостановлен|прекращен|закрит|закінчил|призупинен|затворен|приключи"],
-    ["мест|слот|билет", "не осталось|проданы|закончились|разобран|раскуплен"],
+    ["мест|слот|билет", "заняты|не осталось|проданы|закончились|разобран|раскуплен"],
 ];
 
 /// Words of a sentence or a button about entering a race.
@@ -170,9 +175,9 @@ const ENTRY: [&str; 9] = [
 /// place is gone.
 const SAYS_OPEN: [&str; 7] = [
     "open|available|places left|spots left|remaining|on sale",
-    "otevřen|otvoren|otevřel|spust|zahájen|volných míst|volná míst|voľných miest|probíhá|prebieha|běží|je možn|jsou možn|sú možn",
-    "öffnet|offen|frei|verfügbar|möglich|plätze|läuft|ouvert|disponib|abiert|quedan|apert|abert|disponí|geopend|beschikbaar",
-    "otwart|trwają|wolnych miejsc|ruszyły|wystartowały|megnyí|elindult|nyitva|deschis",
+    "otevřen|otvoren|otevřel|otvoril|spust|zahájen|zahájil|volných míst|volná míst|voľných miest|probíhá|prebieha|běží|je možn|jsou možn|sú možn",
+    "öffnet|offen|gestartet|frei |freie|freigeschaltet|freigegeben|verfügbar|möglich|plätze|läuft|ouvert|disponib|abiert|quedan|apert|abert|disponí|geopend|beschikbaar",
+    "otwart|uruchomi|trwają|wolnych miejsc|ruszyły|wystartowały|megnyí|elindult|nyitva|deschis",
     "öppen|öppn|åben|åbn|åpen|åpn|auki|avoin|käynniss|avattu|avatud|atvērt|atidaryt|vyksta|odprt|u toku|traju|ανοιχτ|ανοικτ|άνοιξ|açık|açıldı|başladı",
     "открыт|идёт|доступн|осталось|свободн|відкрит|триває|залишилос|вільн|отворен",
     "受付中|募集中|开放|正在报名|報名中|접수 중|접수중|פתוח|مفتوح",
@@ -190,12 +195,22 @@ fn list(of: &'static OnceLock<Vec<String>>, groups: &[&str]) -> &'static [String
 }
 
 fn has(folded: &str, words: &[String]) -> bool {
-    words.iter().any(|w| folded.contains(w.as_str()))
+    let text = format!("{folded} ");
+    words.iter().any(|w| text.contains(w.as_str()))
+}
+
+/// Where words stand in a folded text: one with a space after it is whole there, and "0 places"
+/// isn't in "100 places".
+fn places(text: &str, words: &[String]) -> Vec<(usize, usize)> {
+    let sign = |at: usize| text.as_bytes().get(at).copied();
+    let whole = |from: usize, to: usize| !(sign(from).is_some_and(|c| c.is_ascii_digit()) && from > 0 && sign(from - 1).is_some_and(|c| c.is_ascii_digit())) && sign(to).is_none_or(|c| c == b' ');
+    let all = words.iter().flat_map(|w| text.match_indices(w.trim_end()).map(move |(at, found)| (at, at + found.len(), w.ends_with(' '))));
+    all.filter(|(from, to, ends)| whole(*from, if *ends { *to } else { text.len() })).map(|(from, to, _)| (from, to)).collect()
 }
 
 fn about_entries(folded: &str) -> bool {
     static WORDS: OnceLock<Vec<String>> = OnceLock::new();
-    has(&format!("{folded} "), list(&WORDS, &ENTRY))
+    has(folded, list(&WORDS, &ENTRY))
 }
 
 fn open_words() -> &'static [String] {
@@ -207,29 +222,90 @@ fn says_open(folded: &str) -> bool {
     has(folded, open_words())
 }
 
-/// "Entries are not open", "only with a code", "a change is possible until then": what says "no",
-/// "only" or something else in the languages of Europe, whole words.
-fn denies(folded: &str) -> bool {
+/// "Entries are not open", "only with a code", "a change is possible until then", "open until the
+/// limit is reached", "will be open soon": a sentence that says "no", "only", "later", something
+/// else or a condition in the languages of Europe, whole words. `name`: of the race, a charity run
+/// may be called so.
+fn denies(sentence: &str, name: &str) -> bool {
     const NO: &str = "not|no|isn t|aren t|can t|won t|cannot|never|nicht|kein|keine|keinen|není|nejsou|nebyla|nebyly|nebude|nebudou|nelze|nie|ne|nije|nisu|pas|non|niet|geen|inte|ikke|ej|ei|nem|nincs|nincsenek|δεν|не|нет|нельзя|немає|ні|değil|não|nav|nera|nu este|nu sunt|nu mai|nu se|\
+        aucun|aucune|nessun|nessuna|ningún|ninguna|nenhum|nenhuma|žádné|žádná|žiadne|žiadna|żadnych|ingen|inga|\
         only|nur|pouze|jen|jenom|len|iba|tylko|wyłącznie|seulement|uniquement|solo|solamente|soltanto|alleen|endast|kun|csak|doar|numai|samo|только|лише|тільки|\
-        as possible|wie möglich|přeregistrace|přeregistraci|změna|změny|změnu|zmena|zmeny|převod|ummeldung|umschreibung";
-    let text = format!(" {folded} ");
-    NO.split('|').any(|no| text.contains(&format!(" {} ", fold(no))))
+        as possible|wie möglich|přeregistrace|přeregistraci|změna|změny|změnu|zmena|zmeny|převod|ummeldung|umschreibung|\
+        code|codes|kód|kódem|kod|kodem|código|codice|access code|zugangscode|invitation|einladung|members|mitglieder|charity|tour operator|tour operators|reiseveranstalter|draw|ballot|lottery|sorteio|sorteo|sorteggio|burza|burzu|tauschbörse|bourse|transfer|transfers|resale|interest|virtual|virtuell|virtuální|\
+        pre registration|preregistration|on site|on the day|na místě|na mieste|vor ort|sur place|na miejscu|на месте|на місці|\
+        is reached|are reached|until the limit|until capacity|until full|while|as long as|subject to|solange|solang|erreichen|erreichung|vorbehaltlich|tant que|dans la limite|hasta completar|hasta agotar|hasta alcanzar|mientras|\
+        esaurimento|raggiungimento|finché|enquanto|até esgotar|zolang|maximum|dopóki|osiągnięcia|dokud|pokud|dokiaľ|pokiaľ|kým|så länge|så længe|så lenge|amíg|în limita|dok|dokler|исчерпания|заполнения|пока|поки|вичерпання";
+    const LATER: &str = "will|soon|shortly|next week|next month|bude|budou|budú|brzy|čoskoro|příští týden|příští měsíc|wird|werden|demnächst|bald|in kürze|nächste woche|seront|sera|bientôt|prochainement|saranno|sarà|presto|estarán|estará|pronto|próximamente|estarão|em breve|będą|będzie|zostaną|zostanie|wkrótce|binnenkort|\
+        snart|kommer|pian|varsti|greitai|uskoro|kmalu|va fi|vor fi|în curând|hamarosan|yakında|θα|σύντομα|скоро|будет|будут|откроется|буде|будуть|незабаром|spring|na jaře|frühjahr|printemps|primavera|wiosną|весной|навесні";
+    static WORDS: [OnceLock<Vec<String>>; 2] = [const { OnceLock::new() }; 2];
+    let [no, later] = [(&WORDS[0], NO), (&WORDS[1], LATER)].map(|(of, words)| of.get_or_init(|| words.split('|').map(|w| format!(" {} ", fold(w))).collect::<Vec<_>>()));
+    let says = |text: &str, words: &[String]| { let text = unnamed(text, name); words.iter().any(|w| text.contains(w.as_str())) };
+    // "Entries for the race, which will be on 5 June, are open": what comes later counts only in the
+    // part that says "open".
+    let open = |part: &&str| says_open(&fold(part));
+    let parts = || sentence.split([',', ';', '(', ')', '–', '—']);
+    says(sentence, no) || parts().filter(|part| open(part) || !parts().any(|part| open(&part))).any(|part| says(part, later))
+}
+
+/// The folded words of a text without the name of the race, with a space on both ends: "the 23rd
+/// Prague Marathon" says nothing of the marathon.
+fn unnamed(text: &str, name: &str) -> String {
+    let name = fold(name);
+    format!(" {} ", fold(text)).replace(&format!(" {} ", name.trim_matches(|c: char| c.is_ascii_digit() || c == ' ')), " ")
 }
 
 /// Every place in a text that says "open", with the words next to it.
 fn open_places(text: &str) -> BTreeSet<String> {
     let f = Folded::new(text);
-    open_words().iter().flat_map(|w| f.text.match_indices(w.as_str())).map(|(at, w)| f.text[f.before(at, 1)..f.after(at + w.len(), 1)].to_string()).collect()
+    places(&f.text, open_words()).into_iter().map(|(from, to)| f.text[f.before(from, 1)..f.after(to, 1)].to_string()).collect()
+}
+
+/// Where the sentences of a text stand: its lines, cut after each full stop that ends a sentence, as
+/// the one in "18. ročník" doesn't and the one after "(23:59)" does.
+fn sentences(text: &str) -> Vec<Range<usize>> {
+    let (mut all, mut from) = (vec![], 0);
+    for (i, c) in text.char_indices() {
+        let to = i + c.len_utf8();
+        let ends = || {
+            let (word, mut next) = (text[..i].chars().rev().take_while(|c| c.is_alphanumeric()).count(), text[to..].chars());
+            (c != '.' || word > 3 || text[..i].ends_with([')', ']', '"', '“', '”', '»'])) && next.next().is_some_and(char::is_whitespace) && next.find(|c| !c.is_whitespace()).is_some_and(|c| !c.is_lowercase() && !c.is_numeric())
+        };
+        if c == '\n' || matches!(c, '.' | '!' | '?') && ends() {
+            all.push(from..to);
+            from = to;
+        }
+    }
+    all.push(from..text.len());
+    all
+}
+
+/// The sentences of a text as they are compared: folded, without numbers.
+fn told(text: &str) -> Vec<String> {
+    sentences(text).into_iter().map(|at| without_numbers(&fold(&text[at]))).filter(|s| !s.is_empty()).collect()
+}
+
+/// The whole sentences in which a quote stands, at every place: "Entries are open" may go on "to
+/// members only".
+fn quoted(text: &str, quote: &str) -> Vec<String> {
+    let (f, said, all) = (Folded::new(text), fold(quote), sentences(text));
+    let sentence = |at: usize| all.iter().find(|s| s.contains(&at)).cloned().unwrap_or(0..text.len());
+    let gap = |at: usize| f.text.as_bytes().get(at).is_none_or(|c| *c == b' ');
+    f.text
+        .match_indices(&said)
+        .map(|(at, _)| (at, at + said.len()))
+        .filter(|(from, to)| (*from == 0 || gap(from - 1)) && gap(*to))
+        .map(|(from, to)| text[sentence(f.place(text, from, to).start).start..sentence(f.place(text, to - 1, to).start).end].trim().to_string())
+        .collect()
 }
 
 /// A place on a page that says entries are closed, or may say so.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Closed {
     /// The same as long as the words right around it are the same, and whether a browser shows them.
-    /// Numbers don't count, unless they are a distance or a year: how many places are left changes
-    /// every day. Where those words stand more than once on a page, more of them count; what still
-    /// is the same gets a number ("1ab757-2").
+    /// Numbers farther away don't count, unless they are a distance or a year: how many places are
+    /// left changes every day, but "wave 2 is full" isn't "wave 1 is full". Where those words stand
+    /// more than once on a page, more of them count; what still is the same gets a number
+    /// ("1ab757-2").
     pub id: String,
     /// What stands there.
     pub words: String,
@@ -240,17 +316,10 @@ pub fn closed(text: &str) -> Vec<Closed> {
     static WORDS: OnceLock<Vec<String>> = OnceLock::new();
     static PAIRS: [[OnceLock<Vec<String>>; 2]; CLOSED_TO.len()] = [const { [const { OnceLock::new() }; 2] }; CLOSED_TO.len()];
     let f = Folded::new(text);
-    let sign = |at: usize| f.text.as_bytes().get(at).copied();
-    // "100 places left" isn't "0 places left".
-    let whole = |from: usize, to: usize| !(sign(from).is_some_and(|c| c.is_ascii_digit()) && from > 0 && sign(from - 1).is_some_and(|c| c.is_ascii_digit())) && sign(to).is_none_or(|c| c == b' ');
-    let places = |words: &[String]| {
-        let all = words.iter().flat_map(|w| f.text.match_indices(w.trim_end()).map(move |(at, found)| (at, at + found.len(), w.ends_with(' '))));
-        all.filter(|(from, to, ends)| if *ends { whole(*from, *to) } else { whole(*from, f.text.len()) }).map(|(from, to, _)| (from, to)).collect::<Vec<_>>()
-    };
-    let mut spans = places(list(&WORDS, &CLOSED));
+    let mut spans = places(&f.text, list(&WORDS, &CLOSED));
     for (words, of) in CLOSED_TO.iter().zip(&PAIRS) {
-        let over = places(list(&of[1], &words[1..]));
-        let entering = if over.is_empty() { vec![] } else { places(list(&of[0], &words[..1])) };
+        let over = places(&f.text, list(&of[1], &words[1..]));
+        let entering = if over.is_empty() { vec![] } else { places(&f.text, list(&of[0], &words[..1])) };
         for (o, e) in over.iter().flat_map(|o| entering.iter().map(move |e| (o, e))) {
             let (from, to) = (o.0.min(e.0), o.1.max(e.1));
             // A heading and the label next to it, or one line.
@@ -266,7 +335,11 @@ pub fn closed(text: &str) -> Vec<Closed> {
     // one place.
     spans.dedup_by(|next, last| next.0 <= last.1 + 1 && { last.1 = last.1.max(next.1); true });
     let hidden = |from: usize, to: usize| text[..f.place(text, from, to).start].rfind([HIDDEN, SHOWN]).is_some_and(|i| text[i..].starts_with(HIDDEN));
-    let id = |from: usize, to: usize, before: usize, after: usize| hash(&format!("{}{}", without_numbers(&f.text[f.before(from, before)..f.after(to, after)]), if hidden(from, to) { " hidden" } else { "" })) & 0xff_ffff;
+    let id = |from: usize, to: usize, before: usize, after: usize| {
+        let (near, hides) = (f.before(from, 2), if hidden(from, to) { " hidden" } else { "" });
+        let (before, after) = (without_numbers(&f.text[f.before(from, before)..near]), without_numbers(&f.text[to..f.after(to, after)]));
+        hash(&format!("{before} {} {after}{hides}", &f.text[near..to])) & 0xff_ffff
+    };
     let mut alike: HashMap<u32, usize> = HashMap::new();
     for (from, to) in &spans {
         *alike.entry(id(*from, *to, 8, 4)).or_default() += 1;
@@ -287,11 +360,12 @@ fn is_year(word: &str) -> bool {
     word.len() == 4 && word.starts_with("20") && word.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Folded words with only the numbers of distances ("10 km", "21 1 km") and years.
+/// Folded words with only the numbers of distances ("10 km", "21 1 km"), years and a 0: that many
+/// places may be left.
 fn without_numbers(folded: &str) -> String {
     let number = |w: &&&str| w.starts_with(|c: char| c.is_numeric());
     let words: Vec<&str> = folded.split(' ').collect();
-    let keep = |i: usize| !number(&&words[i]) || is_year(words[i]) || words[i..].iter().find(|w| !number(w)).is_some_and(|unit| ["km", "k", "км", "m", "м", "mi", "mile", "miles"].contains(unit));
+    let keep = |i: usize| !number(&&words[i]) || is_year(words[i]) || words[i] == "0" || words[i..].iter().find(|w| !number(w)).is_some_and(|unit| ["km", "k", "км", "m", "м", "mi", "mile", "miles"].contains(unit));
     (0..words.len()).filter(|i| keep(*i)).map(|i| words[i]).collect::<Vec<_>>().join(" ")
 }
 
@@ -347,46 +421,77 @@ fn names_year(page: &Page, date: NaiveDate) -> bool {
     named(&page.title) || named(&page.shown())
 }
 
-/// The days a quote names, each with whether it says "until". One without its year is the last one
-/// before the race.
-fn days(quote: &str, race: NaiveDate) -> Vec<(NaiveDate, bool)> {
-    const UNTIL: [&str; 19] = ["until", "till", "til", "by", "before", "do", "bis", "jusqu", "hasta", "fino", "entro", "ate", "tot", "senast", "до", "kuni", "lidz", "iki", "μεχρι"];
-    let f = Folded::new(quote);
+/// The days a sentence names, each with whether it says "until"; a month without a day from its
+/// first day to its last. One without its year is the last one before the race.
+fn days(sentence: &str, race: NaiveDate) -> Vec<(NaiveDate, NaiveDate, bool)> {
+    const UNTIL: [&str; 35] = [
+        "until", "till", "til", "to", "by", "before", "through", "do", "bis", "jusqu", "au", "hasta", "al", "fino", "entro", "ate", "tot", "senast", "до", "kuni", "lidz", "iki", "μεχρι",
+        "closes", "ends", "deadline", "meldeschluss", "anmeldeschluss", "nennschluss", "uzaverka", "uzavirka", "konec", "koniec", "scadenza", "cierre",
+    ];
+    // A month alone stands behind one of these or before its year: "junior" begins like June.
+    const IN: [&str; 23] = ["in", "im", "v", "ve", "u", "w", "en", "em", "de", "da", "i", "в", "у", "ende", "anfang", "mitte", "konce", "koncem", "konca", "of", "early", "late", "fine"];
+    const SINCE: [&str; 16] = ["since", "from", "od", "ab", "seit", "dal", "dalla", "des", "depuis", "desde", "vanaf", "sinds", "fran", "с", "від", "απο"];
+    let f = Folded::new(sentence);
     let mut at = 0;
-    // Each word with the sign after it.
-    let words: Vec<(&str, char)> = f
+    // Each word with the signs after it.
+    let words: Vec<(&str, &str)> = f
         .text
         .split(' ')
         .map(|w| {
             at += w.len() + 1;
-            (w, quote[f.place(quote, at.saturating_sub(2), 0).start..].chars().nth(1).unwrap_or(' '))
+            (w, sentence[f.place(sentence, at.saturating_sub(2), at)].trim_start_matches(char::is_alphanumeric).trim())
         })
         .collect();
-    let number = |i: usize| words.get(i).filter(|w| w.0.len() <= 2).and_then(|w| w.0.parse::<u32>().ok());
-    let sign = |i: usize| words.get(i).is_some_and(|w| matches!(w.1, '.' | '/' | '-'));
+    let word = |i: usize| words.get(i).map_or(("", ""), |w| *w);
+    let number = |i: usize| Some(word(i).0).filter(|w| w.len() <= 2).and_then(|w| w.parse::<u32>().ok());
+    let sign = |i: usize| [".", "/", "-"].contains(&word(i).1);
     // From the end of the year: "listopad" is November in more countries than October.
-    let month = |i: usize| words.get(i).and_then(|w| (1..=12).rev().find(|m| is_month(w.0, *m)));
+    let month = |i: usize| (1..=12).rev().find(|m| is_month(word(i).0, *m));
     // "15th", "1er", "de".
-    let small = |i: usize| i + words.get(i).is_some_and(|w| ["st", "nd", "rd", "th", "er", "de", "di", "of", "ter", "го"].contains(&w.0)) as usize;
-    let year = |i: usize| words.get(small(i)).filter(|w| is_year(w.0)).and_then(|w| w.0.parse::<i32>().ok());
-    let mut found = vec![];
+    let small = |i: usize| i + ["st", "nd", "rd", "th", "er", "de", "di", "of", "ter", "го"].contains(&word(i).0) as usize;
+    // The year that may come next, and where it goes on.
+    let year = |i: usize| if is_year(word(small(i)).0) { (word(small(i)).0.parse::<i32>().ok(), small(i) + 1) } else { (None, i) };
+    let (mut found, mut done) = (vec![], 0);
     for i in 0..words.len() {
+        if i < done {
+            continue;
+        }
+        let behind = |list: &[&str]| i > 0 && list.contains(&word(i - 1).0);
+        let name = small(small(i + 1));
         let named = match (number(i), month(i)) {
-            (Some(day), _) => match (month(small(i + 1)), number(i + 1)) {
-                (Some(month), _) => Some((year(small(i + 1) + 1), month, day)),
-                // "12.9.", "12/9/2027"; not "21.1 km".
-                (None, Some(month)) if sign(i) && (sign(i + 1) || year(i + 2).is_some()) => Some((year(i + 2), month, day)),
-                _ => None,
+            (Some(day), _) if month(name).is_some() => Some((year(name + 1), month(name), Some(day))),
+            // "12.9.", "12/9/2027"; not "21.1 km", "1.–5. 9.".
+            (Some(day), _) => (word(i).1 == "." && word(i + 1).1.starts_with('.') || sign(i) && year(i + 2).0.is_some()).then(|| (year(i + 2), number(i + 1), Some(day))),
+            (None, Some(month)) => match number(i + 1).filter(|_| word(i + 2).0 != "km") {
+                Some(day) => Some((year(i + 2), Some(month), Some(day))),
+                // "From February": its first day.
+                None if behind(&SINCE) => Some((year(i + 1), Some(month), Some(1))),
+                None => (behind(&IN) || behind(&UNTIL) || year(i + 1).0.is_some()).then(|| (year(i + 1), Some(month), None)),
             },
-            (None, Some(month)) => number(i + 1).map(|day| (year(small(i + 2)), month, day)),
-            _ => is_year(words[i].0).then(|| Some((Some(words[i].0.parse().ok()?), number(i + 1)?, number(i + 2)?))).flatten(),
+            _ => (is_year(word(i).0) && sign(i) && sign(i + 1)).then(|| ((word(i).0.parse().ok(), i + 3), number(i + 1), number(i + 2))),
         };
-        let Some((year, month, day)) = named else { continue };
-        let of = |year: i32| NaiveDate::from_ymd_opt(year, month, day);
-        let day = year.map_or_else(|| of(race.year()).filter(|d| *d <= race).or(of(race.year() - 1)), of);
-        found.extend(day.map(|day| (day, words[i.saturating_sub(3)..i].iter().any(|w| UNTIL.contains(&w.0)))));
+        let Some(((year, next), Some(month), day)) = named else { continue };
+        let of = |year: i32| {
+            let first = NaiveDate::from_ymd_opt(year, month, day.unwrap_or(1))?;
+            Some((first, if day.is_some() { first } else { first + Months::new(1) - Duration::days(1) }))
+        };
+        let Some((first, last)) = year.map_or_else(|| of(race.year()).filter(|d| d.0 <= race).or(of(race.year() - 1)), of) else { continue };
+        // "1. 10. – 31. 12." ends with the second one.
+        let until = words[i.saturating_sub(3)..i].iter().any(|w| UNTIL.contains(&w.0)) || i > 0 && done == i && word(i - 1).1.contains(['–', '—', '-']);
+        found.push((first, last, until));
+        done = next;
     }
     found
+}
+
+/// The [`fold`]ed sentence is about another year than the race's: it names one that is no part of a
+/// day, and not as "2026/27". One long gone is when runners were born, or the race began.
+fn names_another_year(folded: &str, race: NaiveDate) -> bool {
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    let number = |i: usize| words.get(i).is_some_and(|w| w.len() <= 2 && w.parse::<u32>().is_ok());
+    let year = race.year().to_string();
+    let day = |i: usize| i > 0 && (number(i - 1) || (1..=12).any(|m| is_month(words[i - 1], m))) || number(i + 1) && number(i + 2);
+    !words.contains(&year.as_str()) && (0..words.len()).any(|i| is_year(words[i]) && words[i].parse().is_ok_and(|year: i32| year > race.year() - 6) && !day(i) && words.get(i + 1) != Some(&&year[2..]))
 }
 
 /// What the agent gets of a page: its beginning, every line about entries, days and distances with
@@ -434,7 +539,22 @@ pub fn for_agent(url: &str, page: &Page) -> Value {
             links.push(json!({ "words": words.chars().take(60).collect::<String>(), "to": to }));
         }
     }
-    json!({ "page": url, "title": page.title, "text": text.trim(), "closed_words": closed(&page.text), "links": links })
+    json!({ "page": url, "title": page.title, "entry_form": page.form(), "text": text.trim(), "closed_words": closed(&page.text), "links": links })
+}
+
+/// Where the links of the page at `url` lead to that are about entering a race.
+fn entry_links<'a>(url: &str, page: &'a Page) -> Vec<&'a str> {
+    static WORDS: [OnceLock<Vec<String>>; 3] = [const { OnceLock::new() }; 3];
+    let enter = list(&WORDS[0], &["regist|sign up|signup|entry|entries|enter now|ticket|prihlas|anmeld|startplatz|buchen|inscri|iscri|inschrij|zapis|nevez|tilmeld|pameld|anmal|ilmoit|prijav|регистр|реестр|заявк"]);
+    // Lists, rules and what isn't for runners; files; on the site itself also its accounts.
+    let other = list(&WORDS[1], &["google|facebook|instagram|youtube|newsletter|volunteer|dobrovol|helfer|how to|manual|transfer|result|vysledk|ergebnis|startlist|startovni listin|startovka|teilnehmerliste|privacy|terms|podmink|pdf |jpg |png |doc |docx "]);
+    let account = list(&WORDS[2], &["login|account|profil|user|uzivatel|konto|ucet"]);
+    let about = |(words, to): &&(String, String)| {
+        let path = to.split(['?', '#']).next().unwrap_or(to).splitn(4, '/').nth(3).unwrap_or_default();
+        let all = format!("{} {}", fold(words), fold(path));
+        has(&all, enter) && !has(&all, other) && !(host(to) == host(url) && has(&all, account))
+    };
+    page.links.iter().filter(about).map(|(_, to)| to.as_str()).collect()
 }
 
 fn host(url: &str) -> Option<&str> {
@@ -456,6 +576,7 @@ pub struct Proof {
     pub distance: Distance,
     /// The page they stand on.
     pub page: String,
+    /// The whole of their sentence.
     pub words: String,
 }
 
@@ -467,21 +588,56 @@ pub struct Kept {
     /// Whether it named the day, and the distances it named besides the name of the race.
     pub day: bool,
     pub distances: Vec<Distance>,
+    /// It was an entry form.
+    #[serde(default)]
+    pub form: bool,
+    /// [`Page::sells`].
+    #[serde(default)]
+    pub sells: bool,
     /// The ids of the words on it that say "closed" of something else.
     pub closed: Vec<String>,
+    /// What it said of entries, places and distances, sentence by sentence ([`Kept::said`]).
+    #[serde(default)]
+    pub said: BTreeSet<u32>,
 }
 
 impl Kept {
     fn of(page: &Page, name: &str, date: NaiveDate, last_day: Option<NaiveDate>) -> Kept {
         let all = format!("{} {}", fold(&page.title), fold(&page.text));
         // "Prague Marathon" on a page doesn't say that one can still choose the marathon.
-        let shown = fold(&page.shown()).replace(&fold(name), " ");
+        let shown = unnamed(&page.shown(), name);
         Kept {
             at: page.at.clone(),
             day: names_day(&all, date) || last_day.is_some_and(|last| names_day(&all, last)),
             distances: Distance::ALL.into_iter().filter(|d| d.named(&shown)).collect(),
+            form: page.form(),
+            sells: page.sells,
             closed: closed(&page.text).into_iter().map(|c| c.id).collect(),
+            said: Kept::said(&page.shown()),
         }
+    }
+
+    /// The sentences about entries, places and distances, as numbers to compare. "Half marathon" and
+    /// "full up" may stand in two cells of a table: so the short ones next to them count as well,
+    /// each together with the one it stands next to.
+    fn said(shown: &str) -> BTreeSet<u32> {
+        static WORDS: OnceLock<Vec<String>> = OnceLock::new();
+        static OTHER: OnceLock<Vec<String>> = OnceLock::new();
+        // A new banner about cookies and a new year in the footer are no news of the race.
+        let all = told(&shown.lines().filter(|l| !l.contains('©') && !has(&fold(l), list(&OTHER, &["cookie|copyright"]))).collect::<Vec<_>>().join("\n"));
+        // Of other races in a list.
+        let day = |s: &str| s.split(' ').all(|w| is_year(w) || (1..=12).any(|m| is_month(w, m)));
+        let matters: Vec<bool> = all.iter().map(|s| about_entries(s) || has(s, list(&WORDS, &["kapacit|kapazit|capacit|capienza|pojemno|kontingent|contingent|limit|лимит|вместим"])) || Distance::ALL.iter().any(|d| d.named(s)) || !closed(s).is_empty()).collect();
+        let next_to = |i: usize| (i.saturating_sub(2)..i).rev().chain(i + 1..all.len().min(i + 3)).find(|j| matters[*j]);
+        (0..all.len())
+            .filter_map(|i| {
+                if matters[i] {
+                    return Some(hash(&all[i]));
+                }
+                let near = next_to(i).filter(|_| all[i].split(' ').count() <= 3 && !day(&all[i]))?;
+                Some(hash(&format!("{} | {}", all[near], all[i])))
+            })
+            .collect()
     }
 }
 
@@ -498,15 +654,16 @@ pub struct Race {
     /// The last day of entries, when the organiser names it.
     #[serde(default)]
     pub until: Option<NaiveDate>,
+    /// The first day to come that its pages name as the last one, of entries or of a price: after
+    /// it the agent has to look again.
+    #[serde(default)]
+    pub ends: Option<NaiveDate>,
     /// Addresses of pictures of it, the best first; a few may turn out to be no photo.
     #[serde(default)]
     pub photos: Vec<String>,
     pub open: Vec<Proof>,
     /// Its pages.
     pub pages: BTreeMap<String, Kept>,
-    /// The page where one enters, if that said nothing then: once it says something, that counts.
-    #[serde(default)]
-    pub form: Option<String>,
     /// Its page in the calendar it was found in: that one may learn of the last place first.
     #[serde(default)]
     pub calendar: Option<String>,
@@ -517,6 +674,9 @@ pub struct Race {
     pub shut: Vec<String>,
     #[serde(default)]
     pub said_open: BTreeSet<String>,
+    /// The same of the distances that were left out after the race was found closed.
+    #[serde(default)]
+    pub lost: BTreeMap<Distance, BTreeSet<String>>,
     /// Where its town is.
     pub at: Point,
     pub found: Ts,
@@ -557,7 +717,7 @@ pub enum Check {
 impl Race {
     /// The pages to read before [`Race::check`].
     pub fn read(&self) -> Vec<String> {
-        self.pages.keys().chain(&self.form).cloned().collect()
+        self.pages.keys().cloned().collect()
     }
 
     /// Reads it again: `pages` are its pages as they are now. Closed, it is hidden at once.
@@ -575,22 +735,20 @@ impl Race {
         let read = |url: &String| pages.get(url).and_then(Read::page);
         let now: Vec<(Kept, Option<Kept>)> = self.pages.iter().map(|(url, then)| (then.clone(), read(url).map(|p| Kept::of(p, &self.name, self.date, self.last_day)))).collect();
         // One that doesn't answer doesn't hide what another one says.
-        let mut shut: Vec<String> = now.iter().filter_map(|(then, now)| Some((then, now.as_ref()?))).flat_map(|(then, now)| now.closed.iter().filter(|id| !then.closed.contains(id))).cloned().collect();
-        if let Some(form) = self.form.as_ref().and_then(read) {
-            shut.extend(closed(&form.text).into_iter().map(|c| c.id));
-        }
+        let shut: Vec<String> = now.iter().filter_map(|(then, now)| Some((then, now.as_ref()?))).flat_map(|(then, now)| now.closed.iter().filter(|id| !then.closed.contains(id))).cloned().collect();
         if !shut.is_empty() {
             self.said_open = self.read().iter().filter_map(read).flat_map(|p| open_places(&p.shown())).collect();
             self.shut = shut;
             return Check::Closed;
         }
-        let other = |(then, now): &(Kept, Option<Kept>)| now.as_ref().is_some_and(|now| now.at != then.at || then.day && !now.day);
+        // The last one: something new about entries stands there, in words of no list above.
+        let other = |(then, now): &(Kept, Option<Kept>)| now.as_ref().is_some_and(|now| now.at != then.at || then.day && !now.day || then.form && !now.form || then.sells && !now.sells || !now.said.is_subset(&then.said));
         if self.read().iter().any(|url| pages.get(url) == Some(&Read::Gone)) || now.iter().any(other) {
             return Check::Closed;
         }
         // Its words still stand there, and the distance wasn't taken off a form or a list.
         let still = |o: &&Proof| {
-            read(&o.page).is_none_or(|p| fold(&p.shown()).contains(&fold(&o.words)))
+            read(&o.page).is_none_or(|p| format!("\n{}\n", told(&p.shown()).join("\n")).contains(&format!("\n{}\n", told(&o.words).join("\n"))))
                 && now.iter().all(|(then, now)| !then.distances.contains(&o.distance) || now.as_ref().is_none_or(|now| now.distances.contains(&o.distance)))
         };
         let open: Vec<Proof> = self.open.iter().filter(still).cloned().collect();
@@ -604,16 +762,17 @@ impl Race {
 
     /// Whether this race, found anew, may take the place of `old`, which was found closed: the words
     /// that closed it are still there and were said to be about something else, or the organiser
-    /// says with new words that entries are open.
+    /// says with new words that entries are open. On a page that wasn't read then nobody knows how
+    /// old the words are.
     pub fn back(&self, old: &Race) -> bool {
         let explained = |id: &String| self.pages.values().any(|p| p.closed.contains(id));
-        let anew = |o: &Proof| open_places(&o.words).iter().any(|place| !old.said_open.iter().any(|was| was.contains(place)));
-        old.shut.iter().all(explained) || self.open.iter().all(anew)
+        let anew = |o: &Proof, then: &BTreeSet<String>| old.pages.contains_key(&o.page) && open_places(&o.words).iter().any(|place| !then.iter().any(|was| was.contains(place)));
+        (old.shut.iter().all(explained) || self.open.iter().all(|o| anew(o, &old.said_open))) && self.open.iter().all(|o| old.lost.get(&o.distance).is_none_or(|then| anew(o, then)))
     }
 
     /// It is still to come, and entries haven't ended by the calendar.
     pub fn ahead(&self, today: NaiveDate) -> bool {
-        self.date > today && self.until.is_none_or(|until| until >= today)
+        self.date > today && [self.until, self.ends].into_iter().flatten().all(|last| last >= today)
     }
 
     /// Entries are open as far as anybody can know, and it is still to come.
@@ -643,8 +802,18 @@ impl Race {
 
     /// The same race, found once more.
     pub fn same(&self, other: &Race) -> bool {
-        let days = |a: &Race, b: &Race| a.date <= b.last_day.unwrap_or(b.date) && b.date <= a.last_day.unwrap_or(a.date);
-        days(self, other) && (self.page.trim_end_matches('/') == other.page.trim_end_matches('/') || fold(&self.name) == fold(&other.name))
+        self.same_days(other) && (self.page.trim_end_matches('/') == other.page.trim_end_matches('/') || fold(&self.name) == fold(&other.name))
+    }
+
+    /// What may be the same race under its name in another language: on the same days, on the same
+    /// site, in the same town, with a distance of the other one.
+    pub fn maybe_same(&self, other: &Race) -> bool {
+        let alike = || host(&self.page) == host(&other.page) && self.at.km(other.at) < 10 && self.distances().iter().any(|d| other.distances().contains(d));
+        self.same(other) || self.same_days(other) && alike()
+    }
+
+    fn same_days(&self, other: &Race) -> bool {
+        self.date <= other.last_day.unwrap_or(other.date) && other.date <= self.last_day.unwrap_or(self.date)
     }
 }
 
@@ -657,17 +826,23 @@ pub struct DraftOpen {
     pub quote: String,
 }
 
+/// A day, or nothing: "".
+fn day<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NaiveDate>, D::Error> {
+    let said = Option::<String>::deserialize(d)?.filter(|s| !s.is_empty());
+    said.map(|s| s.parse().map_err(serde::de::Error::custom)).transpose()
+}
+
 /// A race as the agent gives it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Draft {
     pub name: String,
     pub date: NaiveDate,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "day")]
     pub last_day: Option<NaiveDate>,
     pub place: String,
     pub page: String,
     pub entry_page: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "day")]
     pub entries_until: Option<NaiveDate>,
     pub open: Vec<DraftOpen>,
     /// The ids of words that say "closed" of something else.
@@ -701,18 +876,15 @@ impl Draft {
         }
         // Every page is read, and what it says is heard.
         let mut kept: BTreeMap<String, Kept> = BTreeMap::new();
-        let mut silent = None;
         for url in self.pages() {
             if is_calendar(&url) || host(&url).is_none() {
                 no.push(tr!("races_not_the_organisers_page", page = url));
                 continue;
             }
-            let Some(page) = pages.get(&url).and_then(Read::page) else {
-                // The form itself may be a program: then the organiser has to say it in words.
-                if url != self.entry_page || url == self.page || pages.get(&url) == Some(&Read::Gone) {
-                    no.push(tr!("races_the_page_cant_be_read", page = url));
-                }
-                silent = Some(url);
+            // A wall that asks for a password and says nothing of the race hides its form.
+            let wall = |page: &&Page| page.login && !names_year(page, self.date);
+            let Some(page) = pages.get(&url).and_then(Read::page).filter(|page| !wall(page)) else {
+                no.push(tr!("races_the_page_cant_be_read", page = url));
                 continue;
             };
             let mut against: Vec<String> = closed(&page.text).iter().filter(|c| !self.not_about_it.contains(&c.id)).map(|c| format!("[{}] {}", c.id, c.words)).collect();
@@ -727,29 +899,59 @@ impl Draft {
         if !kept.is_empty() && !kept.values().any(|p| p.day) {
             no.push(tr!("races_no_page_names_the_day", date = self.date));
         }
-        // The organiser's words for each distance.
-        let read: Vec<(&String, &Page, String)> = [&self.page, &self.entry_page].into_iter().filter_map(|url| pages.get(url)?.page().map(|p| (url, p, fold(&p.shown())))).collect();
-        // A form of its own, without a login, that offers the distance.
-        let offers = |d: Distance| self.entry_page != self.page && read.iter().any(|r| *r.0 == self.entry_page && !r.1.login) && kept.get(&self.entry_page).is_some_and(|form| form.distances.contains(&d));
+        let read: Vec<(&String, &Page)> = [&self.page, &self.entry_page].into_iter().filter_map(|url| Some((url, pages.get(url)?.page()?))).collect();
+        let form = kept.get(&self.entry_page).filter(|page| page.form);
+        // One enters somewhere else: there the last place may be gone while the organiser's page
+        // still says "open".
+        if form.is_none() && host(&self.entry_page) == host(&self.page) {
+            let (here, elsewhere): (Vec<&str>, Vec<&str>) = read.iter().flat_map(|(url, page)| entry_links(url, page)).partition(|to| host(to) == host(&self.page));
+            let one_page = self.entry_page.trim_end_matches('/') == self.page.trim_end_matches('/');
+            let mut there = if !elsewhere.is_empty() { elsewhere } else if one_page { here } else { vec![] };
+            there.sort();
+            there.dedup();
+            if !there.is_empty() {
+                no.push(tr!("races_one_enters_on_another_page", pages = there[..there.len().min(4)].join(", ")));
+            }
+        }
+        // The organiser's words for each distance. The form itself has the distance to choose.
+        let offers = |d: Distance| form.is_some_and(|page| page.distances.contains(&d));
         let mut open: Vec<Proof> = vec![];
         for o in self.open.iter().filter(|o| wanted.contains(&o.distance)) {
             let (words, said) = (tidy(&o.quote, 400), fold(&o.quote));
             // Only on its own pages: "Enter now" under its name on another race's page stays for ever.
-            let Some((url, page, _)) = read.iter().find(|r| (8..=300).contains(&said.chars().count()) && r.2.contains(&said)) else {
-                no.push(tr!("races_the_quote_isnt_on_the_page", quote = words));
-                continue;
+            let fits = (8..=300).contains(&said.chars().count());
+            let about = |(from, to): (NaiveDate, NaiveDate), day: Option<NaiveDate>, last: Option<NaiveDate>| day.is_some_and(|day| from <= last.unwrap_or(day) && day <= to);
+            let wrong = |(from, to, until): &(NaiveDate, NaiveDate, bool)| *to < today && *until || *from > today && !about((*from, *to), Some(self.date), self.last_day) && !about((*from, *to), self.entries_until, None);
+            // What the whole of its sentence says, wherever it stands.
+            let another = |sentence: &String| {
+                let said = unnamed(sentence, &name);
+                !o.distance.named(&said) && Distance::ALL.iter().any(|d| d.named(&said)) || names_another_year(&said, self.date)
             };
-            if !about_entries(&said) || !closed(&o.quote).is_empty() || denies(&said) {
-                no.push(tr!("races_the_quote_doesnt_say_it", quote = words));
-            } else if !names_year(page, self.date) {
-                // Last year's "entries are open" stays on many a page.
-                no.push(tr!("races_the_page_doesnt_name_the_year", page = url, year = chrono::Datelike::year(&self.date)));
-            } else if !offers(o.distance) && !says_open(&said) {
-                no.push(tr!("races_a_button_is_not_enough", quote = words));
-            } else if let Some((day, _)) = days(&o.quote, self.date).iter().find(|(day, until)| *day < today && *until || *day > today && ![Some(self.date), self.last_day, self.entries_until].contains(&Some(*day))) {
-                no.push(tr!("races_the_quote_names_a_day", quote = words, date = day));
-            } else {
-                open.push(Proof { distance: o.distance, page: String::clone(url), words });
+            let proof = |(url, page): &(&String, &Page)| {
+                let sentences = quoted(&page.shown(), &o.quote);
+                let first = tidy(sentences.first()?, 400);
+                // The line of the form itself, where the distance is there to choose, or a sentence.
+                let choice = offers(o.distance) && (about_entries(&said) || *url == &self.entry_page && o.distance.named(&unnamed(&o.quote, &name)));
+                Some(if !closed(&o.quote).is_empty() || sentences.iter().any(|s| denies(s, &name)) {
+                    Err(tr!("races_the_whole_sentence_must_say", quote = first))
+                } else if sentences.iter().any(another) {
+                    Err(tr!("races_the_quote_is_about_another", quote = first, distance = o.distance.key(), year = self.date.year()))
+                } else if !names_year(page, self.date) {
+                    // Last year's "entries are open" stays on many a page.
+                    Err(tr!("races_the_page_doesnt_name_the_year", page = url, year = self.date.year()))
+                } else if !choice && !(about_entries(&said) && says_open(&said)) {
+                    Err(tr!("races_a_button_proves_something_only", quote = words))
+                } else if let Some((day, ..)) = sentences.iter().flat_map(|s| days(s, self.date)).find(wrong) {
+                    Err(tr!("races_the_quote_names_a_day", quote = first, date = day))
+                } else {
+                    Ok(Proof { distance: o.distance, page: url.to_string(), words: sentences[0].clone() })
+                })
+            };
+            // It may stand on both pages, and prove something on one of them.
+            match read.iter().filter(|_| fits).filter_map(proof).reduce(Result::or) {
+                Some(Ok(proof)) => open.push(proof),
+                Some(Err(why)) => no.push(why),
+                None => no.push(tr!("races_the_quote_isnt_on_the_page", quote = words)),
             }
         }
         if open.is_empty() && no.is_empty() {
@@ -763,7 +965,9 @@ impl Draft {
         photos.dedup();
         photos.truncate(3);
         let last_day = self.last_day.filter(|last| *last > self.date);
-        Ok(Race { name, date: self.date, last_day, place, page: self.page.clone(), until: self.entries_until, photos, open, pages: kept, form: silent, calendar, shut: vec![], said_open: BTreeSet::new(), at, found: now, checked: now })
+        let about: Vec<String> = read.iter().flat_map(|(_, page)| { let shown = page.shown(); sentences(&shown).into_iter().map(|at| shown[at].to_string()).collect::<Vec<_>>() }).filter(|s| about_entries(&fold(s))).collect();
+        let ends = about.iter().flat_map(|s| days(s, self.date)).filter(|(_, last, until)| *until && (today..self.date).contains(last)).map(|(_, last, _)| last).min();
+        Ok(Race { name, date: self.date, last_day, place, page: self.page.clone(), until: self.entries_until, ends, photos, open, pages: kept, calendar, shut: vec![], said_open: BTreeSet::new(), lost: BTreeMap::new(), at, found: now, checked: now })
     }
 }
 
@@ -776,6 +980,12 @@ pub fn add(races: &mut Vec<Race>, mut race: Race) -> bool {
         race.found = old.found;
         // It may be what knew that the race is sold out.
         race.calendar = race.calendar.or(old.calendar.clone());
+        // What was sold out and isn't saved now is still sold out when its news leave the page.
+        race.lost = old.lost.clone();
+        if !old.shut.is_empty() {
+            race.lost.extend(old.distances().into_iter().map(|d| (d, old.said_open.clone())));
+        }
+        race.lost.retain(|d, _| !race.open.iter().any(|o| o.distance == *d));
     }
     races.push(race);
     races.sort_by(|a, b| (a.date, &a.name).cmp(&(b.date, &b.name)));
@@ -784,6 +994,17 @@ pub fn add(races: &mut Vec<Race>, mut race: Race) -> bool {
         races.remove(known.into_iter().min_by_key(|i| (races[*i].checked, std::cmp::Reverse(*i))).expect("races"));
     }
     old.is_none()
+}
+
+/// Whether any of its pages names the town of `place`: where a race is, isn't the agent's to say.
+pub fn names_town(pages: &HashMap<String, Read>, place: &str) -> bool {
+    let mut name = fold(geo::name_of(place));
+    // "Jesenice", but "v Jesenici".
+    if name.chars().count() > 4 {
+        name.pop();
+    }
+    let name = format!(" {name}");
+    pages.values().filter_map(Read::page).any(|p| format!(" {} {}", fold(&p.title), fold(&p.text)).contains(&name))
 }
 
 // ---- the calendar ----
@@ -886,12 +1107,16 @@ pub struct InCalendar {
     pub official: Option<String>,
     /// It says that this edition is sold out, closed or off.
     pub closed: bool,
+    /// The day of this edition, and where it is.
+    pub day: Option<NaiveDate>,
     pub at: Option<Point>,
 }
 
 pub fn calendar_race(html: &str) -> InCalendar {
     let official = html.split("<a ").skip(1).filter_map(|a| a.split('>').next()).find(|a| a.contains("data-out=\"website\"")).and_then(|a| Some(a.split("href=\"").nth(1)?.split('"').next()?.replace("&amp;", "&")));
-    InCalendar { official, closed: html.contains("race-status-banner-"), at: data(html).find_map(|event| point(&event)) }
+    let event = data(html).find(|event| point(event).is_some()).unwrap_or_default();
+    let day = event["startDate"].as_str().and_then(|day| day.get(..10)?.parse().ok());
+    InCalendar { official, closed: html.contains("race-status-banner-"), day, at: point(&event) }
 }
 
 #[cfg(test)]
@@ -911,6 +1136,11 @@ mod tests {
         Read::Page(Page { text: format!("{text}\n{LONG}"), ..Page::default() })
     }
 
+    /// The same as an entry form.
+    fn form(text: &str) -> Read {
+        Read::Page(Page { text: format!("{text}\n{LONG}"), fields: 10, ..Page::default() })
+    }
+
     fn pages(list: &[(&str, Read)]) -> HashMap<String, Read> {
         list.iter().map(|(url, read)| (url.to_string(), read.clone())).collect()
     }
@@ -925,7 +1155,7 @@ mod tests {
     }
 
     fn open_pages() -> HashMap<String, Read> {
-        pages(&[(ORG, page("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!")), (FORM, page("Přihláška na závod 2027, půlmaraton: vyplňte jméno"))])
+        pages(&[(ORG, page("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!")), (FORM, form("Přihláška na závod 2027, půlmaraton: vyplňte jméno"))])
     }
 
     fn check(draft: &Draft, pages: &HashMap<String, Read>) -> Result<Race, Vec<String>> {
@@ -977,7 +1207,8 @@ mod tests {
         // It stands there, and says the opposite.
         for no in ["Registrace na půlmaraton není otevřena", "Registration for the half marathon isn't open to everybody", "Anmeldung zum Halbmarathon nicht möglich", "Регистрация на полумарафон не открыта",
             "Entries are open to members of the club only", "Die Anmeldung ist nur noch mit einem gültigen Gutscheincode möglich", "Registrace je možná pouze s registračním kódem", "Přeregistrace je možná do 7 dnů před závodem",
-            "Melde dich so schnell wie möglich an"] {
+            "Melde dich so schnell wie möglich an", "Die Onlineanmeldung ist bis zum Erreichen der Teilnehmendenlimits geöffnet", "Entries are open until the limit is reached", "Die Anmeldung ist offen, solange Plätze da sind",
+            "Inscriptions ouvertes dans la limite des places disponibles", "Registrace je otevřena, dokud jsou volná místa"] {
             let pages = pages(&[(ORG, page(&format!("15. května 2027\n{no}"))), (FORM, page("Přihláška"))]);
             let ids = closed(no).into_iter().map(|c| c.id).collect();
             assert!(check(&Draft { not_about_it: ids, ..open(no) }, &pages).is_err(), "{no}");
@@ -989,31 +1220,143 @@ mod tests {
     }
 
     #[test]
-    fn a_form_that_cant_be_read_needs_more_than_a_button() {
+    fn a_button_proves_something_only_with_its_form() {
         let button = Draft { open: vec![DraftOpen { distance: Distance::Half, quote: "Půlmaraton Registrovat".into() }], ..draft() };
         let with = |form: Read| pages(&[(ORG, page("15. května 2027 Půlmaraton: registrovat\nPůlmaraton 21,1 km: registrace otevřena")), (FORM, form)]);
-        assert!(check(&button, &with(page("Přihláška: 10 km, půlmaraton"))).is_ok());
-        for (form, kept) in [(Read::Silent("JavaScript".into()), 1), (Read::Page(Page { text: "Loading…".into(), ..Page::default() }), 1), (page("Registrace 2027, 21. 1.: přihlaste se k účtu. Deutsch, Polski, social media"), 2)] {
-            assert!(check(&button, &with(form.clone())).is_err(), "{form:?}");
-            let race = check(&draft(), &with(form.clone())).unwrap();
-            assert_eq!((race.pages.len(), race.form.is_some()), (kept, kept == 1), "{form:?}");
+        let race = check(&button, &with(form("Přihláška: 10 km, půlmaraton"))).unwrap();
+        // The form has gone: there is no more entering.
+        assert_eq!(race.clone().check(&with(page("Přihláška: 10 km, půlmaraton")), 2000), Check::Closed);
+        // One that can't be read may say that the last place is gone: no words of the organiser help.
+        let login = |text: &str| match page(text) { Read::Page(p) => Read::Page(Page { login: true, fields: 2, ..p }), read => read };
+        for form in [Read::Silent("JavaScript".into()), Read::Gone, Read::Page(Page { text: "Loading…".into(), ..Page::default() }), login("Přihlaste se: e-mail, heslo")] {
+            assert!(check(&button, &with(form.clone())).is_err() && check(&draft(), &with(form.clone())).is_err(), "{form:?}");
         }
-        // The same page, and a login: "Register" stays there for ever.
+        // It can be read and is no form: "Register" stays on the page for ever, a sentence is kept up.
+        for page in [page("Přihláška: 10 km, půlmaraton"), login("Registrace 2027, 21. 1.: přihlaste se k účtu. Deutsch, Polski, social media")] {
+            assert!(check(&button, &with(page.clone())).is_err() && check(&draft(), &with(page.clone())).is_ok(), "{page:?}");
+        }
         let same = Draft { entry_page: ORG.into(), ..button.clone() };
         assert!(check(&same, &with(Read::Gone)).is_err());
-        let Read::Page(login) = page("Přihláška: 10 km, půlmaraton") else { panic!() };
-        assert!(check(&button, &with(Read::Page(Page { login: true, ..login }))).is_err());
-        assert!(check(&draft(), &with(Read::Gone)).is_err(), "the form is gone");
+        assert!(check(&same, &pages(&[(ORG, form("15. května 2027 Půlmaraton Registrovat"))])).is_ok());
         // The name of the race offers nothing, and a half marathon is no marathon.
         let named = Draft { name: "Pražský půlmaraton".into(), ..button.clone() };
-        assert!(check(&named, &with(page("Pražský půlmaraton: přihláška"))).is_err() && check(&named, &with(page("Pražský půlmaraton: přihláška na 21 km"))).is_ok());
+        assert!(check(&named, &with(form("Pražský půlmaraton: přihláška"))).is_err() && check(&named, &with(form("Pražský půlmaraton: přihláška na 21 km"))).is_ok());
         for (text, all) in [("half marathon 10 km", &[Distance::Ten, Distance::Half][..]), ("pulmaraton maraton", &[Distance::Half, Distance::Marathon]), ("42 195 m", &[Distance::Marathon]), ("полумарафон", &[Distance::Half]), ("ημιμαραθωνιος", &[Distance::Half]), ("110 km", &[])] {
             assert_eq!(Distance::ALL.into_iter().filter(|d| d.named(text)).collect::<Vec<_>>(), all, "{text}");
         }
+        // A line of the form is enough, with the years of birth that may enter: elsewhere it proves nothing.
+        let line = |distance, quote: &str| Draft { open: vec![DraftOpen { distance, quote: quote.into() }], ..draft() };
+        let lines = "Přihláška 2027\n10 km ročník 2012 a starší 499 Kč\n21,1 km ročník 2012 a starší 899 Kč";
+        let half = line(Distance::Half, "21,1 km ročník 2012 a starší 899 Kč");
+        assert!(check(&half, &with(form(lines))).is_ok() && check(&half, &with(page(lines))).is_err());
+        assert!(check(&line(Distance::Half, "10 km ročník 2012 a starší 499 Kč"), &with(form(lines))).is_err());
+        // The organiser's page has the same line.
+        let both = pages(&[(ORG, page(&format!("15. května 2027\n{lines}"))), (FORM, form(lines))]);
+        assert_eq!(check(&half, &both).unwrap().open[0].page, FORM);
         // The organiser's own page has to be there in any case.
         let mut no_page = open_pages();
         no_page.insert(ORG.into(), Read::Silent(String::new()));
         assert!(check(&draft(), &no_page).is_err());
+    }
+
+    #[test]
+    fn the_page_where_one_enters_must_be_given() {
+        let here = Draft { entry_page: ORG.into(), ..draft() };
+        let Read::Page(org) = page("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!") else { panic!() };
+        let with = |words: &str, to: &str| Page { links: vec![(words.into(), to.into())], ..org.clone() };
+        for (words, to, other) in [
+            ("Registrace", FORM, true), ("Hier klicken", "https://my.raceresult.com/439377/registration", true), ("Jetzt anmelden", "https://www.beh.cz/anmeldung", true),
+            ("Registrace: výsledky", "https://vysledky.cz/beh", false), ("Anmeldung zum Newsletter", "https://mail.com/beh", false), ("Registrovat se", "https://www.beh.cz/uzivatel/novy", false), ("Registrace na místě", "https://www.beh.cz/rad.pdf", false), ("Mapa", "https://mapy.cz/beh", false),
+        ] {
+            let found = check(&here, &pages(&[(ORG, Read::Page(with(words, to)))]));
+            assert_eq!(found.is_err(), other, "{words}");
+            assert!(found.is_ok() || found.unwrap_err()[0].contains(to), "{words}");
+            // Given, or right here.
+            assert!(check(&draft(), &pages(&[(ORG, Read::Page(with(words, to))), (FORM, page("Přihláška"))])).is_ok());
+            assert!(check(&here, &pages(&[(ORG, Read::Page(Page { fields: 10, ..with(words, to) }))])).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_quote_counts_with_its_whole_sentence() {
+        let org = |line: &str| pages(&[(ORG, page(&format!("15. května 2027\n{line}\nDalší informace"))), (FORM, page("Přihláška"))]);
+        let quoted = |quote: &str, line: &str| check(&Draft { open: vec![DraftOpen { distance: Distance::Half, quote: quote.into() }], ..draft() }, &org(line));
+        for (quote, line, ok) in [
+            ("Registration for the half marathon is open", "Registration for the half marathon is open!", true),
+            ("Registration for the half marathon is open", "Registration for the half marathon is open to charity runners only", false),
+            ("Registrace na půlmaraton je otevřena", "Registrace na půlmaraton je otevřena od 1. března 2027", false),
+            ("Registrace je otevřena", "Přeregistrace je otevřena", false),
+            ("Registrace je otevřena", "Registrace je otevřena. Na místě se nelze přihlásit, kapacita je 500 běžců.", true),
+            ("Registrace přes web je možná (nižší startovné).", "Registrace přes web je možná (nižší startovné). Registrace na místě je možná jen v sobotu.", true),
+            ("registrace na 24. ročník jsou spuštěny", "Od pondělí registrace na 24. ročník jsou spuštěny.", true),
+            // What opens later, the race itself may be later.
+            ("Registration will be open soon", "Registration will be open soon", false), ("Die Anmeldung ist ab Februar 2027 möglich", "Die Anmeldung ist ab Februar 2027 möglich", false),
+            ("Entries for the race, which will take you through the town, are open", "Entries for the race, which will take you through the town, are open", true),
+            // Another distance, another year, none at all.
+            ("10 km: registrace otevřena", "10 km: registrace otevřena", false), ("Registration for the marathon is open", "Registration for the marathon is open", false),
+            ("Registrace na ročník 2026 je otevřena", "Registrace na ročník 2026 je otevřena", false), ("Registrace na závod, který běháme od roku 2015, je otevřena", "Registrace na závod, který běháme od roku 2015, je otevřena", true), ("Registrace na sezónu 2026/27 je otevřena", "Registrace na sezónu 2026/27 je otevřena", true),
+            ("Půlmaraton a 10 km: registrace otevřena", "Půlmaraton a 10 km: registrace otevřena", true),
+        ] {
+            let found = quoted(quote, line);
+            assert_eq!(found.is_ok(), ok, "{quote} | {line}: {found:?}");
+        }
+        // The organiser makes it longer later on.
+        let open = "Registration for the half marathon is open";
+        let race = quoted(open, open).unwrap();
+        assert_eq!((race.clone().check(&org(open), 2000), race.clone().check(&org(&format!("{open} to charity runners only")), 2000)), (Check::Open, Check::Closed));
+    }
+
+    #[test]
+    fn the_words_of_real_pages_still_prove_it() {
+        for quote in [
+            "Ab sofort ist die Anmeldung für den Lahntallauf 2027 freigeschaltet und ihr könnt euch hier anmelden.", "Die Online-Anmeldung ist ab sofort geöffnet", "Ab sofort ist das Anmeldeportal für den 17. Tangermünder Elbdeichmarathon offiziell geöffnet.",
+            "Seit dem 11. November 2026 ist die Anmeldung für den 18. Klingenthal Salzkotten Marathon geöffnet.", "Das Anmeldeportal für unsere Jubiläumsveranstaltung, den 25. Remmers-Hasetal-Marathon, ist geöffnet", "Seit dem 18. Dezember 2026 ist die Anmeldung für den 23. Magdeburg Marathon eröffnet!",
+            "Registrace jsou otevřeny.", "REGISTRACE SPUŠTĚNA", "Registrace na rok 2027 zahájena", "jsme zahájili registraci na Nymburský půlmaraton a desítku", "Registrace na 47. Pečeckou desítku MJK 2027 již běží, registrovat se můžete na www.sportt.cz",
+            "registrace na 24. ročník a tím i na první akci Modřanského běžeckého trojboje 2027 jsou spuštěny.", "Registrace na všechny tratě NN Prague Run 2027 probíhá výhradně online přes registrační systém Eventreg.cz.", "ČSOB Bratislava Marathon 2027 - registrácia je otvorená!",
+            "Registrácia na ďalší ročník, ktorý bude 18. septembra 2027, je otvorená.", "REGISTRATIONS NOW OPEN", "Die Anmeldung für den 20. Leuchtturmlauf ist geöffnet!", "Anmeldung ist geöffnet!", "Marathon (0,00 €) 12 Plätze frei",
+        ] {
+            let said = fold(quote);
+            assert!(about_entries(&said) && says_open(&said) && !denies(quote, "Elbdeichmarathon") && closed(quote).is_empty(), "{quote}");
+        }
+    }
+
+    #[test]
+    fn anything_new_about_entries_hides_a_race() {
+        let org = |more: &str| pages(&[(ORG, page(&format!("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!\nZbývá 57 míst\nPůlmaraton\n{more}\nDalší informace o trati"))), (FORM, page("Přihláška"))]);
+        let race = check(&draft(), &org("")).unwrap();
+        let found = |more: &str| race.clone().check(&org(more), 2000);
+        for (more, check) in [
+            ("", Check::Open), ("Tento web používá cookies i k registraci návštěv", Check::Open), ("© 2028 Registrace běhů", Check::Open), ("Trať vede kolem řeky a zpátky", Check::Open),
+            // In words of no list, and in the next cell of the table.
+            ("Registrační formulář už neuvidíte, děkujeme všem", Check::Closed), ("do dalšího roku", Check::Closed), ("květen 2028", Check::Open),
+        ] {
+            assert_eq!(found(more), check, "{more}");
+        }
+        let fewer = |line: &str| race.clone().check(&pages(&[(ORG, match &org("")[ORG] { Read::Page(p) => Read::Page(Page { text: p.text.replace("Zbývá 57 míst", line), ..p.clone() }), _ => panic!() }), (FORM, page("Přihláška"))]), 2000);
+        assert_eq!((fewer("Zbývá 12 míst"), fewer("Zbývá 0 míst")), (Check::Open, Check::Closed));
+        // A page that sold something doesn't any more.
+        let shop = |sells: bool| match &org("")[ORG] { Read::Page(p) => pages(&[(ORG, Read::Page(Page { sells, ..p.clone() })), (FORM, page("Přihláška"))]), _ => panic!() };
+        let race = check(&draft(), &shop(true)).unwrap();
+        assert_eq!((race.clone().check(&shop(true), 2000), race.clone().check(&shop(false), 2000)), (Check::Open, Check::Closed));
+    }
+
+    #[test]
+    fn a_last_day_on_the_page_ends_it() {
+        let today = day("2027-01-02");
+        let org = |more: &str| pages(&[(ORG, page(&format!("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!\n{more}"))), (FORM, page("Přihláška"))]);
+        for (more, ends) in [("", None), ("Online registrace do 5. května 2027, na místě do startu.", Some("2027-05-05")), ("Startovné 390 Kč do 31. 1., 450 Kč do 30. 4.", Some("2027-01-31")), ("Registrace od 1. 10. do 31. 12. 2026 za 300 Kč", None), ("Trať otevřeme do 5. 5. 2027", None)] {
+            let race = check(&draft(), &org(more)).unwrap();
+            assert_eq!(race.ends, ends.map(day), "{more}");
+            assert!(race.shown(1000, today) && race.shown(1000, race.ends.unwrap_or(today)) && ends.is_none_or(|last| !race.shown(1000, day(last).succ_opt().unwrap())), "{more}");
+        }
+    }
+
+    #[test]
+    fn the_town_of_a_race_stands_on_its_pages() {
+        let pages = pages(&[(ORG, page("15. května 2027 poběžíme v Jesenici u Prahy")), (FORM, Read::Silent("Brno".into()))]);
+        for (place, named) in [("Jesenice, Central Bohemia, Czechia", true), ("Praha, Czechia", true), ("Brno, Czechia", false), ("Jesen, Czechia", true), ("Esenice, Czechia", false)] {
+            assert_eq!(names_town(&pages, place), named, "{place}");
+        }
     }
 
     #[test]
@@ -1082,12 +1425,6 @@ mod tests {
         ] {
             assert_eq!(race.clone().check(&pages(&[(ORG, at("a", org)), (FORM, at(now_at, text))]), 2000), found, "{now_at} {text}");
         }
-        // The form said nothing when the race was saved.
-        let silent = |form: Read| pages(&[(ORG, page(org)), (FORM, form)]);
-        let race = check(&draft(), &silent(Read::Silent(String::new()))).unwrap();
-        for (form, found) in [(Read::Silent(String::new()), Check::Open), (page("Přihláška"), Check::Open), (page("Registrace je uzavřena"), Check::Closed), (Read::Gone, Check::Closed)] {
-            assert_eq!(race.clone().check(&silent(form.clone()), 2000), found, "{form:?}");
-        }
     }
 
     #[test]
@@ -1104,9 +1441,30 @@ mod tests {
         // They were about something else, as the agent says now.
         let about = Draft { not_about_it: old.shut.clone(), ..draft() };
         assert!(check(&about, &org("Novinky: půlmaraton je vyprodán")).unwrap().back(&old));
+        // New words on a page that wasn't read then: nobody knows how old they are.
+        let other = Draft { entry_page: "https://www.beh.cz/en".into(), open: vec![DraftOpen { distance: Distance::Half, quote: "Registration is open".into() }], name: "Run around the river".into(), ..draft() };
+        let other = check(&other, &pages(&[(ORG, page("15. května 2027")), ("https://www.beh.cz/en", page("2027: Registration is open"))])).unwrap();
+        assert!(other.maybe_same(&old) && !other.back(&old));
+        let elsewhere = Race { at: Point { lat: 49.0, lon: 15.0 }, page: "https://www.beh.cz/jinde".into(), ..other.clone() };
+        assert!(!elsewhere.maybe_same(&old) && !Race { page: "https://jiny.cz".into(), ..other }.maybe_same(&old));
         // Without any: a page was gone for a while.
         old.shut.clear();
         assert!(check(&draft(), &org("")).unwrap().back(&old));
+    }
+
+    #[test]
+    fn a_distance_that_sold_out_is_remembered() {
+        let both = "15. května 2027\nPůlmaraton 21,1 km: registrace otevřena\n10 km: registrace otevřena";
+        let org = |more: &str| pages(&[(ORG, page(&format!("{both}\n{more}"))), (FORM, page("Přihláška"))]);
+        let open = |distances: &[Distance]| Draft { open: distances.iter().map(|d| DraftOpen { distance: *d, quote: if *d == Distance::Ten { "10 km: registrace otevřena" } else { "Půlmaraton 21,1 km: registrace otevřena" }.into() }).collect(), ..draft() };
+        let mut races = vec![check(&open(&[Distance::Ten, Distance::Half]), &org("")).unwrap()];
+        let sold_out = org("Novinky: půlmaraton je vyprodán");
+        assert_eq!(races[0].check(&sold_out, 2000), Check::Closed);
+        // The agent saves the 10 km alone and says what the words are about. Then the news move on.
+        let ten = check(&Draft { not_about_it: races[0].shut.clone(), ..open(&[Distance::Ten]) }, &sold_out).unwrap();
+        assert!(ten.back(&races[0]) && !add(&mut races, ten));
+        assert!(check(&open(&[Distance::Ten]), &org("")).unwrap().back(&races[0]));
+        assert!(!check(&open(&[Distance::Ten, Distance::Half]), &org("")).unwrap().back(&races[0]));
     }
 
     #[test]
@@ -1124,6 +1482,12 @@ mod tests {
             ("Půlmaraton 21.1 km, 1/2 marathon: registrace otevřena", "2027-05-15", None, true),
             ("Open until 2027-04-30", "2027-05-15", None, false),
             ("Przyjmujemy zapisy do 5 listopada 2027, otwarte", "2027-11-20", Some("2027-11-05"), true),
+            ("Entries are open in February 2027", "2027-05-15", None, false),
+            ("Registration is open from 1 October to 31 December 2026", "2027-05-15", None, false),
+            ("Registrace otevřena: 1. 10. – 31. 12. 2026", "2027-05-15", None, false),
+            ("Registrace otevřena: 1. 10. 2026 – 30. 4. 2027", "2027-05-15", Some("2027-04-30"), true),
+            ("Entries have been open since October 2026", "2027-05-15", None, true),
+            ("Registrace na květen 2027 je otevřena", "2027-05-15", None, true),
         ] {
             let text = format!("{}\n{quote}", day(race).format("%-d. %-m. %Y"));
             let draft = Draft { date: day(race), entries_until: until.map(day), open: vec![DraftOpen { distance: Distance::Half, quote: quote.into() }], ..draft() };
@@ -1165,7 +1529,9 @@ mod tests {
         assert!(!race.shown(1000 + FRESH, today) && !race.shown(999, today), "too old, or the clock went back");
         race.until = Some(today);
         assert!(race.shown(1000, today) && !race.shown(1000, day("2027-01-03")));
-        race.until = None;
+        (race.until, race.ends) = (Some(day("2027-02-01")), Some(today));
+        assert!(race.shown(1000, today) && !race.shown(1000, day("2027-01-03")));
+        (race.until, race.ends) = (None, None);
         assert!(!race.shown(1000, day("2027-05-15")), "on its day it is too late");
     }
 
@@ -1176,7 +1542,8 @@ mod tests {
         let text = |ten: &str| pages(&[(ORG, page(&format!("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!\n{ten}"))), (FORM, page("Přihláška"))]);
         let mut race = check(&both, &text("10 km: registrace otevřena")).unwrap();
         assert_eq!(race.distances(), [Distance::Ten, Distance::Half]);
-        assert_eq!(race.check(&text("10 km: už jen na místě"), 2000), Check::Open);
+        assert_eq!(race.clone().check(&text("10 km: už jen na místě"), 2000), Check::Closed, "new words are for the agent");
+        assert_eq!(race.check(&text(""), 2000), Check::Open);
         assert_eq!(race.distances(), [Distance::Half]);
         // Only the wanted ones are kept.
         assert!(both.check(&text("10 km: registrace otevřena"), &[Distance::Marathon], PRAHA, 1000, day("2027-01-02")).is_err());
@@ -1217,6 +1584,18 @@ mod tests {
         ] {
             assert_eq!(closed(text).len(), 1, "{text}");
         }
+        // What a reviewer found missing: full or closed, off, for some, later.
+        for text in [
+            "Příjem přihlášek byl ukončen", "Na závod se již nelze registrovat", "Volných míst: 0", "Alle Startplätze sind belegt", "Das Kontingent ist erschöpft", "Halbmarathon: geschlossen", "All places have been sold", "All tickets sold", "Places left: 0", "Sales ended", "The registration deadline has passed",
+            "Toutes les places sont prises", "Koniec zapisów", "Nevezés lezárva", "Ingen ledige plasser", "Слотов нет", "Závod se nekoná", "Závod je odložen na neurčito", "Der Lauf fällt aus", "The race will not take place", "Půlmaraton: PLNO", "Kapacita závodu je plná", "Inscriptions indisponibles", "Регистрация недоступна",
+            "Freie Startplätze: 0", "Свободных мест: 0", "Aucun dossard disponible", "Nessun pettorale disponibile", "Sin dorsales disponibles", "Registrace na seznam náhradníků je otevřena", "Zapisy na listę rezerwową otwarte", "Die Anmeldung für die Nachrückerliste ist offen", "Iscrizioni aperte per la lista di attesa", "Kapacita 2. vlny je naplněna",
+        ] {
+            assert!(!closed(text).is_empty(), "{text}");
+        }
+        for text in ["Registration is open with an access code", "Anmeldung mit Zugangscode möglich", "Entries still available via official tour operators", "Places available through our charity partners", "Registration for the draw is open", "Inscrições abertas para o sorteio", "Burza startovních čísel je otevřena", "Entry transfers are open", "Pre-registration is open",
+            "Registrace na půlmaraton bude spuštěna v únoru 2027", "Les inscriptions seront ouvertes en février 2027", "Le iscrizioni saranno aperte da febbraio", "Zapisy zostaną otwarte w lutym 2027", "Регистрация будет открыта в феврале"] {
+            assert!(denies(text, "Praha") || !closed(text).is_empty(), "{text}");
+        }
         for text in ["Registrace otevřena", "Jetzt anmelden", "Inscriptions ouvertes", "Открыта регистрация", "Register now: 118 remaining places", "Die Strecke ist flach"] {
             assert_eq!(closed(text), [], "{text}");
             assert!(about_entries(&fold(text)) || text.starts_with("Die"), "{text}");
@@ -1234,6 +1613,8 @@ mod tests {
         let (two, one) = (ids(&format!("{}\n{}", row("Kids run"), row("Half marathon"))), ids(&row("Half marathon")));
         assert!(two.iter().all(|id| !id.contains('-')) && two[0] != two[1] && one.len() == 1, "{two:?} {one:?}");
         assert_eq!(ids("Sold out, 12 on the waiting list"), ids("Sold out, 15 on the waiting list"));
+        assert_ne!(ids("Kapacita 1. vlny je naplněna"), ids("Kapacita 2. vlny je naplněna"));
+        assert_ne!(ids("First 300 places sold out"), ids("First 1500 places sold out"));
         assert_eq!((ids("Only 100 places left!").len(), ids("Only 0 places left!").len()), (0, 1));
     }
 
@@ -1258,9 +1639,9 @@ mod tests {
         assert_eq!(regions(&html), [("hlavni-mesto-praha".to_string(), "Praha".to_string(), 41), ("plzensky-kraj".into(), "Plzeňský kraj".into(), 22)]);
         assert_eq!((calendar_pages(&html), calendar_pages("<p>all of it</p>")), (21, 1));
         let page = "<a :data-out=\"x\" href=\"/no\"><a href=\"https://www.beh.cz/?a=1&amp;b=2\" data-out=\"website\">Website</a>";
-        assert_eq!(calendar_race(page), InCalendar { official: Some("https://www.beh.cz/?a=1&b=2".into()), closed: false, at: None });
+        assert_eq!(calendar_race(page), InCalendar { official: Some("https://www.beh.cz/?a=1&b=2".into()), closed: false, day: None, at: None });
         let event = item("a")["item"].to_string();
         let sold_out = calendar_race(&format!("<script type=\"application/ld+json\">{event}</script><div class=\"race-status-banner race-status-banner-sold-out\">"));
-        assert!(sold_out.closed && sold_out.at == Some(Point { lat: 50.1, lon: 14.4 }));
+        assert!(sold_out.closed && sold_out.at == Some(Point { lat: 50.1, lon: 14.4 }) && sold_out.day == Some(day("2027-05-15")));
     }
 }

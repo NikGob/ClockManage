@@ -93,7 +93,7 @@ pub fn gave_up(output: &str) -> Option<&'static str> {
     } else if output.contains("Please run /login") {
         Some(tr("ai_claude_code_isnt_logged_in"))
     } else if output.contains("hit your") && output.contains("limit") {
-        Some(tr("ai_the_limit_of_your_claude_plan"))
+        Some(tr("ai_the_limit_of_your_plan"))
     } else {
         None
     }

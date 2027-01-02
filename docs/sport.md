@@ -178,8 +178,9 @@ Any automation or button with the same action says the same thing. You can have 
 
 - **Your PC is the server.** There is no ClockManage server. Your visits, goals and settings are files on your PC: `sport.json` and `config.json` in `%APPDATA%\com.nikgob.clockmanage` (on Linux in `~/.local/share/com.nikgob.clockmanage`).
 - **The iPhone sends one word** to [ntfy.sh](https://ntfy.sh), a public mailbox, and the PC picks it up there. So the PC may be off while you are at the gym: it learns about the visit when you turn it on, up to three and a half days later.
-- **Where you are is never sent.** The circle stays in your iPhone.
+- **The iPhone never sends where you are.** The circle stays in it.
 - **ntfy.sh can read what is sent**: the word, the time, your secret link and the internet address of your phone. Nobody on the way can, because the connection is encrypted. It keeps the word for three and a half days, its request log, with the link, the word and the address in it, for up to 60 days, and backups for up to 14 days ([its privacy policy](https://docs.ntfy.sh/privacy/)), and it passes messages on to Google's push service, as it does for its own Android app. Your name and the gym aren't in there. Only the internet address tells a little: your provider and the rough area, and on the gym's own Wi-Fi it is the gym's.
+- **With the AI coach on** (it is off at first), the AI gets your workouts, your goal, your city and what you write under *About you*, and a map service gets the city's name: see [Good to know](../README.md#good-to-know) in the README.
 
 **A new link:** *Sport → Settings → New link*. The old one stops working at once: put the new one into both automations.
 

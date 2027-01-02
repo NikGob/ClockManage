@@ -240,7 +240,7 @@ impl Running {
         Self::talk(ui, Look::Mood(Mood::Sleepy), |ui| {
             says(ui, &s, tr("coach_hi_im_your_coach"), tr("coach_i_look_for_races_and_say"));
             ui.add_space(12.0);
-            widgets::muted(ui, tr("coach_it_gets_your_workouts_and_reads"));
+            widgets::muted(ui, tr("coach_it_gets_your_city_your_goal"));
             widgets::muted(ui, &format!("{}: {}.", tr("settings_who_does_the_work"), ai::who(c.cfg)));
             ui.add_space(16.0);
             ui.horizontal_wrapped(|ui| {
@@ -318,7 +318,7 @@ impl Running {
             });
         };
         step(ui, Icon::ArrowForward, tr("coach_next_step"), &word.next);
-        if let Some(race) = word.race.as_ref().and_then(|page| seen.races.iter().find(|r| r.page == *page)) {
+        if let Some(race) = picked(seen) {
             ui.add_space(8.0);
             step(ui, Icon::Run, tr("coach_coachs_pick"), &format!("{} · {}", race.name, days(race)));
         }
@@ -354,14 +354,14 @@ impl Running {
             });
         } else if let Some(looked) = seen.looked {
             let next = tr!("coach_next_time", day = date_label(&seen.next.to_string()));
-            widgets::muted(ui, &format!("{} {next}", tr!("coach_looked_for", time = moment(looked, now, tz))));
+            widgets::muted(ui, &format!("{} {next}", tr!("coach_last_search", time = moment(looked, now, tz))));
         }
         ui.add_space(GAP);
         if seen.races.is_empty() && !searching && !seen.checking && seen.home.is_some() {
             let (title, words) = if seen.unchecked {
                 (tr("coach_places_unchecked"), tr("coach_the_organisers_pages_dont_answer"))
             } else if seen.looked.is_some() {
-                (tr("coach_no_races_with_places"), tr("coach_allow_more_kilometres"))
+                (tr("coach_no_races_found_that_surely"), tr("coach_allow_more_kilometres"))
             } else {
                 (tr("coach_no_races_yet"), tr("coach_press_find_races"))
             };
@@ -373,7 +373,7 @@ impl Running {
             });
         }
         let opening = self.opening.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let pick = seen.word.as_ref().and_then(|w| w.race.as_deref());
+        let pick = picked(seen).map(|r| (r.page.clone(), r.date));
         let w = ui.available_width();
         let cols = (((w + GAP) / (CARD + GAP)) as usize).max(1);
         let card_w = (w - GAP * (cols - 1) as f32) / cols as f32;
@@ -386,7 +386,7 @@ impl Running {
             for (i, card) in cards.iter().enumerate() {
                 let rect = Rect::from_min_size(all.min + vec2((card_w + GAP) * i as f32, 0.0), vec2(card_w, h));
                 let race = (card.race.page.clone(), card.race.date);
-                if card.show(ui, &s, rect, row * cols + i, pick == Some(&race.0), opening.as_ref() == Some(&race)) && opening.is_none() {
+                if card.show(ui, &s, rect, row * cols + i, pick.as_ref() == Some(&race), opening.as_ref() == Some(&race)) && opening.is_none() {
                     open = Some(race);
                 }
             }
@@ -412,6 +412,12 @@ impl Running {
     }
 }
 
+/// The race the coach's word advises.
+fn picked(seen: &CoachView) -> Option<&Race> {
+    let page = seen.word.as_ref()?.race.as_ref()?;
+    seen.races.iter().find(|r| r.page == *page)
+}
+
 /// A race: its picture with the day on it, then these lines under it.
 struct Card<'a> {
     race: &'a Race,
@@ -424,7 +430,7 @@ impl<'a> Card<'a> {
     fn new(ui: &Ui, s: &ColorScheme, race: &'a Race, home: Point, width: f32, now: Ts, tz: TzSpec) -> Self {
         let (w, place) = (width - 36.0, race.place_line(home));
         let small = TypeRole::BodyMedium.style();
-        let checked = tr!("coach_places_checked", time = moment(race.checked, now, tz));
+        let checked = tr!("coach_checked_on_the_organisers_site", time = moment(race.checked, now, tz));
         let last = match race.until {
             Some(until) => format!("{} · {checked}", tr!("coach_entries_until", day = format!("{} {}", until.day(), month_short(until.month())))),
             None => checked,
@@ -433,7 +439,7 @@ impl<'a> Card<'a> {
             race,
             lines: [
                 (None, lines(ui, TypeRole::TitleMedium.emphasized(), &race.name, s.on_surface, w, 2)),
-                (Some(Icon::Pin), lines(ui, small, &place, s.on_surface_variant, w - 24.0, 1)),
+                (Some(Icon::Pin), lines(ui, small, &place, s.on_surface_variant, w - 24.0, 2)),
                 (Some(Icon::Run), lines(ui, small, &race.distances_line(), s.on_surface_variant, w - 24.0, 2)),
                 (None, lines(ui, TypeRole::BodySmall.style(), &last, s.on_surface_variant, w, 2)),
             ],

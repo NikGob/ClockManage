@@ -39,6 +39,8 @@ pub struct Setup {
     replace: bool,
     /// Opened to set the iPhone up: scrolls to it.
     pub to_link: bool,
+    /// Opened to change the city: the same.
+    pub to_coach: bool,
     /// When the backend was last told that the link is on the screen.
     told: f64,
 }
@@ -188,7 +190,10 @@ impl Setup {
     fn coach(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, seen: Option<&CoachView>) {
         let cfg = &c.cfg.sport.coach;
         let mut to_ai = false;
-        section(ui, Some(tr("coach_coach_and_races")), Some(tr("coach_it_gets_your_workouts_and_reads")), |ui| {
+        if std::mem::take(&mut self.to_coach) {
+            ui.scroll_to_cursor(Some(Align::TOP));
+        }
+        section(ui, Some(tr("coach_coach_and_races")), Some(tr("coach_it_gets_your_city_your_goal")), |ui| {
             let desc = if cfg.enabled { tr("coach_it_works_by_itself_and_tells") } else { tr("coach_while_it_is_off_nothing_runs") };
             badge_row(ui, Badge::soft(ui, Icon::AutoAwesome), tr("coach_ai_coach"), None, Some(desc), |ui| {
                 if let Some(on) = switch(ui, "sport-coach", cfg.enabled, tr("coach_ai_coach"), None, true) {
@@ -224,7 +229,7 @@ impl Setup {
                 }
             });
             row(ui, tr("coach_how_often_to_look"), None, None, |ui| {
-                let names = [tr("coach_every_day"), tr("coach_3_days"), tr("log_week"), tr("coach_2_weeks"), tr("coach_month")];
+                let names = [tr("coach_day"), tr("coach_3_days"), tr("log_week"), tr("coach_2_weeks"), tr("coach_month")];
                 let all: Vec<_> = EVERY_DAYS.into_iter().zip(names).map(|(n, name)| (n, name, None, true)).collect();
                 if let Some(n) = segmented(ui, "sport-coach-days", cfg.every_days, &all) {
                     save(c, move |s| s.coach.every_days = n);
