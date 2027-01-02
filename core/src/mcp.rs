@@ -434,9 +434,10 @@ fn meal_tools() -> Value {
                             "type": "object",
                             "properties": {
                                 "diet_says": { "type": "string", "maxLength": 90, "description": "The rule in the words of the diet" },
-                                "foods": { "type": "array", "minItems": 1, "items": { "type": "string", "maxLength": 40 }, "description": "Every food of that kind, ten or so, each by the plain name it would have on this list: in the user's language, not only the diet's own example, and no conditions. For \"no plain pasta (penne)\": penne, spaghetti, fusilli, macaroni, noodles, lasagne and so on. An item whose `name` has one of these in it is refused, unless it is in on_every_list" }
+                                "foods": { "type": "array", "minItems": 1, "items": { "type": "string", "maxLength": 40 }, "description": "Every food of that kind, ten or so, each by the plain name it would have on this list: in the user's language, not only the diet's own example, and no conditions. For \"no plain pasta (penne)\": penne, spaghetti, fusilli, macaroni, noodles, lasagne and so on. An item with one of these in its `name`, or in the store's name of the product, is refused, unless it is in on_every_list" },
+                                "in_stores": { "type": "array", "items": { "type": "string", "maxLength": 40 }, "description": "The same foods as the product names of these stores have them: in the language of the stores, each word in the forms met there, in any order. For ham and white bread in Czech stores: šunka, šunkou, šunkový, bílý chléb. Only what the diet rules out: not just chléb. A pack in `others` with one of these in its name is left out" }
                             },
-                            "required": ["diet_says", "foods"]
+                            "required": ["diet_says", "foods", "in_stores"]
                         }
                     },
                     "groups": {
