@@ -7,6 +7,7 @@ pub mod app;
 pub mod blocker;
 #[cfg(target_os = "linux")]
 pub mod idle;
+mod inbox;
 pub mod iphone;
 pub mod mcp_server;
 pub mod meals;

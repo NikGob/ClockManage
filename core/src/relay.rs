@@ -1,5 +1,7 @@
-//! The iPhone web app and the PC talk through public ntfy.sh topics (no account, no server of
-//! our own): every message is AES-256-GCM sealed with a key only the two of them know.
+//! The iPhone web app and the PC talk through public services (no account, no server of our own):
+//! the PC through ntfy.sh topics, the phone through an address the PC tells it
+//! (`backend/src/inbox.rs`), because ntfy.sh takes no messages from web pages of other sites.
+//! Every message is AES-256-GCM sealed with a key only the two of them know.
 //!
 //! Pairing: the PC shows a short code (and a QR with it). Both sides derive a topic and a key
 //! from the code; the PC posts the long-term link there, sealed with the code key.
@@ -15,18 +17,21 @@ use subtle::ConstantTimeEq;
 use crate::webpush::{b64, unb64};
 
 pub const NTFY: &str = "https://ntfy.sh";
-/// ntfy.sh caps a message at 4096 bytes; a part with its prefix stays well below.
+/// The services cap a message at 4096 bytes; a part with its prefix stays well below.
 const PART: usize = 3000;
 const CODE_ABC: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
-/// A paired web app: two topics and the key that seals what goes through them.
+/// A paired web app: where each side sends to, and the key that seals it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Link {
     pub key: String,
-    /// Phone → PC: its push subscription, diet edits.
+    /// Phone → PC: the address the page posts to, empty until the PC has one. Its push
+    /// subscription, picks asked for, diet edits.
     pub up: String,
-    /// PC → phone: the current diet.
+    /// What the service there needs to go on from where the PC left off.
+    pub up_id: String,
+    /// PC → phone: an ntfy.sh topic. The day, the picks and the diet.
     pub down: String,
 }
 
@@ -41,7 +46,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn new_link() -> Link {
-    Link { key: b64(&random(32)), up: format!("cm{}", hex(&random(16))), down: format!("cm{}", hex(&random(16))) }
+    Link { key: b64(&random(32)), down: format!("cm{}", hex(&random(16))), ..Link::default() }
 }
 
 /// Eight characters without look-alikes (0/O, 1/I), shown as ABCD-EFGH.
@@ -81,7 +86,7 @@ pub fn open(key: &[u8], sealed: &str) -> Result<Vec<u8>, String> {
         .map_err(|_| "bad message".to_string())
 }
 
-/// One sealed message as ntfy bodies: `id:i/n:part`.
+/// One sealed message as the bodies to send: `id:i/n:part`.
 pub fn parts(sealed: &str) -> Vec<String> {
     let id = hex(&random(4));
     let chunks: Vec<&str> = sealed.as_bytes().chunks(PART).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
@@ -89,34 +94,48 @@ pub fn parts(sealed: &str) -> Vec<String> {
     chunks.iter().enumerate().map(|(i, c)| format!("{id}:{i}/{n}:{c}")).collect()
 }
 
-/// Whole sealed messages out of ntfy bodies (in the order they arrived), with the time of
-/// their last part; incomplete ones are skipped.
-pub fn assemble(bodies: &[(i64, String)]) -> Vec<(i64, String)> {
-    let mut groups: Vec<(String, usize, Vec<Option<String>>, i64)> = Vec::new();
-    for (time, body) in bodies {
+/// Puts sealed messages together from bodies that come one by one.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Parts {
+    /// Those with parts still missing: (id, its parts).
+    open: Vec<(String, Vec<Option<String>>)>,
+    /// The ids of the last whole ones.
+    done: Vec<String>,
+}
+
+impl Parts {
+    /// Takes one body: the sealed message, when that was its last missing part. A part that comes
+    /// again is left out, and so is anything that isn't a part.
+    pub fn add(&mut self, body: &str) -> Option<String> {
         let mut it = body.splitn(3, ':');
-        let (Some(id), Some(pos), Some(part)) = (it.next(), it.next(), it.next()) else { continue };
-        let Some((i, n)) = pos.split_once('/').and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?))) else { continue };
-        if n == 0 || i >= n || n > 64 {
-            continue;
+        let (id, pos, part) = (it.next()?, it.next()?, it.next()?);
+        let (i, n) = pos.split_once('/')?;
+        let (i, n) = (i.parse::<usize>().ok()?, n.parse::<usize>().ok()?);
+        if i >= n || n > 64 || self.done.iter().any(|d| d == id) {
+            return None;
         }
-        let g = match groups.iter().position(|g| g.0 == id && g.1 == n) {
-            Some(g) => g,
+        let at = match self.open.iter().position(|(o, parts)| o == id && parts.len() == n) {
+            Some(at) => at,
             None => {
-                groups.push((id.to_string(), n, vec![None; n], 0));
-                groups.len() - 1
+                // A message cut short would wait forever: only the last few do.
+                if self.open.len() == 8 {
+                    self.open.remove(0);
+                }
+                self.open.push((id.to_string(), vec![None; n]));
+                self.open.len() - 1
             }
         };
-        groups[g].2[i] = Some(part.to_string());
-        groups[g].3 = groups[g].3.max(*time);
+        self.open[at].1[i] = Some(part.to_string());
+        if self.open[at].1.iter().any(Option::is_none) {
+            return None;
+        }
+        let (id, parts) = self.open.remove(at);
+        if self.done.len() == 64 {
+            self.done.remove(0);
+        }
+        self.done.push(id);
+        Some(parts.into_iter().flatten().collect())
     }
-    let mut done: Vec<(i64, String)> = groups
-        .into_iter()
-        .filter(|g| g.2.iter().all(Option::is_some))
-        .map(|g| (g.3, g.2.into_iter().flatten().collect()))
-        .collect();
-    done.sort_by_key(|d| d.0);
-    done
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -254,11 +273,15 @@ mod tests {
         let s = seal(&key, "x".repeat(7000).as_bytes());
         let p = parts(&s);
         assert_eq!(p.len(), 4);
-        let mut bodies: Vec<(i64, String)> = p.iter().enumerate().map(|(i, b)| (10 + i as i64, b.clone())).collect();
-        bodies.insert(1, (5, "junk".into()));
-        bodies.swap(2, 3);
-        let whole = assemble(&bodies);
-        assert_eq!(whole, vec![(13, s.clone())]);
-        assert!(assemble(&bodies[..2]).is_empty());
+        // Out of order, with another message, junk and a repeated part in between.
+        let mut all = Parts::default();
+        let other = parts("short").remove(0);
+        for body in [&p[1], "junk", "id:1/1:beyond the end", &p[3], &p[0], &p[1]] {
+            assert_eq!(all.add(body), None);
+        }
+        assert_eq!(all.add(&other).as_deref(), Some("short"));
+        assert_eq!(all.add(&p[2]), Some(s));
+        // The service repeats what it saw no ack for.
+        assert!(p.iter().chain([&other]).all(|body| all.add(body).is_none()));
     }
 }

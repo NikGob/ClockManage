@@ -65,8 +65,6 @@ pub struct Meals {
     pub old_link: Option<Link>,
     #[serde(rename = "subscription", skip_serializing)]
     pub old_subscription: Option<Subscription>,
-    #[serde(rename = "relay_seen", skip_serializing)]
-    pub old_relay_seen: Option<i64>,
 }
 
 /// A diet for a clear head on study days; the user's own replaces it.
@@ -92,7 +90,6 @@ impl Default for Meals {
             old_vapid_key: None,
             old_link: None,
             old_subscription: None,
-            old_relay_seen: None,
         }
     }
 }

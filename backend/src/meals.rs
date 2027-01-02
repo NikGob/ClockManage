@@ -618,7 +618,8 @@ pub fn from_phone(shared: &Arc<Shared>, msg: &Value) {
         return;
     }
     match msg["t"].as_str() {
-        Some("pick") => {
+        // The web app waits 10 minutes: asked while the PC was off, it isn't made hours later.
+        Some("pick") if clock::now_ts() - msg["at"].as_i64().unwrap_or(0) <= 600_000 => {
             if let Some(kind) = meals::KINDS.into_iter().find(|k| msg["kind"].as_str() == Some(*k)) {
                 let _ = run_agent(shared.clone(), None, kind, true);
             }

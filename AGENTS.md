@@ -11,6 +11,7 @@ Before every commit (any OS, same as the Linux CI job):
 
 ```sh
 cargo test -p clockmanage-core -p cm-guard -p clockmanage-backend
+node --test scripts/pwa-test.mjs   # if you touched pwa/
 ```
 
 This never compiles the app in `src-tauri/`. If you touched `src-tauri/` or `backend/`, or a `core` API they use (for example the `McpHost` trait), also check the app on Windows and on Linux. On Windows the app needs the launch guard as a sidecar, the same way the Windows CI job does:
@@ -133,7 +134,7 @@ Copying a locale file is not enough: the list of languages is wired into the cod
 
 Meals is off by default (`Config::meals.enabled`, *Settings → Meals*). While it is off nothing of it may run: its thread isn't started (`meals::wake` starts it when it is turned on), it makes no requests, the menu has no Meals screen and MCP neither lists nor runs its tools (`MEAL_TOOLS` in `core/src/mcp.rs`). Keep it that way for anything you add to Meals, and gate new Meals commands with `check_on`.
 
-The paired iPhone is not part of Meals: its relay thread (`backend/src/iphone.rs`) runs while an iPhone is linked and sends it the day. What the web app sends for Meals goes to `meals::from_phone`, which ignores it while Meals is off; Meals sends its picks and the diet through `iphone::send` and `iphone::push`, only while it is on.
+The paired iPhone is not part of Meals: its relay thread (`backend/src/iphone.rs`) runs while an iPhone is linked and sends it the day. The PC sends through ntfy.sh, but ntfy.sh takes no messages from web pages of other sites, so the web app sends to an address the PC has at Mozilla's push service or, where the PC can't reach that, at another public ntfy server (`backend/src/inbox.rs`). What the web app sends for Meals goes to `meals::from_phone`, which ignores it while Meals is off; Meals sends its picks and the diet through `iphone::send` and `iphone::push`, only while it is on.
 
 ### Adding a delivery service
 
@@ -166,7 +167,7 @@ Texts never name a service: they take the brand name as `{service}`.
 | the i18n machinery or a language | the Languages badge, Good to know, the localization paragraph in Development |
 | the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
 | meals, delivery services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`) | Food that fits your diet, the MCP tool table, Good to know (internet requests) |
-| the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
+| the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `backend/src/inbox.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |
 
 ### Pictures
