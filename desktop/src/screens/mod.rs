@@ -106,6 +106,7 @@ impl Screens {
         self.plan.config_changed();
         self.settings.config_changed();
         self.block.config_changed();
+        self.sport.entered();
     }
 
     pub fn meals_changed(&mut self) {

@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use clockmanage_backend::coach::CoachView;
 use clockmanage_backend::sport::{self as backend, SportView};
 use clockmanage_backend::{app, iphone, Shared};
 use clockmanage_core::clock::{self, Ts, TzSpec, MIN, SEC};
-use clockmanage_core::coach::EVERY_DAYS;
+use clockmanage_core::coach::{EVERY_DAYS, KM};
 use clockmanage_core::i18n::tr;
 use clockmanage_core::races::Distance;
 use clockmanage_core::sport::{Meant, Signal, Sport as SportCfg};
@@ -78,7 +79,7 @@ pub fn meaning(s: &Signal) -> String {
 
 impl Setup {
     /// True when it is time to ask the backend for a new view.
-    pub fn show(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, seen: &SportView) -> bool {
+    pub fn show(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, seen: &SportView, coach: Option<&CoachView>) -> bool {
         // As wide as the settings.
         let w = (ui.available_width() - 12.0).min(READABLE);
         ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
@@ -86,7 +87,7 @@ impl Setup {
             ui.spacing_mut().item_spacing.y = 0.0;
             self.workouts(ui, c);
             self.reminders(ui, c);
-            self.coach(ui, c);
+            self.coach(ui, c, coach);
             self.link(ui, c, seen);
         });
         // The PC looks more often while somebody waits here for the first signal.
@@ -144,7 +145,8 @@ impl Setup {
                     save(c, move |s| s.minutes = n);
                 }
             });
-            row(ui, tr("sport_goal_a_week"), None, Some(tr("sport_days_with_a_workout")), |ui| {
+            let about = if cfg.coach.enabled { tr("coach_every_monday_it_compares") } else { tr("sport_days_with_a_workout") };
+            row(ui, tr("sport_goal_a_week"), None, Some(about), |ui| {
                 if let Some(n) = stepper(ui, "sport-goal", cfg.goal, &Step { min: 1, max: 7, step: 1, unit: "", ceil: 7 }) {
                     save(c, move |s| s.goal = n);
                 }
@@ -183,7 +185,7 @@ impl Setup {
         }
     }
 
-    fn coach(&mut self, ui: &mut Ui, c: &mut Ctx<'_>) {
+    fn coach(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, seen: Option<&CoachView>) {
         let cfg = &c.cfg.sport.coach;
         let mut to_ai = false;
         section(ui, Some(tr("coach_coach_and_races")), Some(tr("coach_it_gets_your_workouts_and_reads")), |ui| {
@@ -196,7 +198,32 @@ impl Setup {
             if !cfg.enabled {
                 return;
             }
-            row(ui, tr("coach_how_often"), None, None, |ui| {
+            let town = seen.and_then(|v| v.home.as_ref()).map(|town| town.full());
+            let about = match (&town, seen) {
+                (Some(town), _) if cfg.city.is_empty() => tr!("coach_by_the_time_zone_town", town = town),
+                (Some(town), _) => tr!("coach_on_the_map_town", town = town),
+                (None, Some(seen)) => seen.around.clone(),
+                (None, None) => String::new(),
+            };
+            row(ui, tr("coach_your_city"), None, Some(&about), |ui| {
+                let buf = self.edits.entry("city".into()).or_insert_with(|| cfg.city.clone());
+                let r = field(ui, Id::new("cm-sport-city"), buf, 200.0, None, true);
+                // Left for another window too: what was typed isn't lost.
+                if !r.has_focus() {
+                    let city = self.edits.remove("city").unwrap_or_default();
+                    if city != cfg.city {
+                        save(c, move |s| s.coach.city = city);
+                    }
+                }
+            });
+            row(ui, tr("coach_not_farther_than_km"), None, Some(tr("coach_in_a_straight_line")), |ui| {
+                let names = KM.map(|km| km.to_string());
+                let all: Vec<_> = KM.into_iter().zip(&names).map(|(km, name)| (km, name.as_str(), None, true)).collect();
+                if let Some(km) = segmented(ui, "sport-coach-km", cfg.km, &all) {
+                    save(c, move |s| s.coach.km = km);
+                }
+            });
+            row(ui, tr("coach_how_often_to_look"), None, None, |ui| {
                 let names = [tr("coach_every_day"), tr("coach_3_days"), tr("log_week"), tr("coach_2_weeks"), tr("coach_month")];
                 let all: Vec<_> = EVERY_DAYS.into_iter().zip(names).map(|(n, name)| (n, name, None, true)).collect();
                 if let Some(n) = segmented(ui, "sport-coach-days", cfg.every_days, &all) {
@@ -218,35 +245,15 @@ impl Setup {
                 }
             });
             item(ui, false, |ui| {
-                let city = clockmanage_core::coach::Coach::default().near(c.cfg.tz_spec());
-                let about = if city.is_empty() { tr("coach_cities_and_countries_say_one").into() } else { tr!("coach_cities_and_countries_empty", city = city) };
-                heading(ui, tr("log_where"), &about);
-                ui.add_space(12.0);
-                let buf = self.edits.entry("races-place".into()).or_insert_with(|| cfg.place.clone());
-                let r = field(ui, Id::new("cm-sport-races-place"), buf, ui.available_width(), None, true);
-                if r.lost_focus() {
-                    let place = std::mem::take(buf);
-                    self.edits.remove("races-place");
-                    if place != cfg.place {
-                        save(c, move |s| s.coach.place = place);
-                    }
-                } else if !r.has_focus() {
-                    buf.clone_from(&cfg.place);
-                }
-            });
-            item(ui, false, |ui| {
                 heading(ui, tr("coach_about_you"), tr("coach_your_goal_how_long_you_have"));
                 ui.add_space(12.0);
                 let buf = self.edits.entry("about".into()).or_insert_with(|| cfg.about.clone());
                 let r = text_box(ui, "about", buf, 3);
-                if r.lost_focus() {
-                    let about = std::mem::take(buf);
-                    self.edits.remove("about");
+                if !r.has_focus() {
+                    let about = self.edits.remove("about").unwrap_or_default();
                     if about != cfg.about {
                         save(c, move |s| s.coach.about = about);
                     }
-                } else if !r.has_focus() {
-                    buf.clone_from(&cfg.about);
                 }
             });
             row(ui, tr("settings_who_does_the_work"), None, Some(ai::who(c.cfg)), |ui| {

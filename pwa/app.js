@@ -491,8 +491,12 @@ function swipe(track) {
   track.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) return;
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); dx = 0; way = null;
+    // The rest of the touch goes to what it began on, also once a message has taken that off the page.
+    e.target.addEventListener('touchmove', move, { passive: true });
+    e.target.addEventListener('touchend', end);
+    e.target.addEventListener('touchcancel', end);
   }, { passive: true });
-  track.addEventListener('touchmove', (e) => {
+  const move = (e) => {
     const ddx = e.touches[0].clientX - x0;
     const ddy = e.touches[0].clientY - y0;
     if (!way && Math.hypot(ddx, ddy) > 10) way = Math.abs(ddx) > Math.abs(ddy) * 1.2 && !e.target.closest('textarea, input') ? 'x' : 'y';
@@ -502,7 +506,7 @@ function swipe(track) {
     dx = (i === 0 && ddx > 0) || (i === shell.ids.length - 1 && ddx < 0) ? ddx / 4 : ddx;
     track.classList.add('drag');
     track.style.transform = `translateX(calc(${-i * 100}% + ${dx}px))`;
-  }, { passive: true });
+  };
   const end = () => {
     if (way !== 'x') return;
     way = null;
@@ -513,8 +517,6 @@ function swipe(track) {
     const next = shell.ids[Math.min(shell.ids.length - 1, Math.max(0, i + go))];
     if (next !== tab) select(next); else select(tab, true);
   };
-  track.addEventListener('touchend', end);
-  track.addEventListener('touchcancel', end);
 }
 
 function renderAll(s) {
@@ -695,9 +697,9 @@ function money(minor, currency) {
   return plain();
 }
 
-async function cachedPicks() {
+async function cached(name) {
   try {
-    const r = await (await caches.open('cm')).match('picks.json');
+    const r = await (await caches.open('cm')).match(name);
     return r ? await r.json() : null;
   } catch { return null; }
 }
@@ -988,22 +990,24 @@ function sportHero(sp, state, now) {
 
 // "Running", while the coach is on on the PC: what it says and the races one can still enter.
 let sportTab = 'today'; // or 'running'
+let wish = null; // what was asked of the coach here: when, and the message it had sent last by then
 
 /** The coach as the PC sent it last (`for_phone` in core/src/coach.rs); null while it is off. The PC
- *  may have been off for days since: a race whose places nobody checked lately doesn't show, and no
- *  work takes that long. */
+ *  repeats it every 10 hours and the relay keeps it for 12: an older one may have been followed by a
+ *  "sold out" that is lost, so its races don't show. Neither do those whose places nobody checked
+ *  lately, and no work takes that long. */
 function coachNow(s, now) {
   if (!s.day.sport.coach) return null;
   const coach = s.coach || { races: [] };
   const today = new Date(now).toLocaleDateString('sv');
   const ahead = coach.races.map((r, i) => ({ ...r, drawn: (i % 4) + 1 })).filter((r) => r.date > today && (r.until || r.date) >= today);
-  const races = ahead.filter((r) => now - r.checked < coach.fresh);
-  return { ...coach, at_work: now - coach.at < 15 * MIN ? coach.at_work : null, races, unchecked: ahead.length > races.length };
+  const races = Date.now() - coach.since < 12 * 60 * MIN ? ahead.filter((r) => now - r.checked < coach.fresh) : [];
+  return { ...coach, at: 0, since: 0, at_work: now - coach.at < 15 * MIN ? coach.at_work : null, races, unchecked: coach.unchecked || ahead.length > races.length, waits: !!wish };
 }
 
 /** Its headline, the words under it and the face to them. */
 function coachSays({ at_work, word }) {
-  if (at_work === 'word') return { title: tr('coach_im_looking_at_your_training'), text: tr('coach_it_takes_a_minute_or_two'), mood: 'thinking' };
+  if (at_work === 'word') return { title: tr('coach_im_looking_at_your_training'), text: tr('coach_it_takes_about_a_minute'), mood: 'thinking' };
   const { headline, text, mood } = word || { headline: tr('coach_hi_im_your_coach'), text: tr('coach_ask_me_how_it_goes'), mood: 'happy' };
   return { title: headline, text, mood: at_work ? 'thinking' : mood, next: word?.next };
 }
@@ -1030,29 +1034,43 @@ function raceHtml(r, picked) {
 }
 
 function runningHtml(coach) {
-  const { at_work, word, races, unchecked, looked, near } = coach;
+  const { at_work, word, races, unchecked, looked, home, near, waits } = coach;
   const { title, text, next } = coachSays(coach);
   const pick = next && races.find((r) => r.page === word.race);
   const step = (ic, label, what) => `<div class="step">${icon(ic)}<span><b>${label}</b>${esc(what)}</span></div>`;
-  const ask = (job, ic, label) => `<button class="btn tonal" data-ask="${job}"${at_work ? ' disabled' : ''}>${icon(ic)}${label}</button>`;
-  const empty = unchecked ? [tr('pwa_coach_places_unchecked'), tr('pwa_coach_the_pc_checks_them')]
-    : looked ? [tr('coach_no_races_with_places'), tr('pwa_coach_try_another_place')] : [tr('coach_no_races_yet'), tr('coach_press_find_races')];
+  const ask = (job, ic, label) => `<button class="btn tonal" data-ask="${job}"${at_work || waits ? ' disabled' : ''}>${icon(ic)}${label}</button>`;
+  const empty = unchecked ? [tr('coach_places_unchecked'), tr('pwa_coach_the_pc_checks_them')]
+    : looked ? [tr('coach_no_races_with_places'), tr('pwa_coach_allow_more_kilometres')] : [tr('coach_no_races_yet'), tr('coach_press_find_races')];
   return `<div class="coach"></div>
     <div class="says"><div class="title">${esc(title)}</div><p>${esc(text)}</p>
       ${next ? step('arrow', tr('coach_next_step'), next) : ''}${pick ? step('run', tr('coach_coachs_pick'), `${pick.name} · ${raceDays(pick)}`) : ''}
       ${at_work === 'word' ? '' : `<div class="row">${ask('word', 'spark', word ? tr('coach_ask_again') : tr('coach_ask_the_coach'))}${word ? `<span class="muted">${esc(tr('coach_said_by_an_ai', { time: moment(word.at) }))}</span>` : ''}</div>`}</div>
     ${coach.failed && !at_work ? `<div class="line error">${icon('warning')}<span>${esc(`${tr('coach_the_coach_couldnt_do_it')}: ${coach.failed}`)}</span></div>` : ''}
     <div class="races-top"><h2>${tr('coach_races')}</h2>${ask('races', 'search', tr('coach_find_races'))}</div>
-    <div class="muted">${near ? `${esc(tr('coach_where_place', { place: near }))}<br>` : ''}${at_work === 'races' ? tr('coach_looking_for_races_it_takes') : looked ? esc(tr('coach_looked_for', { time: moment(looked) })) : ''}</div>
+    ${near ? `<div class="near">${icon('pin')}<span>${esc(near)}</span></div>` : ''}
+    <div class="muted">${at_work === 'races' ? tr('coach_looking_for_races_it_takes') : looked ? esc(tr('coach_looked_for', { time: moment(looked) })) : ''}</div>
     ${races.length ? `<div class="races">${races.map((r) => raceHtml(r, r === pick)).join('')}</div><p class="muted">${tr('pwa_coach_only_races_with_places')}</p>`
-    : at_work === 'races' ? '' : `<div class="card"><b>${empty[0]}</b><div class="muted">${empty[1]}</div></div>`}`;
+    : at_work === 'races' || !home ? '' : `<div class="card"><b>${empty[0]}</b><div class="muted">${empty[1]}</div></div>`}`;
 }
 
 /** The coach on Sport's "Today": its face and headline; a press opens "Running". */
 function briefHtml(coach) {
   const { title, next } = coachSays(coach);
   return `<button class="card brief" data-sub="running"><span class="coach"></span><span><b>${esc(title)}</b>${next ? `<span class="muted">${esc(next)}</span>` : ''}
-    <span class="left">${tr('coach_races_with_places_left', { n: coach.races.length })}</span></span>${icon('chev', 'chev')}</button>`;
+    ${coach.races.length ? `<span class="left">${tr('coach_races_with_places_left', { n: coach.races.length })}</span>` : ''}</span>${icon('chev', 'chev')}</button>`;
+}
+
+/** The months, the newest first: in each of their weeks the days with a workout, filled when the
+ *  goal was met; this week has a frame. The first week alone says nothing more than the card above. */
+function monthsHtml(months, goal) {
+  if (months.flatMap((m) => m.weeks).length < 2) return '';
+  const rows = months.toReversed().map(({ first, weeks, going, met, of }) => {
+    const name = new Date(`${first}T12:00`).toLocaleDateString(LOCALE, { month: 'short' }).replace('.', '');
+    const result = of ? tr('sport_met_of', { met, of }) : '–';
+    const days = weeks.map((n, i) => `<i class="${n >= goal ? 'met' : n ? 'some' : ''}${going && i === weeks.length - 1 ? ' now' : ''}">${n}</i>`).join('');
+    return `<div class="month" role="img" aria-label="${name}: ${weeks.join(', ')}. ${tr('sport_goal_met')}: ${result}"><b>${name}</b>${days}<span>${result}</span></div>`;
+  });
+  return `<h2>${tr('sport_workouts_by_week')}</h2><div class="card months"><div class="muted">${tr('sport_goal_met')}</div>${rows.join('')}</div>`;
 }
 
 function sportHtml(sp, h, coach) {
@@ -1073,6 +1091,7 @@ function sportHtml(sp, h, coach) {
     <div class="card"><div class="wk">${week}</div>
       <div class="week-foot"><span>${tr('sport_workouts_of', { done: sp.now.done, goal: sp.goal })}</span>${sp.now.streak ? `<span>${tr('sport_weeks_in_a_row', { n: sp.now.streak })}</span>` : ''}</div></div>
     ${coach ? briefHtml(coach) : ''}
+    ${monthsHtml(sp.now.months || [], sp.goal)}
     <h2>${tr('sport_iphone_arrival_and_departure')}</h2>
     <div class="card"><p>${tr('sport_two_automations_tell_the_pc')}</p>
       <ol class="steps">${steps.map((step) => `<li>${step}</li>`).join('')}</ol>
@@ -1087,27 +1106,40 @@ function renderSport(s) {
   const now = pcNow();
   const state = sportState(sp, now);
   const h = sportHero(sp, state, now);
+  if (wish && wish.since !== s.coach?.since) wish = null;
+  if (wish && Date.now() - wish.at > 2 * MIN) {
+    wish = null;
+    toast(tr('android_net_the_pc_doesnt_answer'));
+  }
   const coach = coachNow(s, now);
   const running = coach && sportTab === 'running';
-  // All that the page shows: it is built again when any of it changes.
-  const key = JSON.stringify([running ? 'running' : state, sp, coach]);
+  // All that the page shows, and the day that "12:40" is of: it is built again when any of it changes.
+  const key = JSON.stringify([running ? 'running' : state, sp, coach, new Date().toDateString()]);
   if (shell.sportKey !== key) {
     shell.sportKey = key;
     const subs = [['today', tr('main_today')], ['running', tr('sport_running')]];
     const sub = ([id, label]) => `<button class="chip${running === (id === 'running') ? ' on' : ''}" aria-pressed="${running === (id === 'running')}" data-sub="${id}">${label}</button>`;
-    page.innerHTML = `<h1>${tr('main_sport')}</h1>${coach ? `<div class="chips subs">${subs.map(sub).join('')}</div>` : ''}${running ? runningHtml(coach) : sportHtml(sp, h, coach)}`;
+    const next = document.createElement('template');
+    next.innerHTML = `<h1>${tr('main_sport')}</h1>${coach ? `<div class="chips subs">${subs.map(sub).join('')}</div>` : ''}<div>${running ? runningHtml(coach) : sportHtml(sp, h, coach)}</div>`;
+    morph(page, next.content);
     shell.sportDial = running ? null : new Dial(page.querySelector('#sdial'));
     page.querySelectorAll('[data-sub]').forEach((b) => { b.onclick = () => { sportTab = b.dataset.sub; page.scrollTop = 0; renderSport(load()); }; });
-    page.querySelectorAll('[data-ask]').forEach((b) => { b.onclick = () => say({ t: 'coach', ask: b.dataset.ask }); });
+    page.querySelectorAll('[data-ask]').forEach((b) => { b.onclick = () => {
+      wish = { at: Date.now(), since: load().coach?.since };
+      say({ t: 'coach', ask: b.dataset.ask }).then((sent) => { if (!sent) wish = null; });
+      renderSport(load());
+    }; });
     page.querySelectorAll('.pic img').forEach((img) => {
       img.onerror = () => img.remove();
       // A logo or an advertising strip is no photo, as on the PC (desktop/src/photos.rs).
       img.onload = () => { const [w, h] = [img.naturalWidth, img.naturalHeight]; if (w < 300 || h < 180 || w / h < 0.6 || w / h >= 2.6) img.remove(); else img.classList.add('in'); };
+      if (img.complete && img.naturalWidth) img.onload();
     });
     const say = async (msg) => {
       try {
         await send({ t: 'sport', ...msg });
         toast(tr('pwa_sport_sent_the_page_changes'));
+        return true;
       } catch (e) { toast(tr('pwa_couldnt_send', { error: e.message })); }
     };
     page.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => say({ act: b.dataset.act }); });
@@ -1235,8 +1267,9 @@ async function take(msg, time) {
     }
     return true;
   }
-  if (msg.t === 'coach' && msg.at > (s.coach?.at || 0)) {
-    store({ coach: msg });
+  // The copy a push left has no time: the relay's is the whole one.
+  if (msg.t === 'coach' && (time ? at >= (s.coach?.since || 0) : msg.at > (s.coach?.at || 0))) {
+    store({ coach: { ...msg, since: at } });
     return true;
   }
   if (msg.t === 'diet' && msg.at > (s.diet?.at || 0)) {
@@ -1263,11 +1296,12 @@ function refresh() {
   else renderAll(s);
 }
 
-/** Takes what the worker left while the page was closed or hidden: the list of a push, the end of a
- *  run, the wish to see Meals or the coach. */
+/** Takes what the worker left while the page was closed or hidden: the list or the coach's word of a
+ *  push, the end of a run, the wish to see Meals or the coach. */
 async function look() {
-  const [kept, over, meals, coach] = await Promise.all([cachedPicks(), left('over'), left('open'), left('coach')]);
+  const [kept, said, over, meals, coach] = await Promise.all([cached('picks.json'), cached('coach.json'), left('over'), left('open'), left('coach')]);
   if (kept?.at > (picksNow?.at || 0)) picksNow = kept;
+  if (said && await left('coach.json')) await take(said, 0);
   if (over) store({ pending: null });
   if (coach) sportTab = 'running';
   const to = meals ? 'meals' : coach ? 'sport' : null;

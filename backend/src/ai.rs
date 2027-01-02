@@ -74,14 +74,22 @@ pub fn agent(shared: &Shared, task: &Task) -> Result<Agent, String> {
     Ok(Agent::Program(command))
 }
 
+/// How an agent ended by itself.
+pub struct Ended {
+    /// It says that it got through: Claude Code doesn't when the plan's limit stops it.
+    pub well: bool,
+    /// Its last words.
+    pub said: String,
+}
+
 impl Agent {
-    /// Has the task done, which takes minutes: the last words of the agent, or why it ended early.
+    /// Has the task done, which takes minutes: how the agent ended, or why it was ended early.
     /// Whether the result was saved is the feature's to know.
-    pub fn run(self, shared: &Arc<Shared>, task: Task) -> Result<String, String> {
+    pub fn run(self, shared: &Arc<Shared>, task: Task) -> Result<Ended, String> {
         AT_WORK.fetch_add(1, Ordering::Relaxed);
         let ended = match self {
             Agent::Program(command) => spawn_and_wait(shared, command, &task),
-            Agent::Own(service) => ask_model(shared, service, task),
+            Agent::Own(service) => ask_model(shared, service, task).map(|said| Ended { well: true, said }),
         };
         AT_WORK.fetch_sub(1, Ordering::Relaxed);
         ended
@@ -218,7 +226,7 @@ fn ask_model(shared: &Arc<Shared>, service: agent::Service, task: Task) -> Resul
 }
 
 /// Runs a program with the prompt on stdin; the tail of its output when it ends by itself.
-fn spawn_and_wait(shared: &Shared, mut command: Command, task: &Task) -> Result<String, String> {
+fn spawn_and_wait(shared: &Shared, mut command: Command, task: &Task) -> Result<Ended, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -241,7 +249,8 @@ fn spawn_and_wait(shared: &Shared, mut command: Command, task: &Task) -> Result<
     };
     let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    if let Err(e) = wait(shared, task.on, || matches!(child.try_wait(), Ok(Some(_)))) {
+    let mut status = None;
+    if let Err(e) = wait(shared, task.on, || { status = child.try_wait().ok().flatten(); status.is_some() }) {
         kill_tree(&mut child);
         return Err(e);
     }
@@ -249,8 +258,8 @@ fn spawn_and_wait(shared: &Shared, mut command: Command, task: &Task) -> Result<
     let text = |pipe: mpsc::Receiver<String>| pipe.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
     // What the agent said last is on stdout.
     let text = format!("{}\n{}", text(err), text(out));
-    let tail: String = text.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
-    Ok(tail)
+    let said = text.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+    Ok(Ended { well: status.is_some_and(|s| s.success()), said })
 }
 
 // ---- what the windows ask for ----

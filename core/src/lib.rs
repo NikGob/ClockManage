@@ -6,6 +6,7 @@ pub mod clock;
 pub mod coach;
 pub mod config;
 pub mod day;
+pub mod geo;
 pub mod i18n;
 pub mod iphone;
 pub mod mcp;

@@ -161,21 +161,19 @@ impl Settings {
         }
     }
 
-    /// A field that saves when it is left or on Enter.
+    /// A field that saves when it is left, for another window too, or on Enter.
     fn ai_field(&mut self, ui: &mut Ui, c: &Ctx<'_>, cfg: &mut Config, id: &str, hint: &str) {
         // One for each service: Undo must not bring back the model of another.
         let key = format!("{id} {}", cfg.ai.provider);
         let saved = text(&mut cfg.ai, id).clone();
         let typed = self.edits.entry(key.clone()).or_insert_with(|| saved.clone());
         let r = field(ui, &key, typed, hint, ui.available_width(), Kind::Code);
-        if r.lost_focus() {
+        if !r.has_focus() {
             let typed = self.edits.remove(&key).unwrap_or_default().trim().to_owned();
             if typed != saved {
                 *text(&mut cfg.ai, id) = typed;
                 self.save(c, cfg, None);
             }
-        } else if !r.has_focus() {
-            *typed = saved;
         }
     }
 

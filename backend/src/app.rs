@@ -1852,7 +1852,8 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let phone_changed = cfg.phone.enabled != g.cfg.phone.enabled || cfg.phone.port != g.cfg.phone.port;
         let meals_changed = cfg.meals.enabled != g.cfg.meals.enabled;
         let sport_changed = cfg.sport.enabled != g.cfg.sport.enabled;
-        let coach_changed = cfg.sport.coach_on() != g.cfg.sport.coach_on();
+        let coach = |c: &Config| (c.sport.coach_on(), c.sport.coach.near(c.tz_spec()), c.sport.coach.km, c.sport.coach.distances.clone());
+        let coach_changed = coach(&cfg) != coach(&g.cfg);
         let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min, m.location().is_some());
         let lists_changed = cfg.meals.enabled && lists(&cfg.meals) != lists(&g.cfg.meals);
         let old = std::mem::replace(&mut g.cfg, cfg.clone());

@@ -10,7 +10,7 @@ use clockmanage_backend::sport::{self as backend, Act, SportView};
 use clockmanage_core::chrono::{Datelike, Duration, NaiveDate};
 use clockmanage_core::clock::{self, Ts, TzSpec, MIN};
 use clockmanage_core::i18n::tr;
-use clockmanage_core::sport::{self, By, Journal, Mark, Overview, Sport as SportCfg, State, Visit};
+use clockmanage_core::sport::{self, By, Journal, Mark, Month, Overview, Sport as SportCfg, State, Visit};
 use clockmanage_core::tr;
 use egui::epaint::PathShape;
 use egui::{pos2, vec2, Align, Color32, Context, Id, Layout, Margin, Rect, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
@@ -18,7 +18,7 @@ use nikgob_md3e::components::{anim, paint, Dialog, FilterChip, IconButton, Radii
 use nikgob_md3e::{lerp_color, ColorScheme, Icon, Theme, TypeRole};
 
 use super::dialogs::actions;
-use super::log::date_label;
+use super::log::{date_label, month_short};
 use super::segmented::{segmented, Part};
 use super::settings::week::weekday;
 use super::settings::{badge_row, btn, hm, item, parse_hm, section, sections_id, Badge};
@@ -265,9 +265,14 @@ impl Sport {
                 ui.data_mut(|d| d.insert_temp(sections_id(), 0u32));
                 match self.tab {
                     Tab::Today => self.today(ui, c, &seen),
-                    Tab::Running => self.running.show(ui, c),
+                    Tab::Running => {
+                        if self.running.show(ui, c) {
+                            self.tab = Tab::Settings;
+                        }
+                    }
                     Tab::Settings => {
-                        if self.setup.show(ui, c, &seen) {
+                        let coach = if c.cfg.sport.coach.enabled { self.running.load(c) } else { None };
+                        if self.setup.show(ui, c, &seen, coach) {
                             self.loader.reload();
                         }
                     }
@@ -417,6 +422,10 @@ impl Sport {
                 ui.add_space(8.0);
                 linear(ui, Id::new("cm-sport-goal"), o.done as f32 / cfg.goal as f32, ui.available_width());
             });
+            // The first week alone says nothing more than the row above.
+            if o.months.iter().map(|m| m.weeks.len()).sum::<usize>() > 1 {
+                item(ui, false, |ui| months(ui, &o.months, cfg.goal, &s));
+            }
         });
         section(ui, None, None, |ui| {
             let last = seen.journal.signals.last();
@@ -476,6 +485,42 @@ fn week(ui: &mut Ui, o: &Overview, time: &str, s: &ColorScheme) {
         }
         let resp = ui.interact(r, Id::new(("cm-sport-day", i)), Sense::hover());
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{} {says}", weekday(i))));
+    }
+}
+
+/// The months, the newest first: in each of their weeks the days with a workout, filled when the
+/// goal was met; this week has a frame.
+fn months(ui: &mut Ui, months: &[Month], goal: u32, s: &ColorScheme) {
+    const NAME: f32 = 44.0;
+    ui.horizontal(|ui| {
+        ui.label(TypeRole::TitleMedium.style().rich(tr("sport_workouts_by_week"), s.on_surface));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(TypeRole::LabelMedium.style().rich(tr("sport_goal_met"), s.on_surface_variant)));
+    });
+    for m in months.iter().rev() {
+        ui.add_space(8.0);
+        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let name = month_short(m.first.month());
+        let met = if m.of > 0 { tr!("sport_met_of", met = m.met, of = m.of) } else { "–".into() };
+        let put = |t: &str, role: TypeRole, color: Color32, x: f32, align: f32| {
+            let g = ui.painter().layout_job(role.emphasized().job(t, color));
+            ui.painter().galley(pos2(x - g.size().x * align, row.center().y - g.size().y * 0.5), g, color);
+        };
+        put(name, TypeRole::LabelLarge, s.on_surface, row.left(), 0.0);
+        put(&met, TypeRole::LabelLarge, s.on_surface_variant, row.right(), 1.0);
+        let w = (row.width() - NAME - 60.0) / 5.0;
+        for (i, days) in m.weeks.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(row.left() + NAME + w * i as f32, row.top()), vec2(w - 6.0, row.height()));
+            let (fill, fg) = match *days {
+                0 => (Color32::TRANSPARENT, s.on_surface_variant),
+                n if n >= goal => (s.primary_container, s.on_primary_container),
+                _ => (lerp_color(s.surface_container_high, s.primary, 0.12), s.on_surface),
+            };
+            let line = if m.going && i + 1 == m.weeks.len() { Stroke::new(2.0, s.primary) } else { Stroke::new(1.0, s.outline_variant) };
+            ui.painter().rect(r, 10.0, fill, line, egui::StrokeKind::Inside);
+            put(&days.to_string(), TypeRole::LabelMedium, fg, r.center().x, 0.5);
+        }
+        let weeks = m.weeks.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{name}: {weeks}. {}: {met}", tr("sport_goal_met"))));
     }
 }
 

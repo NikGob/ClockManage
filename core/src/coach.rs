@@ -1,30 +1,35 @@
-//! The coach of Sport, off until turned on: an AI with a face that looks for races one can still
-//! enter (`crate::races`) and says how the training goes.
+//! The coach of Sport, off until turned on: an AI with a face that looks for races near the user
+//! that one can still enter (`crate::races`) and says how the training goes: the week against the
+//! goal, and how steady the months are.
 //!
 //! Pure: its settings ([`Coach`]), what it keeps ([`Notes`], in `coach.json`), what it is told and
 //! asked, and what the iPhone gets. `backend/src/coach.rs` runs it with the AI of Settings → AI.
 
 use std::collections::BTreeMap;
 
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::clock::{self, Ts, TzSpec, MIN};
+use crate::geo::Town;
 use crate::i18n::tr;
 use crate::meals::Failed;
 use crate::races::{self, Distance, Race};
 use crate::sport::{Journal, Sport, EFFORTS};
+use crate::stats::week_monday;
 use crate::tr;
+use crate::webpush::MAX_PLAINTEXT;
 
-/// How often the coach may work, days.
+/// How often the coach may look for races, days.
 pub const EVERY_DAYS: [u32; 5] = [1, 3, 7, 14, 30];
+/// How far from home a race may be, km in a straight line.
+pub const KM: [u32; 5] = [25, 50, 100, 200, 500];
 /// It works by itself only in these hours: its news rings on the iPhone.
 const HOURS: std::ops::Range<u32> = 9 * 60..21 * 60;
-/// Weeks of training it looks at.
+/// Weeks of training it looks at, and months.
 const WEEKS: i64 = 12;
-/// Races sent to the iPhone.
-const FOR_PHONE: usize = 12;
+const MONTHS: usize = 6;
 
 /// The settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,19 +37,20 @@ const FOR_PHONE: usize = 12;
 pub struct Coach {
     /// While off, it does nothing, goes nowhere and its tools are hidden.
     pub enabled: bool,
-    /// How often it looks for races and at the training, one of [`EVERY_DAYS`].
+    /// How often it looks for races, one of [`EVERY_DAYS`]. At the training it looks every Monday.
     pub every_days: u32,
     /// The races wanted; one distance at least.
     pub distances: Vec<Distance>,
-    /// Where they may be, in the user's own words; empty: around the city of the time zone.
-    pub place: String,
+    /// The user's town; empty: the city of the time zone. A race may be up to one of [`KM`] from it.
+    pub city: String,
+    pub km: u32,
     /// What the user tells the coach about themselves. Only the review gets it, not the search.
     pub about: String,
 }
 
 impl Default for Coach {
     fn default() -> Self {
-        Self { enabled: false, every_days: 7, distances: Distance::ALL.to_vec(), place: String::new(), about: String::new() }
+        Self { enabled: false, every_days: 7, distances: Distance::ALL.to_vec(), city: String::new(), km: 50, about: String::new() }
     }
 }
 
@@ -58,14 +64,15 @@ impl Coach {
         if self.distances.is_empty() {
             self.distances = Distance::ALL.to_vec();
         }
-        self.place = self.place.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>().trim_end().into();
+        self.km = KM.into_iter().find(|km| *km >= self.km).unwrap_or(KM[4]);
+        self.city = self.city.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect::<String>().trim_end().into();
         self.about = self.about.trim().chars().take(1000).collect();
     }
 
-    /// Where the races may be. Empty only when nobody said and the time zone is a bare offset.
+    /// The town the races are to be near. Empty only when nobody said and the time zone is a bare offset.
     pub fn near(&self, tz: TzSpec) -> String {
-        if !self.place.is_empty() {
-            return self.place.clone();
+        if !self.city.is_empty() {
+            return self.city.clone();
         }
         tz.iana_name().and_then(|name| name.rsplit_once('/')).filter(|(area, _)| *area != "Etc").map(|(_, city)| city.replace('_', " ")).unwrap_or_default()
     }
@@ -127,41 +134,117 @@ pub enum Job {
     Word,
 }
 
+/// The user's town as the map has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Home {
+    /// What was asked for ([`Coach::near`]), and in which language of the app.
+    pub asked: String,
+    pub lang: String,
+    /// `None`: the map doesn't know it.
+    pub town: Option<Town>,
+}
+
+/// What races were looked for last, and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Looked {
+    pub at: Ts,
+    pub city: String,
+    pub km: u32,
+    pub distances: Vec<Distance>,
+}
+
+impl Looked {
+    pub fn of(cfg: &Coach, tz: TzSpec, at: Ts) -> Self {
+        Self { at, city: cfg.near(tz), km: cfg.km, distances: cfg.distances.clone() }
+    }
+}
+
 /// What the coach keeps (`coach.json`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notes {
+    pub home: Option<Home>,
     pub races: Vec<Race>,
+    pub looked: Option<Looked>,
     pub word: Option<Word>,
-    /// When it last worked by itself, or was turned on, and whether that came to nothing.
-    pub worked: Option<Ts>,
+    /// When it last worked by itself, or its settings were changed.
+    pub tried: Option<Ts>,
+    /// Why the last run came to nothing.
     pub failed: Option<Failed>,
-    /// When it last found out which races there are.
-    pub looked: Option<Ts>,
 }
 
 impl Notes {
-    /// The races that show: still open as far as anybody can know, of the distances and the place
-    /// that are wanted now.
+    /// The town the races are to be near, or what stands in the way.
+    pub fn home(&self, cfg: &Coach, tz: TzSpec) -> Result<&Town, String> {
+        let city = cfg.near(tz);
+        if city.is_empty() {
+            return Err(tr("coach_say_first_which_city").into());
+        }
+        let home = self.home.as_ref().filter(|h| h.asked == city).ok_or_else(|| tr!("coach_looking_for_city_on_the_map", city = city))?;
+        home.town.as_ref().ok_or_else(|| tr!("coach_the_map_doesnt_know_city", city = city))
+    }
+
+    /// "Prague, Czechia · up to 50 km", or what stands in the way.
+    pub fn around(&self, cfg: &Coach, tz: TzSpec) -> String {
+        self.home(cfg, tz).map_or_else(|why| why, |town| tr!("coach_city_up_to_km", city = town.full(), km = cfg.km))
+    }
+
+    /// The races of the distances that are wanted now, as far from home as they may be.
+    fn wanted(&self, cfg: &Coach, tz: TzSpec) -> Vec<&Race> {
+        let Ok(home) = self.home(cfg, tz) else { return vec![] };
+        self.races.iter().filter(|r| r.at.km(home.at) <= cfg.km && r.distances().iter().any(|d| cfg.distances.contains(d))).collect()
+    }
+
+    /// Of those the ones that show: still open as far as anybody can know.
     pub fn shown(&self, cfg: &Coach, tz: TzSpec, now: Ts) -> Vec<&Race> {
-        let (today, near) = (clock::local_date(now, tz), cfg.near(tz));
-        self.races.iter().filter(|r| r.near == near && r.shown(now, today) && r.distances().iter().any(|d| cfg.distances.contains(d))).collect()
+        let today = clock::local_date(now, tz);
+        self.wanted(cfg, tz).into_iter().filter(|r| r.shown(now, today)).collect()
     }
 
-    /// The day it works next by itself.
-    pub fn next(&self, cfg: &Coach, tz: TzSpec) -> Option<NaiveDate> {
-        // After a run that came to nothing it tries again the next day.
-        let days = if self.failed.is_some() { 1 } else { cfg.every_days };
-        Some(clock::local_date(self.worked?, tz) + Duration::days(days.into()))
+    /// None shows, and of some nobody knows whether they still have places: their pages couldn't be
+    /// read for too long.
+    pub fn unchecked(&self, cfg: &Coach, tz: TzSpec, now: Ts) -> bool {
+        let today = clock::local_date(now, tz);
+        self.shown(cfg, tz, now).is_empty() && self.wanted(cfg, tz).iter().any(|r| r.checked > 0 && r.ahead(today))
     }
 
-    pub fn due(&self, cfg: &Coach, tz: TzSpec, now: Ts) -> bool {
-        HOURS.contains(&clock::minute_of_day(now, tz)) && self.next(cfg, tz).is_none_or(|day| day <= clock::local_date(now, tz))
+    /// When it last looked for all the races that are wanted now.
+    pub fn looked(&self, cfg: &Coach, tz: TzSpec) -> Option<Ts> {
+        let all = |l: &&Looked| l.city == cfg.near(tz) && l.km >= cfg.km && cfg.distances.iter().all(|d| l.distances.contains(d));
+        self.looked.as_ref().filter(all).map(|l| l.at)
     }
 
-    /// Takes out the races that are over.
+    /// The day it does `job` next by itself: the review once a week is over, and nothing twice a day,
+    /// whatever came of it.
+    pub fn next(&self, job: Job, cfg: &Coach, tz: TzSpec, now: Ts) -> NaiveDate {
+        let today = clock::local_date(now, tz);
+        // A day still to come: the clock was wrong then.
+        let day = |at: Option<Ts>| at.map(|at| clock::local_date(at, tz)).filter(|day| *day <= today);
+        let done = match job {
+            Job::Races => day(self.looked(cfg, tz)).map(|day| day + Duration::days(cfg.every_days.into())),
+            Job::Word => day(self.word.as_ref().map(|w| w.at)).map(|day| week_monday(day) + Duration::days(7)),
+        };
+        day(self.tried).map(|day| day + Duration::days(1)).max(done).unwrap_or(today)
+    }
+
+    /// What it is to do now by itself.
+    pub fn due(&self, cfg: &Coach, tz: TzSpec, now: Ts) -> Vec<Job> {
+        if !HOURS.contains(&clock::minute_of_day(now, tz)) {
+            return vec![];
+        }
+        // Races are looked for only when it is known where.
+        let can = |job: &Job| *job == Job::Word || self.home(cfg, tz).is_ok();
+        [Job::Races, Job::Word].into_iter().filter(|job| can(job) && self.next(*job, cfg, tz, now) <= clock::local_date(now, tz)).collect()
+    }
+
+    /// Takes out the races that are over, and the coach's word with the race it advises: its text may
+    /// speak of a race that nobody can enter any more.
     pub fn tidy(&mut self, today: NaiveDate) {
         self.races.retain(|r| r.date > today);
+        let open = |page: &String| self.races.iter().any(|r| r.page == *page && r.checked > 0 && r.ahead(today));
+        if self.word.as_ref().and_then(|w| w.race.as_ref()).is_some_and(|page| !open(page)) {
+            self.word = None;
+        }
     }
 }
 
@@ -170,13 +253,13 @@ impl Notes {
 /// The training of the last weeks in numbers.
 pub fn training(journal: &Journal, cfg: &Sport, notes: &Notes, tz: TzSpec, now: Ts) -> Value {
     let today = clock::local_date(now, tz);
-    let monday = |d: NaiveDate| d - Duration::days(d.weekday().num_days_from_monday().into());
-    let first = monday(today) - Duration::days(7 * (WEEKS - 1));
+    let this = week_monday(today);
+    let first = this - Duration::days(7 * (WEEKS - 1));
     let done = || journal.visits.iter().filter(|v| v.to.is_some() && v.counts(now)).map(|v| (clock::local_date(v.from, tz), v));
     // By its Monday: the days with a workout, all minutes, the days skipped.
     let mut weeks: BTreeMap<NaiveDate, (Vec<NaiveDate>, i64, usize)> = (0..WEEKS).map(|w| (first + Duration::days(7 * w), Default::default())).collect();
     for (day, v) in done() {
-        if let Some(week) = weeks.get_mut(&monday(day)) {
+        if let Some(week) = weeks.get_mut(&week_monday(day)) {
             if !week.0.contains(&day) {
                 week.0.push(day);
             }
@@ -184,7 +267,7 @@ pub fn training(journal: &Journal, cfg: &Sport, notes: &Notes, tz: TzSpec, now: 
         }
     }
     for day in journal.skips.keys() {
-        weeks.entry(monday(*day)).and_modify(|week| week.2 += 1);
+        weeks.entry(week_monday(*day)).and_modify(|week| week.2 += 1);
     }
     let effort = |e: u8| ["easy", "normal", "hard", "all out"][EFFORTS.iter().position(|x| *x == e).unwrap_or(1)];
     let workouts: Vec<Value> = done()
@@ -192,13 +275,15 @@ pub fn training(journal: &Journal, cfg: &Sport, notes: &Notes, tz: TzSpec, now: 
         .map(|(day, v)| json!({ "date": day, "what": if v.name.is_empty() { "gym" } else { &v.name }, "minutes": v.len(now) / MIN, "effort": v.effort.map(effort) }))
         .collect();
     let now_is = journal.overview(cfg, tz, now);
-    let races: Vec<Value> = notes.shown(&cfg.coach, tz, now).iter().map(|r| json!({ "race": r.page, "name": r.name, "date": r.date, "place": r.place, "distances": r.distances(), "days_left": (r.date - today).num_days() })).collect();
+    let races: Vec<Value> = notes.shown(&cfg.coach, tz, now).iter().map(|r| json!({ "race": r.page, "name": r.name, "date": r.date, "distances": r.distances(), "days_left": (r.date - today).num_days() })).collect();
     let skip = workouts.len().saturating_sub(40);
     json!({
         "today": today, "weekday": today.format("%A").to_string(), "goal_workouts_a_week": cfg.goal, "weeks_in_a_row_with_the_goal_met": now_is.streak,
         "workout_days": (0..7).filter(|d| cfg.days[*d]).map(|d| crate::config::WEEKDAYS[d]).collect::<Vec<_>>(),
         "first_workout_on_record": done().map(|(day, _)| day).min(),
-        "weeks": weeks.iter().map(|(from, (days, minutes, skipped))| json!({ "from": from, "workout_days": days.len(), "minutes": minutes, "skipped": skipped, "still_going": *from == monday(today) })).collect::<Vec<_>>(),
+        "weeks": weeks.iter().map(|(from, (days, minutes, skipped))| json!({ "from": from, "workout_days": days.len(), "minutes": minutes, "skipped": skipped, "still_going": *from == this })).collect::<Vec<_>>(),
+        "last_week": weeks.get(&(this - Duration::days(7))).map(|(days, ..)| json!({ "workout_days": days.len(), "goal": cfg.goal, "goal_met": days.len() as u32 >= cfg.goal })),
+        "months": journal.months(cfg.goal, tz, now, MONTHS).iter().map(|m| json!({ "month": m.first.format("%Y-%m").to_string(), "workout_days_by_week": m.weeks, "weeks_with_the_goal_met": m.met, "weeks_to_judge": m.of, "still_going": m.going })).collect::<Vec<_>>(),
         "workouts": workouts[skip..], "about_the_user": cfg.coach.about,
         "last_word": notes.word.as_ref().map(|w| json!({ "on": clock::local_date(w.at, tz), "headline": w.headline, "text": w.text, "next": w.next })),
         "races": races,
@@ -210,36 +295,45 @@ pub fn prompt(job: Job, lang: &str) -> String {
     let alone = "You run unattended inside ClockManage: nobody will answer questions.";
     match job {
         Job::Races => format!(
-            "{alone} Find running races the user can still enter, for the Running tab of the app.\n\
-             One rule stands above all others: a race that is sold out or closed must never be saved, and neither must one whose entries haven't opened yet or that is open only by ballot, \
-             waiting list, charity, code, resale or a tour operator. What you can't tell, you leave out. Few races are fine, a wrong one is not.\n\
-             1) Call get_races: the distances the user wants, the place in their own words, the days a race may be on, and what is saved already.\n\
-             2) Collect candidates with find_races, a calendar of races by distance, country and month. Work out from the user's place which countries to ask for. If it is only a city: that city first, \
-             then its country, then what can be reached from there in a few hours, the neighbouring countries' well-known races too. Ask for several months and every wanted distance, many searches in one turn. \
-             If you can search the web, also look for races the calendar lacks, above all when it doesn't have the country.\n\
-             3) Pick about 20 candidates: the near ones first, spread over the coming months and over the wanted distances, well-known races and small ones.\n\
-             4) Read their pages with read_race_pages, 6 in a call and several calls in one turn. A link of the calendar gives the calendar's page together with the organiser's page it leads to. \
+            "{alone} Find running races near the user that they can still enter, for the Running tab of the app.\n\
+             Two rules stand above all others. First: a race that is sold out or closed must never be saved, and neither must one whose entries haven't opened yet or that is open only by ballot, \
+             waiting list, charity, code, resale or a tour operator. What you can't tell, you leave out. Few races are fine, a wrong one is not. \
+             Second: only races within `km` of the user's city, in a straight line. Nobody travels farther for them, and the app refuses them.\n\
+             1) Call get_races: the distances the user wants, their city and where it lies, how many km around it, the days a race may be on, and what is saved already.\n\
+             2) Collect candidates with find_races, a calendar. Ask for the user's country first: it answers with its regions. Ask again with every region that lies at least partly within `km` of the city. \
+             When a border is nearer than that, do the same for the countries behind it, all of them in one turn. You get the races of the wanted distances within `km`, the nearest first. \
+             If you can search the web, also look there for races near the city that the calendar lacks, above all when it gives few or doesn't have the country.\n\
+             3) Pick about 25 candidates: the nearest first, but of every wanted distance and over all the coming months, well-known races and small ones. When there are fewer, take them all.\n\
+             4) Read their pages with read_race_pages, 6 in a call and several calls in one turn. A link of the calendar gives the organiser's page it leads to, or says that the race is sold out or closed. \
              From there read the organiser's page about entries and the page where one enters. \
              The answer lists `closed_words`: every place on a page that says sold out, full, closed, waiting list, not open yet and the like. Look at each of them and at the text around it. \
              When one is about a distance you want to save, that distance is out. When you can't tell what it is about, the race is out.\n\
              5) Save with add_races as soon as you have a few; what isn't saved when the time is up (10 minutes for everything) is lost. For every distance one can enter now give a `quote`: the organiser's own words, \
-             copied from the page letter by letter, that say so, such as \"Registration for the half marathon is open\" or the line of the distance with its button to enter. \
+             copied letter by letter from what a visitor sees on page or entry_page (never from [hidden: ...] or [data: ...]), that say so. A sentence such as \"Registration for the half marathon is open\" always does. \
+             The line of a distance with its button to enter does only when entry_page is a page of its own, without a login, that offers this distance: \"Enter now\" in a banner or a menu stays when the last place is gone. \
+             A day in the quote has to be the day of the race, or the last day of entries, which then stands in entries_until.\n\
              Mind the year: pages of last year stay online, and an \"entries are open\" that stands with last year's edition says nothing about this one.\n\
-             Put into `not_about_it` the ids of closed words that are surely about something else: another distance, an earlier year, a price step that is over, a condition (\"until sold out\"), a menu. \
-             Never put one there only to get a race through.\n\
-             6) When a race is refused, the answer says why. Put right what is a matter of form (a better quote, the right page) and try once more; drop it when it may be closed.\n\
-             Stop when about 12 races are saved or the candidates are used up. Write names of races and places as their organisers do."
+             Put into `not_about_it` the id of every closed word that is surely about something else: another distance, an earlier year, a price step that is over, a condition (\"until sold out\"), a menu. \
+             Each place has an id of its own, and all of them need an answer. Never put one there only to get a race through.\n\
+             6) When a race is refused, the answer says why. Put right what is a matter of form (a better quote, the right page, the town) and try once more; drop it when it may be closed. \
+             One that was \"found sold out or closed\" before comes back only with new words of the organiser that one can enter again.\n\
+             Stop when about 15 races are saved or the candidates are used up. Write names of races and places as their organisers do."
         ),
         Job::Word => format!(
             "{alone} You are the user's coach in the Sport section: they see your face and read your words. Call get_training, then tell them how their training goes with set_coach_word, once.\n\
              Write in the language with the code \"{lang}\", to the user, warmly, plainly and politely (in Russian with «вы»), without emoji and exclamation marks in a row.\n\
              - Go only by what get_training says. It knows when the user trained, for how long and how hard it felt, and nothing else: no distances, paces or weights. Never invent any, and no illness or reasons either.\n\
-             - Look at the last 4 weeks against the 4 before them and against the goal: how often, how long, how hard, how regular. The week marked still_going isn't over: don't count what is missing in it as missed.\n\
+             - First the week that is over against the goal the user set (`last_week`), in numbers. Goal met: say that it is fine as it is. One workout short: show that you noticed. Further off, or none at all: \
+             say so plainly, without scolding. This week, marked still_going, isn't over: never count what is missing in it as missed.\n\
+             - Then how steady it is (`months`: the days with a workout in each week, and in how many weeks the goal was met): how this month and the one before went, and whether it gets steadier or falls apart against the earlier ones. \
+             Weeks without any workout and long gaps count more than one weak week among good ones.\n\
+             - Then, only if it says something, how long and how hard the workouts are, the last 4 weeks against the 4 before them.\n\
              - `headline`: the verdict in up to 60 characters. `text`: 2-4 short sentences, up to 450 characters, with the numbers that matter: what got better, what got worse. \
-             `next`: one concrete step for the next days, up to 150 characters. Don't say again what last_word said.\n\
-             - `mood` is your face: proud (the goal met several weeks in a row), happy (it goes well or gets better), calm (steady, or too little is known), worried (it is falling off), sleepy (no workout for two weeks or more).\n\
+             `next`: one concrete step for the next days, up to 150 characters; when the goal is missed week after week, a smaller goal that holds is a good step too. Don't say again what last_word said.\n\
+             - `mood` is your face: proud (the goal met several weeks in a row), happy (the week was fine, or it gets better), calm (a little short, or too little is known), worried (far from the goal, or it is falling off), sleepy (no workout for two weeks or more).\n\
              - Few workouts on record: say that it is too early to judge, and what to do to have something to look at.\n\
-             - `race`: if one of `races` fits the user's shape and the time left, put its link there and say why it fits. About 8 weeks of regular running are needed for 10 km, 12 for a half marathon and 16-20 for a marathon, \
+             - `race`: if one of `races` fits the user's shape and the time left, put its link there: the app itself shows its name and day under your words, as long as one can enter it. \
+             So never name a race, its town or its day in `headline`, `text` and `next`, they stay when it is sold out: say there which distance to train for. About 8 weeks of regular running are needed for 10 km, 12 for a half marathon and 16-20 for a marathon, \
              and more for a beginner. Gym workouts aren't running: if nothing shows that the user runs, advise 10 km at most, and no marathon. Leave it out if none fits.\n\
              - You are no doctor: if about_the_user speaks of pain, an injury or an illness, say to ask one, and advise nothing harder than now."
         ),
@@ -247,15 +341,18 @@ pub fn prompt(job: Job, lang: &str) -> String {
 }
 
 /// What the search is to look for, and what is there already.
-pub fn wishes(notes: &Notes, cfg: &Coach, tz: TzSpec, now: Ts) -> Value {
-    let (today, near) = (clock::local_date(now, tz), cfg.near(tz));
-    let saved: Vec<Value> = notes
-        .races
-        .iter()
-        .filter(|r| r.near == near)
-        .map(|r| json!({ "name": r.name, "date": r.date, "place": r.place, "page": r.page, "open": r.distances(), "state": if r.shown(now, today) { "open" } else { "closed or not known since the last check" } }))
-        .collect();
-    json!({ "distances": cfg.distances, "place": near, "place_said_by_the_user": !cfg.place.is_empty(), "from": today + Duration::days(7), "to": today + Duration::days(365), "today": today, "saved": saved })
+pub fn wishes(notes: &Notes, cfg: &Coach, tz: TzSpec, now: Ts) -> Result<Value, String> {
+    let (today, home) = (clock::local_date(now, tz), notes.home(cfg, tz)?);
+    let state = |r: &Race| if r.shown(now, today) { "open" } else if r.shut.is_empty() { "closed or not known since the last check" } else { "found sold out or closed" };
+    let saved = notes.wanted(cfg, tz);
+    let saved: Vec<Value> = saved.into_iter().map(|r| json!({ "name": r.name, "date": r.date, "place": r.place, "km": r.at.km(home.at), "page": r.page, "open": r.distances(), "state": state(r) })).collect();
+    let (from, to) = days(today);
+    Ok(json!({ "distances": cfg.distances, "city": home, "km": cfg.km, "today": today, "from": from, "to": to, "saved": saved }))
+}
+
+/// The days a race may be on: one needs time to get ready, and entries open a year ahead at most.
+pub fn days(today: NaiveDate) -> (NaiveDate, NaiveDate) {
+    (today + Duration::days(7), today + Duration::days(365))
 }
 
 // ---- what the app says ----
@@ -272,18 +369,32 @@ pub fn news(notes: &Notes, new: usize, job: Option<Job>) -> (String, String) {
 
 /// What the web app shows of the coach.
 pub fn for_phone(notes: &Notes, cfg: &Coach, tz: TzSpec, now: Ts, at_work: Option<Job>) -> Value {
+    let home = notes.home(cfg, tz).map(|town| town.at).unwrap_or_default();
     let races: Vec<Value> = notes
         .shown(cfg, tz, now)
         .into_iter()
-        .take(FOR_PHONE)
-        .map(|r| json!({ "name": r.name, "date": r.date, "last_day": r.last_day, "place": r.place, "distances": r.distances(), "page": r.page, "photo": r.photos.first(), "until": r.until, "checked": r.checked }))
+        .map(|r| json!({ "name": r.name, "date": r.date, "last_day": r.last_day, "place": r.place_line(home), "distances": r.distances(), "page": r.page, "photo": r.photos.first(), "until": r.until, "checked": r.checked }))
         .collect();
-    json!({ "t": "coach", "word": notes.word, "races": races, "near": cfg.near(tz), "at_work": at_work, "failed": notes.failed.as_ref().map(|f| &f.text), "looked": notes.looked, "fresh": races::FRESH })
+    json!({ "t": "coach", "word": notes.word, "races": races, "home": notes.home(cfg, tz).is_ok(), "near": notes.around(cfg, tz), "unchecked": notes.unchecked(cfg, tz, now), "at_work": at_work, "failed": notes.failed.as_ref().map(|f| &f.text), "looked": notes.looked(cfg, tz), "fresh": races::FRESH })
+}
+
+/// The push for the iPhone: what the notification shows, and the coach's word for a web app opened
+/// after the relay has forgotten it (12 h). Nobody knows by then which races still have places.
+pub fn push_payload(title: &str, body: &str, mut coach: Value, now: Ts) -> String {
+    let races = coach["races"].take();
+    coach["unchecked"] = json!(coach["unchecked"] == true || races.as_array().is_some_and(|r| !r.is_empty()));
+    (coach["races"], coach["at"]) = (json!([]), json!(now));
+    let mut push = json!({ "title": title, "body": body, "tag": "coach", "coach": coach });
+    if push.to_string().len() > MAX_PLAINTEXT {
+        push.as_object_mut().unwrap().remove("coach");
+    }
+    push.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geo::Point;
     use crate::races::Proof;
     use crate::sport::{By, Visit};
 
@@ -293,50 +404,103 @@ mod tests {
         clock::date_minute(date.parse().unwrap(), PRAGUE, clock::parse_hm(hm).unwrap())
     }
 
-    fn race(name: &str, distance: Distance, near: &str, checked: Ts) -> Race {
+    const PRAHA: Point = Point { lat: 50.088, lon: 14.4208 };
+    const BRNO: Point = Point { lat: 49.1952, lon: 16.608 };
+
+    /// Somebody at home in Prague, so known by the map.
+    fn at_home() -> Notes {
+        let town = Town { name: "Praha".into(), region: "Praha".into(), country: "Česko".into(), code: "CZ".into(), people: 1_165_581, at: PRAHA };
+        Notes { home: Some(Home { asked: "Prague".into(), lang: "ru".into(), town: Some(town) }), ..Notes::default() }
+    }
+
+    fn race(name: &str, distance: Distance, at: Point, checked: Ts) -> Race {
         Race {
             name: name.into(), date: "2027-05-15".parse().unwrap(), last_day: None, place: "Praha".into(), page: format!("https://{name}.cz"), until: None, photos: vec!["https://a.cz/1.jpg".into()],
-            open: vec![Proof { distance, page: format!("https://{name}.cz"), words: "Registrace otevřena".into() }], pages: Default::default(), calendar: None, near: near.into(), found: checked, checked,
+            open: vec![Proof { distance, page: format!("https://{name}.cz"), words: "Registrace otevřena".into() }], pages: Default::default(), form: None, calendar: None, shut: vec![], said_open: Default::default(), at, found: checked, checked,
         }
     }
 
     #[test]
     fn settings_stay_in_their_limits() {
-        let mut c = Coach { every_days: 5, distances: vec![Distance::Marathon, Distance::Ten, Distance::Marathon], place: "  Brno  and\naround ".into(), about: "  I run \n twice a week ".into(), ..Coach::default() };
+        let mut c = Coach { every_days: 5, km: 60, distances: vec![Distance::Marathon, Distance::Ten, Distance::Marathon], city: "  Brno, \n Czechia ".into(), about: "  I run \n twice a week ".into(), ..Coach::default() };
         c.normalize();
-        assert_eq!((c.every_days, c.distances.clone(), c.place.as_str(), c.about.as_str()), (7, vec![Distance::Ten, Distance::Marathon], "Brno and around", "I run \n twice a week"));
-        assert_eq!(c.near(PRAGUE), "Brno and around");
-        c = Coach { distances: vec![], ..Coach::default() };
+        assert_eq!((c.every_days, c.km, c.distances.clone(), c.city.as_str(), c.about.as_str()), (7, 100, vec![Distance::Ten, Distance::Marathon], "Brno, Czechia", "I run \n twice a week"));
+        assert_eq!(c.near(PRAGUE), "Brno, Czechia");
+        c = Coach { distances: vec![], km: 9000, ..Coach::default() };
         c.normalize();
-        assert_eq!(c.distances, Distance::ALL);
+        assert_eq!((c.distances.clone(), c.km, Coach::default().km), (Distance::ALL.to_vec(), 500, 50));
         assert_eq!((c.near(PRAGUE).as_str(), c.near(TzSpec::Iana(chrono_tz::America::Argentina::Buenos_Aires)).as_str(), c.near(TzSpec::Fixed(60)).as_str()), ("Prague", "Buenos Aires", ""));
         assert_eq!(c.near(TzSpec::Iana(chrono_tz::Etc::GMTMinus2)), "");
     }
 
     #[test]
-    fn it_works_every_so_many_days_and_never_at_night() {
+    fn the_schedule_looks_for_races_and_at_every_week() {
         let cfg = Coach::default();
-        let mut n = Notes { worked: Some(t("2027-01-04", "23:30")), ..Notes::default() };
-        for (date, hm, due) in [("2027-01-10", "12:00", false), ("2027-01-11", "08:59", false), ("2027-01-11", "09:00", true), ("2027-01-11", "21:00", false), ("2027-01-20", "15:00", true)] {
+        let (searched, said) = (t("2027-01-06", "15:00"), t("2027-01-07", "15:00"));
+        let all = Looked { at: searched, city: "Prague".into(), km: 50, distances: Distance::ALL.to_vec() };
+        let mut n = Notes { looked: Some(all), word: Some(Word { at: said, ..Word::default() }), ..at_home() };
+        // 2027-01-11 is a Monday: a week is over. Two days later a week has passed since the search.
+        for (date, hm, due) in [("2027-01-10", "12:00", &[][..]), ("2027-01-11", "08:59", &[]), ("2027-01-11", "09:00", &[Job::Word]), ("2027-01-11", "21:00", &[]), ("2027-01-13", "09:00", &[Job::Races, Job::Word])] {
             assert_eq!(n.due(&cfg, PRAGUE, t(date, hm)), due, "{date} {hm}");
         }
-        // It came to nothing: once more the next day.
-        n.failed = Some(Failed::default());
-        assert!(n.due(&cfg, PRAGUE, t("2027-01-05", "09:00")) && !n.due(&cfg, PRAGUE, t("2027-01-04", "20:00")));
+        // It worked today, and something came to nothing: once more the next day, however seldom it works.
+        n.tried = Some(t("2027-01-11", "09:05"));
+        assert_eq!((n.due(&cfg, PRAGUE, t("2027-01-11", "12:00")), n.due(&cfg, PRAGUE, t("2027-01-12", "09:00"))), (vec![], vec![Job::Word]));
+        let rarely = Coach { every_days: 30, ..Coach::default() };
+        assert_eq!(n.next(Job::Races, &rarely, PRAGUE, said), "2027-02-05".parse().unwrap());
+        // Nobody has looked that far, or for a town the map doesn't know yet.
+        assert_eq!(n.next(Job::Races, &Coach { km: 100, ..rarely }, PRAGUE, t("2027-01-12", "09:00")), "2027-01-12".parse().unwrap());
+        assert_eq!(n.due(&Coach { city: "Brno".into(), ..Coach::default() }, PRAGUE, t("2027-01-12", "09:00")), [Job::Word]);
+        // The clock was a month ahead when it worked.
+        (n.tried, n.word) = (Some(t("2027-02-04", "12:00")), None);
+        assert_eq!(n.due(&cfg, PRAGUE, t("2027-01-08", "09:00")), [Job::Word]);
+    }
+
+    #[test]
+    fn a_word_goes_with_the_race_it_advises() {
+        let word = |page: &str| Some(Word { race: Some(format!("https://{page}.cz")), ..Word::default() });
+        let today: NaiveDate = "2027-01-04".parse().unwrap();
+        let mut n = Notes { races: vec![race("open", Distance::Ten, PRAHA, 5), race("sold-out", Distance::Ten, PRAHA, 0)], ..Notes::default() };
+        for (advised, stays) in [(word("open"), true), (Some(Word::default()), true), (word("sold-out"), false), (word("over"), false)] {
+            n.word = advised;
+            n.tidy(today);
+            assert_eq!(n.word.is_some(), stays);
+        }
     }
 
     #[test]
     fn only_what_is_wanted_now_shows() {
         let now = t("2027-01-04", "12:00");
-        let notes = Notes { races: vec![race("ten", Distance::Ten, "Prague", now), race("marathon", Distance::Marathon, "Prague", now), race("brno", Distance::Ten, "Brno", now), race("old", Distance::Ten, "Prague", now - races::FRESH)], ..Notes::default() };
-        let names = |cfg: &Coach| notes.shown(cfg, PRAGUE, now).iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&Coach::default()), ["ten", "marathon"]);
-        assert_eq!(names(&Coach { distances: vec![Distance::Ten], ..Coach::default() }), ["ten"]);
-        assert_eq!(names(&Coach { place: "Brno".into(), ..Coach::default() }), ["brno"]);
+        let notes = Notes { races: vec![race("ten", Distance::Ten, PRAHA, now), race("marathon", Distance::Marathon, PRAHA, now), race("brno", Distance::Ten, BRNO, now), race("old", Distance::Ten, PRAHA, now - races::FRESH)], ..at_home() };
+        let names = |notes: &Notes, cfg: &Coach| notes.shown(cfg, PRAGUE, now).iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&notes, &Coach::default()), ["ten", "marathon"]);
+        assert_eq!(names(&notes, &Coach { distances: vec![Distance::Ten], ..Coach::default() }), ["ten"]);
+        // Brno is 185 km away.
+        assert_eq!((names(&notes, &Coach { km: 200, ..Coach::default() }).len(), names(&notes, &Coach { km: 100, ..Coach::default() }).len()), (3, 2));
+        // Without a home nothing is near.
+        for (asked, town) in [("Praha", None), ("Brno", None), ("Brno", at_home().home.unwrap().town)] {
+            let away = Notes { home: Some(Home { asked: asked.into(), lang: "ru".into(), town }), ..notes.clone() };
+            assert_eq!(names(&away, &Coach { city: "Praha".into(), ..Coach::default() }), [""; 0]);
+            assert!(wishes(&away, &Coach { city: "Praha".into(), ..Coach::default() }, PRAGUE, now).is_err());
+        }
+        let looked = Notes { looked: Some(Looked { at: 5, city: "Prague".into(), km: 100, distances: vec![Distance::Ten] }), ..at_home() };
+        let ten = Coach { distances: vec![Distance::Ten], ..Coach::default() };
+        let of = |cfg: Coach| looked.looked(&cfg, PRAGUE);
+        assert_eq!((of(ten.clone()), of(Coach { km: 200, ..ten.clone() }), of(Coach { city: "Brno".into(), ..ten }), of(Coach::default())), (Some(5), None, None, None));
         let phone = for_phone(&notes, &Coach::default(), PRAGUE, now, None);
         assert_eq!((phone["races"].as_array().unwrap().len(), &phone["races"][0]["photo"], &phone["races"][1]["distances"]), (2, &json!("https://a.cz/1.jpg"), &json!(["marathon"])));
-        let saved = wishes(&notes, &Coach::default(), PRAGUE, now);
+        let push: Value = serde_json::from_str(&push_payload("Word", "Next", phone.clone(), 7)).unwrap();
+        assert_eq!((&push["tag"], &push["coach"]["races"], &push["coach"]["unchecked"], &push["coach"]["at"]), (&json!("coach"), &json!([]), &json!(true), &json!(7)));
+        let long = push_payload("Word", "Next", json!({ "races": [], "failed": "x".repeat(MAX_PLAINTEXT) }), 7);
+        assert!(!long.contains("failed") && long.contains("Next"));
+        let saved = wishes(&notes, &Coach::default(), PRAGUE, now).unwrap();
         assert_eq!(saved["saved"].as_array().unwrap().iter().map(|r| r["state"] == "open").collect::<Vec<_>>(), [true, true, false]);
+        // Nobody could read the pages for too long: that isn't "no places left".
+        let later = now + races::FRESH;
+        let unknown = |notes: &Notes| (notes.shown(&Coach::default(), PRAGUE, later).len(), notes.unchecked(&Coach::default(), PRAGUE, later));
+        assert!(!notes.unchecked(&Coach::default(), PRAGUE, now));
+        assert_eq!(unknown(&notes), (0, true));
+        assert_eq!(unknown(&Notes { races: vec![race("sold-out", Distance::Ten, PRAHA, 0), race("brno", Distance::Ten, BRNO, now)], ..at_home() }), (0, false));
     }
 
     #[test]
@@ -353,11 +517,14 @@ mod tests {
         assert_eq!(told["workouts"].as_array().unwrap().len(), 4, "the one of September is too old");
         assert_eq!((&told["workouts"][0]["effort"], &told["workouts"][1]["effort"], &told["first_workout_on_record"]), (&json!("hard"), &Value::Null, &json!("2026-09-01")));
         assert_eq!(told["weeks_in_a_row_with_the_goal_met"], 1);
+        assert_eq!(told["last_week"], json!({ "workout_days": 2, "goal": 2, "goal_met": true }));
+        let december = json!({ "month": "2026-12", "workout_days_by_week": [0, 0, 0, 0, 2], "weeks_with_the_goal_met": 1, "weeks_to_judge": 5, "still_going": false });
+        assert_eq!((told["months"].as_array().unwrap().len(), &told["months"][3]), (5, &december));
     }
 
     #[test]
     fn a_word_fits_and_names_a_saved_race() {
-        let notes = Notes { races: vec![race("ten", Distance::Ten, "Prague", 1)], ..Notes::default() };
+        let notes = Notes { races: vec![race("ten", Distance::Ten, PRAHA, 1)], ..Notes::default() };
         let word = Word { headline: " Going  well ".into(), text: "Twice a week.".into(), next: "Run on Friday.".into(), race: Some("https://ten.cz".into()), ..Word::default() };
         let ok = word.clone().check(&notes, 5).unwrap();
         assert_eq!((ok.at, ok.headline.as_str()), (5, "Going well"));

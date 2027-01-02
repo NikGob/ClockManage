@@ -7,19 +7,41 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
     pub title: String,
-    /// Its words, line by line. What a browser wouldn't show stands in brackets: `[hidden: …]`, and
-    /// `[data: …]` for what only its data says.
+    /// Its words, line by line. What a browser doesn't show, and what is switched off, stands
+    /// between [`HIDDEN`] and [`SHOWN`]; `[data: …]` is what only its data says.
     pub text: String,
     /// Its links: their words and their addresses, as the page has them.
     pub links: Vec<(String, String)>,
     /// The addresses of its photos, the one it shows of itself to messengers first.
     pub photos: Vec<String>,
+    /// It asks for a password.
+    pub login: bool,
+    /// Where its address led to.
+    pub at: String,
 }
+
+impl Page {
+    /// The words a browser shows.
+    pub fn shown(&self) -> String {
+        let mut hidden = false;
+        let shows = |c: &char| match *c {
+            HIDDEN | SHOWN => { hidden = *c == HIDDEN; false }
+            _ => !hidden,
+        };
+        self.text.chars().filter(shows).collect()
+    }
+}
+
+/// Signs of fonts, which the words of a page don't have here.
+pub const HIDDEN: char = '\u{e000}';
+pub const SHOWN: char = '\u{e001}';
 
 /// Tags that stand inside a line; every other one begins a new line.
 const INLINE: [&str; 24] = [
     "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "em", "font", "i", "ins", "label", "mark", "s", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
 ];
+/// Tags that end where the next one like them begins.
+const ENDLESS: [&str; 8] = ["li", "p", "td", "th", "tr", "dt", "dd", "option"];
 /// Tags without an end.
 const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 /// Tags whose inside isn't for reading.
@@ -87,8 +109,45 @@ impl Tag {
     }
 
     fn hides(&self) -> bool {
+        /// As the usual kits call it.
+        const NAMES: [&str; 8] = ["hidden", "hide", "d-none", "is-hidden", "invisible", "visually-hidden", "sr-only", "screen-reader-text"];
         let style = self.attr("style").unwrap_or_default().to_ascii_lowercase().replace(' ', "");
-        self.attr("hidden").is_some() || style.contains("display:none") || style.contains("visibility:hidden")
+        let hidden = self.class(|c| NAMES.contains(&c) || c.contains("hid") && c.contains("desktop"));
+        // "hidden md:block", "d-none d-lg-flex": only on a phone.
+        let wide = self.class(|c| (c.contains(':') || c.starts_with("d-")) && ["block", "flex", "grid", "inline", "table"].iter().any(|s| c.contains(s)));
+        self.attr("hidden").is_some() || style.contains("display:none") || style.contains("visibility:hidden") || hidden && !wide && !["html", "body"].contains(&self.name.as_str())
+    }
+
+    /// A button or a choice that is switched off. One that is switched off and chosen is the
+    /// "necessary cookies" of a banner.
+    fn off(&self) -> bool {
+        self.attr("checked").is_none() && (self.attr("disabled").is_some() || self.attr("aria-disabled") == Some("true") || self.class(|c| c == "disabled" || c.ends_with("-disabled") && ["a", "button", "label", "input"].contains(&self.name.as_str())))
+    }
+
+    fn class(&self, is: impl Fn(&str) -> bool) -> bool {
+        self.attr("class").is_some_and(|all| all.to_ascii_lowercase().split_whitespace().any(is))
+    }
+
+    /// What it says of entries without words on the page: by a class, a label or a picture.
+    fn sign(&self) -> Option<String> {
+        const MARKS: [&str; 20] = [
+            "sold out", "soldout", "out of stock", "outofstock", "vyprodan", "vypredan", "ausverkauft", "ausgebucht", "agotad", "esaurit", "esgotad", "uitverkocht", "wyprzedan", "epuise",
+            "registration closed", "registrations closed", "entries closed", "booking closed", "event closed", "status closed",
+        ];
+        let says = |words: &str| !crate::races::closed(words).is_empty();
+        let marked = |value: &str| { let value = fold(value); MARKS.iter().any(|m| value.contains(m)) };
+        // The name of a picture: the end of its address.
+        let file = |src: &str| src.split(['?', '#', ')']).next().and_then(|s| s.trim_matches(['"', '\'', ' ']).rsplit('/').next()).unwrap_or_default().replace("%20", " ");
+        self.attrs.iter().find_map(|(name, value)| match name.as_str() {
+            "class" => marked(value).then(|| "marked as sold out".to_string()),
+            // Longer ones are settings of a program.
+            data if data.starts_with("data-") && !data.contains("src") => (value.len() < 60 && marked(value)).then(|| "marked as sold out".to_string()),
+            "title" | "aria-label" => says(value).then(|| format!("label: {value}")),
+            "alt" if self.name == "img" => says(value).then(|| format!("picture: {value}")),
+            "src" | "data-src" | "data-lazy-src" if self.name == "img" => Some(file(value)).filter(|f| says(f)).map(|f| format!("picture: {f}")),
+            "style" => value.split_once("url(").map(|(_, src)| file(src)).filter(|f| says(f)).map(|f| format!("picture: {f}")),
+            _ => None,
+        })
     }
 }
 
@@ -102,9 +161,11 @@ pub fn read(html: &str) -> Page {
     let mut page = Page::default();
     let text = &mut page.text;
     let mut rest = html;
-    // The tag that hides and how many of its name are open inside; the link that is open: where its
-    // words begin and where it goes; the list that is open: where it begins and how long it is.
-    let mut hidden: Option<(String, usize)> = None;
+    // The tags that are open, and which of them hides, with where its words begin; the link that is
+    // open: where its words begin and where it goes; the list that is open: where it begins and how
+    // long it is.
+    let mut open: Vec<String> = vec![];
+    let mut hidden: Option<(usize, usize)> = None;
     let mut link: Option<(usize, String)> = None;
     let mut list: Option<(usize, usize)> = None;
     while let Some(at) = rest.find('<') {
@@ -127,33 +188,35 @@ pub fn read(html: &str) -> Page {
         if !INLINE.contains(&name) {
             line(text);
         }
+        let ends = if tag.closes { open.iter().rposition(|n| n == name) } else { open.len().checked_sub(1).filter(|last| ENDLESS.contains(&name) && open[*last] == name) };
+        if let Some(ends) = ends {
+            open.truncate(ends);
+            if let Some((_, from)) = hidden.take_if(|(by, _)| *by >= ends) {
+                text.truncate(text.trim_end().len());
+                // Nothing in it.
+                if text.len() <= from + HIDDEN.len_utf8() {
+                    text.truncate(from);
+                } else {
+                    text.push(SHOWN);
+                }
+                if !INLINE.contains(&name) {
+                    line(text);
+                }
+            }
+        }
         if tag.closes {
             match (name, link.take()) {
                 ("a", Some((from, to))) => {
-                    let said = text.get(from..).unwrap_or_default().trim().to_string();
+                    let said = text.get(from..).unwrap_or_default().replace([HIDDEN, SHOWN], "").trim().to_string();
                     page.links.push((said, to));
                 }
                 (_, open) => link = open,
             }
             if name == "select" {
                 if let Some((from, _)) = list.take().filter(|l| l.1 > OPTIONS) {
+                    let closed: Vec<String> = text[from..].lines().filter(|l| !crate::races::closed(l).is_empty()).map(String::from).collect();
                     text.truncate(from);
-                }
-            }
-            if let Some((by, depth)) = &mut hidden {
-                if by == name {
-                    *depth -= 1;
-                    if *depth == 0 {
-                        hidden = None;
-                        let empty = text.ends_with("[hidden: ");
-                        if empty {
-                            text.truncate(text.len() - "[hidden: ".len());
-                        } else {
-                            text.truncate(text.trim_end().len());
-                            text.push(']');
-                        }
-                        line(text);
-                    }
+                    closed.iter().for_each(|l| { text.push_str(l); text.push('\n') });
                 }
             }
             continue;
@@ -175,19 +238,22 @@ pub fn read(html: &str) -> Page {
             }
             continue;
         }
-        if let Some((by, depth)) = &mut hidden {
-            if by == name && !VOID.contains(&name) {
-                *depth += 1;
+        // A choice of a form: nothing closes it for sure, so its words are read here.
+        let choice = if name == "option" { rest.find('<').unwrap_or(rest.len()) } else { 0 };
+        if !VOID.contains(&name) {
+            if hidden.is_none() && name != "option" && (tag.hides() || tag.off()) {
+                hidden = Some((open.len(), text.len()));
+                text.push(HIDDEN);
             }
-        } else if !VOID.contains(&name) && tag.hides() {
-            hidden = Some((name.to_string(), 1));
-            line(text);
-            text.push_str("[hidden: ");
+            open.push(name.to_string());
         }
-        // A state that only a class, a sign or the data of the page shows.
-        let marked = tag.attr("class").map(fold).filter(|c| ["sold out", "soldout", "out of stock", "outofstock"].iter().any(|m| c.contains(m)));
-        if marked.is_some() {
-            note(text, "marked as sold out");
+        // A state that only a sign or the data of the page shows.
+        if let Some(said) = tag.sign() {
+            note(text, &said);
+        }
+        // A distance nobody can choose any more.
+        if tag.off() && (matches!(tag.attr("type"), Some("radio" | "checkbox")) || crate::races::names_a_distance(&rest[..choice])) {
+            note(text, "switched off, may be sold out");
         }
         if tag.attr("itemprop") == Some("availability") {
             if let Some(state) = tag.attr("content").or(tag.attr("href")).and_then(not_for_sale) {
@@ -197,15 +263,17 @@ pub fn read(html: &str) -> Page {
         match name {
             "a" => link = tag.attr("href").map(|to| (text.len(), to.to_string())),
             "select" => list = Some((text.len(), 0)),
-            "option" => list.iter_mut().for_each(|l| l.1 += 1),
-            "input" if matches!(tag.attr("type"), Some("submit" | "button")) => words(text, tag.attr("value").unwrap_or_default()),
+            "option" => {
+                list.iter_mut().for_each(|l| l.1 += 1);
+                said(text, &rest[..choice], tag.off() && hidden.is_none());
+                rest = &rest[choice..];
+            }
+            "input" if tag.attr("type") == Some("password") => page.login = true,
+            "input" if matches!(tag.attr("type"), Some("submit" | "button")) => said(text, tag.attr("value").unwrap_or_default(), tag.off() && hidden.is_none()),
             "meta" if matches!(tag.attr("property").or(tag.attr("name")), Some("og:image" | "og:image:url" | "twitter:image")) => {
                 photo(&mut page.photos, tag.attr("content").unwrap_or_default());
             }
             "img" => {
-                if let Some(alt) = tag.attr("alt").filter(|alt| !crate::races::closed(alt).is_empty()) {
-                    note(text, &format!("picture: {alt}"));
-                }
                 let (src, width) = largest(&tag);
                 if width >= 600 || tag.attr("fetchpriority") == Some("high") {
                     photo(&mut page.photos, &src);
@@ -215,6 +283,10 @@ pub fn read(html: &str) -> Page {
         }
     }
     words(text, rest);
+    if !crate::races::closed(&page.title).is_empty() {
+        line(text);
+        note(text, &format!("title: {}", page.title));
+    }
     page.text.truncate(page.text.trim_end().len());
     page.photos.truncate(PHOTOS);
     page
@@ -224,11 +296,11 @@ pub fn read(html: &str) -> Page {
 fn words(text: &mut String, html: &str) {
     for c in unescape(html).chars() {
         if !c.is_whitespace() {
-            // Invisible marks inside words.
-            if !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}') {
+            // Invisible marks inside words, and signs of fonts.
+            if !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{e000}'..='\u{f8ff}') {
                 text.push(c);
             }
-        } else if !text.is_empty() && !text.ends_with([' ', '\n']) {
+        } else if !text.is_empty() && !text.ends_with([' ', '\n', HIDDEN]) {
             text.push(' ');
         }
     }
@@ -239,27 +311,39 @@ fn line(text: &mut String) {
     if text.ends_with(' ') {
         text.pop();
     }
-    if !text.is_empty() && !text.ends_with('\n') && !text.ends_with("[hidden:") {
+    if !text.is_empty() && !text.ends_with(['\n', HIDDEN]) {
         text.push('\n');
-    } else if text.ends_with("[hidden:") {
-        text.push(' ');
     }
 }
 
 fn note(text: &mut String, said: &str) {
-    text.push_str(&format!("[data: {said}] "));
+    text.push_str("[data: ");
+    words(text, said);
+    text.truncate(text.trim_end().len());
+    text.push_str("] ");
 }
 
-/// What the data of a page (JSON-LD) says and its text may not: when it is and what can't be
-/// bought. "InStock" is left out: most sites say it of sold out races too.
+/// The words of a choice or a button, `off` when it is switched off.
+fn said(text: &mut String, html: &str, off: bool) {
+    let from = text.len();
+    words(text, html);
+    if off && !text[from..].trim().is_empty() {
+        text.insert(from, HIDDEN);
+        text.truncate(text.trim_end().len());
+        text.push(SHOWN);
+    }
+}
+
+/// What the data of a page (JSON-LD) says and its text may not: when it is, of a few events, and
+/// all that can't be bought. "InStock" is left out: most sites say it of sold out races too.
 fn said_by_data(json: &str, photos: &mut Vec<String>) -> Vec<String> {
-    fn walk(v: &Value, said: &mut Vec<String>, photos: &mut Vec<String>) {
+    fn walk(v: &Value, days: &mut Vec<String>, said: &mut Vec<String>, photos: &mut Vec<String>) {
         match v {
-            Value::Array(list) => list.iter().for_each(|v| walk(v, said, photos)),
+            Value::Array(list) => list.iter().for_each(|v| walk(v, days, said, photos)),
             Value::Object(map) => {
                 let name = map.get("name").and_then(Value::as_str).unwrap_or_default();
                 if let Some(day) = map.get("startDate").and_then(Value::as_str) {
-                    said.push(format!("{name} {day}"));
+                    days.push(format!("{name} {day}"));
                     match &map.get("image").unwrap_or(&Value::Null) {
                         Value::Array(list) => list.iter().filter_map(Value::as_str).for_each(|p| photo(photos, p)),
                         image => image.as_str().or(image["url"].as_str()).into_iter().for_each(|p| photo(photos, p)),
@@ -267,19 +351,20 @@ fn said_by_data(json: &str, photos: &mut Vec<String>) -> Vec<String> {
                 }
                 let state = ["availability", "eventStatus"].iter().filter_map(|k| map.get(*k)?.as_str()).find_map(not_for_sale);
                 said.extend(state.map(|state| format!("{name} {state}")));
-                map.values().for_each(|v| walk(v, said, photos));
+                map.values().for_each(|v| walk(v, days, said, photos));
             }
             _ => {}
         }
     }
-    let mut said = vec![];
+    let (mut days, mut said) = (vec![], vec![]);
     match serde_json::from_str::<Value>(json) {
-        Ok(v) => walk(&v, &mut said, photos),
+        Ok(v) => walk(&v, &mut days, &mut said, photos),
         // Broken data is common.
         Err(_) => said.extend(not_for_sale(json).map(String::from)),
     }
-    said.truncate(8);
-    said
+    days.truncate(8);
+    days.extend(said);
+    days
 }
 
 /// The words for a state of schema.org in which nobody can enter.
@@ -477,12 +562,13 @@ mod tests {
             <p>Registrace <b>otev&#x159;ena</b> do 10.&nbsp;dubna, 5 < 6</p>
             <a href="/prihlaska?a=1&amp;b=2" class='btn'>P&scaron;ihl&aacute;sit <i>se</i></a>
             <img src="logo.png" width="900"><img data-src=big.webp width=1200 alt="Start"><img src="s.jpg" srcset="s.jpg 300w, l.jpg 1600w, xl.jpg 6000w" width="300">
-            <input type="submit" value="Odeslat"><iframe src="https://forms.example/1"></iframe></body></html>"#,
+            <input type="submit" value="Odeslat"><iframe src="https://forms.example/1"></iframe><input type=password></body></html>"#,
         );
         assert_eq!(page.title, "Half & 10K – 2027");
         assert_eq!(page.text, "Půlmaraton\n21,1 km\nRegistrace otevřena do 10. dubna, 5 < 6\nPsihlasit se\nOdeslat");
         assert_eq!(page.links, [("Psihlasit se".to_string(), "/prihlaska?a=1&b=2".to_string()), ("[frame]".into(), "https://forms.example/1".into())]);
         assert_eq!(page.photos, ["https://a.cz/photo one.jpg", "big.webp", "l.jpg"]);
+        assert!(page.login);
     }
 
     #[test]
@@ -497,9 +583,36 @@ mod tests {
         );
         assert_eq!(
             page.text,
-            "[hidden: Waiting list\nis full]\n10 km\n[data: marked as sold out] Half\n[data: picture: Vyprodáno]\n[data: sold out]\n[data: Run 2027-05-15] [data: Half sold out]\n[data: sold out]"
+            "\u{e000}Waiting list\nis full\u{e001}\n10 km\n[data: marked as sold out] Half\n[data: picture: Vyprodáno]\n[data: sold out]\n[data: Run 2027-05-15] [data: Half sold out]\n[data: sold out]"
         );
+        assert_eq!(page.shown().lines().filter(|l| !l.is_empty()).nth(1), Some("[data: marked as sold out] Half"));
         assert_eq!(page.photos, ["a.jpg"]);
+        // None of many is cut off.
+        let offers: Vec<Value> = (0..30).map(|i| serde_json::json!({ "startDate": "2027-05-15", "name": format!("Run {i}"), "availability": "SoldOut" })).collect();
+        let text = read(&format!("<script type=\"application/ld+json\">{}</script>", serde_json::json!(offers))).text;
+        assert_eq!((text.matches("2027-05-15").count(), text.matches("sold out").count()), (8, 30));
+    }
+
+    #[test]
+    fn a_sign_says_it_too() {
+        for (html, text) in [
+            ("<button disabled>Register</button> now", "\u{e000}Register\u{e001}\nnow"),
+            ("Go <a class=\"btn disabled\" href=\"/x\">Register</a> now", "Go \u{e000}Register\u{e001} now"),
+            ("<input type=submit value=Register disabled>", "\u{e000}Register\u{e001}"),
+            ("<select><option disabled>Choose<option disabled>Half marathon<option>10 km</select>", "\u{e000}Choose\u{e001}\n[data: switched off, may be sold out] \u{e000}Half marathon\u{e001}\n10 km"),
+            ("<input type=radio disabled> Half", "[data: switched off, may be sold out] Half"),
+            ("<img src=\"/img/21k-2027-sold-out.png?v=2\" alt=\"\"> Half", "[data: picture: 21k-2027-sold-out.png] Half"),
+            ("<i style=\"background: url('/a/sold%20out.jpg')\"></i> Half", "[data: picture: sold out.jpg] Half"),
+            ("<span title=\"Sold out\">Half</span>", "[data: label: Sold out] Half"),
+            ("<b data-status=\"sold_out\">Half</b> <b class=\"status--closed\">10 km</b>", "[data: marked as sold out] Half [data: marked as sold out] 10 km"),
+            ("<title>Vyprodáno – Běh</title>Half", "Half\n[data: title: Vyprodáno – Běh]"),
+            ("<div class=\"hide_on_mobile hide_on_desktop\">Ended</div><div class=\"d-none d-lg-block\">Open</div><body class=\"hidden scroll-disabled\">Race", "\u{e000}Ended\u{e001}\nOpen\nRace"),
+            ("One <span class=sr-only>big</span> race <p hidden> </p>", "One \u{e000}big\u{e001} race"),
+            ("<button><span hidden>Menu</button>Open<ul><li hidden>A<li>B</ul></b>C", "\u{e000}Menu\u{e001}\nOpen\n\u{e000}A\u{e001}\nB\nC"),
+        ] {
+            assert_eq!(read(html).text, text, "{html}");
+        }
+        assert_eq!(read("One <span hidden>\u{e001} &#xe001;big</span> race").shown(), "One  race");
     }
 
     #[test]
@@ -507,6 +620,8 @@ mod tests {
         let options = |n: usize| (0..n).map(|i| format!("<option>Country {i}</option>")).collect::<String>();
         let page = read(&format!("<p>Race</p><select>{}</select><select><option>10 km</option><option>Half</option></select>", options(60)));
         assert_eq!(page.text, "Race\n10 km\nHalf");
+        let page = read(&format!("<select>{}<option>Half marathon: sold out</select>10 km", options(60)));
+        assert_eq!(page.text, "Half marathon: sold out\n10 km");
     }
 
     #[test]

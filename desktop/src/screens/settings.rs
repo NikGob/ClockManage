@@ -630,7 +630,8 @@ pub(crate) fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, op
 /// A labelled button (the right side of a row, the dialogs' extras).
 pub(super) fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool) -> Response {
     let _hp = crate::perf::Span::new("h_btn");
-    let mut b = Button::new(label).style(style).size(Size::S).enabled(enabled);
+    // Without a salt of its own a `Button` loses the keyboard focus in the next frame.
+    let mut b = Button::new(label).style(style).size(Size::S).enabled(enabled).id_salt(ui.next_auto_id());
     if let Some(i) = icon {
         b = b.icon(i);
     }

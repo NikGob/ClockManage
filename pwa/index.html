@@ -206,6 +206,13 @@
     .wd.planned { background: var(--card-highest); color: var(--on-surface); }
     .wd.now { outline: 2px solid var(--primary); outline-offset: 2px; }
     .week-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 14px; font-size: 14px; font-weight: 600; color: var(--muted); }
+    .months .muted { text-align: right; }
+    .month { display: grid; grid-template-columns: 38px repeat(5, minmax(0, 1fr)) 56px; gap: 6px; align-items: center; margin-top: 8px; font-size: 14px; }
+    .month i { padding: 6px 0; border-radius: 12px; outline: 1px solid var(--outline-variant); outline-offset: -1px; font-style: normal; font-weight: 600; text-align: center; color: var(--muted); }
+    .month i.some { background: var(--card-highest); color: var(--on-surface); }
+    .month i.met { background: var(--container); color: var(--on-container); }
+    .month i.now { outline: 2px solid var(--primary); }
+    .month span { grid-column: 7; text-align: right; font-weight: 600; color: var(--muted); }
     .steps { margin: 12px 0; padding-left: 20px; }
     .steps li { margin: 6px 0; }
     /* The coach and the races */
@@ -222,7 +229,9 @@
     .step b { display: block; font-size: 14px; color: var(--primary); }
     .races-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 26px 0 8px 4px; }
     .races-top h2 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 400; letter-spacing: 0; text-transform: none; color: inherit; }
-    .races-top + .muted, .races + .muted { margin-left: 4px; margin-right: 4px; }
+    .near { display: flex; gap: 6px; margin: 0 4px 2px; }
+    .near svg { width: 20px; height: 20px; color: var(--muted); }
+    .near + .muted, .races + .muted { margin-left: 4px; margin-right: 4px; }
     .races { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; margin: 16px 0; }
     .race { display: block; padding: 8px 8px 16px; border-radius: 28px; background: var(--card); color: inherit; text-decoration: none; }
     .race:active { background: var(--card-high); }

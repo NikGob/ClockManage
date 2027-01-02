@@ -1,6 +1,6 @@
 //! Pages and pictures of any site, for the coach. The addresses come from an agent and from other
 //! pages, so they are not trusted: https only, public addresses only (never this PC or the home
-//! network), no cookies, nothing huge, and no page that the site's robots.txt closes to programs.
+//! network), no cookies, nothing huge, and no page that the site closes to programs.
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -15,19 +15,24 @@ use reqwest::blocking::Client;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Url;
 
+/// For the answer and for every piece of it; for a page or a picture as a whole.
 const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT_WHOLE: Duration = Duration::from_secs(40);
 const MAX_PAGE: u64 = 4 << 20;
 const MAX_PICTURE: u64 = 12 << 20;
 /// What was read this lately is read again only when asked to: the app checks a race on the pages
 /// the agent has just seen.
 const KEPT: Duration = Duration::from_secs(15 * 60);
+/// Sites whose terms forbid programs to read them; their robots.txt doesn't say so.
+const NOT_FOR_PROGRAMS: [&str; 2] = ["finishers.com", "nazavody.cz"];
 
-/// An address on the internet, not in the home network, on this PC or in a test range.
+/// An address on the internet, not in the home network or on this PC. 198.18.0.0/15 passes: behind
+/// some VPNs every name leads there.
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let [x, y, z, _] = a.octets();
-            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_documentation() || x == 0 || x >= 224 || (x == 100 && y & 0xc0 == 64) || (x == 192 && y == 0 && z == 0) || (x == 198 && y & 0xfe == 18))
+            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_documentation() || x == 0 || x >= 224 || (x == 100 && y & 0xc0 == 64) || (x == 192 && y == 0 && z == 0))
         }
         // Only what is handed out to everybody, without the ranges that lead to an IPv4 address.
         IpAddr::V6(a) => match a.segments() {
@@ -84,10 +89,24 @@ fn get(url: &Url, max: u64, kind: &str) -> Result<(Url, Vec<u8>), Read> {
     if !is.contains(kind) {
         return Err(silent(is));
     }
-    let (at, mut bytes) = (res.url().clone(), vec![]);
-    res.take(max + 1).read_to_end(&mut bytes).map_err(|e| silent(e.kind()))?;
+    let at = res.url().clone();
+    let bytes = whole(res.take(max + 1), Instant::now() + TIMEOUT_WHOLE).map_err(|e| silent(e.kind()))?;
     // Half a page may lack the very line that says "sold out".
     if bytes.len() as u64 > max { Err(silent(tr("races_the_page_is_too_big"))) } else { Ok((at, bytes)) }
+}
+
+/// All that comes until `end`: a site that drips would hold the coach for hours.
+fn whole(mut from: impl std::io::Read, end: Instant) -> std::io::Result<Vec<u8>> {
+    let (mut all, mut piece) = (vec![], [0; 16 << 10]);
+    loop {
+        match from.read(&mut piece)? {
+            0 => return Ok(all),
+            n => all.extend_from_slice(&piece[..n]),
+        }
+        if Instant::now() > end {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+    }
 }
 
 /// Whether the site lets programs read `url`. A site without rules does.
@@ -95,6 +114,9 @@ fn allowed(url: &Url) -> bool {
     static RULES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     let rules = RULES.get_or_init(Default::default);
     let host = url.domain().unwrap_or_default().to_string();
+    if NOT_FOR_PROGRAMS.iter().any(|site| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))) {
+        return false;
+    }
     let known = rules.lock().unwrap_or_else(|e| e.into_inner()).get(&host).cloned();
     let txt = known.unwrap_or_else(|| {
         let txt = url.join("/robots.txt").ok().and_then(|robots| get(&robots, 1 << 20, "text/plain").ok());
@@ -118,6 +140,10 @@ pub fn address(url: &str) -> Option<Url> {
 
 /// The HTML at `url` and where it led to.
 pub fn html(url: &str) -> Result<(Url, String), Read> {
+    #[cfg(test)]
+    if let Some(read) = tests::HTML.lock().unwrap().get(url) {
+        return read.clone().map(|html| (Url::parse(url).unwrap(), html));
+    }
     let url = address(url).ok_or_else(|| silent(tr("races_only_public_https_pages")))?;
     if !allowed(&url) {
         return Err(silent(tr("races_the_site_closes_it_to_programs")));
@@ -153,16 +179,37 @@ pub fn page(url: &str, again: bool) -> (String, Read) {
     };
     let mut seen = seen();
     seen.retain(|_, (at, _)| at.elapsed() < KEPT);
-    seen.insert(url.to_string(), (Instant::now(), read.clone()));
+    // One that didn't answer may do so the next time.
+    if !matches!(read.1, Read::Silent(_)) {
+        seen.insert(url.to_string(), (Instant::now(), read.clone()));
+    }
     read
 }
 
 /// Its links and photos as whole addresses, without those that lead nowhere else.
 fn in_full(mut page: Page, at: &Url) -> Page {
+    // Without what a visit adds to it.
+    page.at = at.as_str().split('?').next().unwrap_or_default().to_string();
+    // A Google form that takes no more entries says so in the visitor's language, and here in all.
+    if at.path().ends_with("/closedform") {
+        page.text += "\n[data: registration closed]";
+    }
     let full = |to: &str| at.join(to.trim()).ok().and_then(|to| address(to.as_str()));
     page.links = page.links.into_iter().filter_map(|(words, to)| Some((words, full(&to)?))).filter(|(_, to)| to != at).map(|(words, to)| (words, to.to_string())).collect();
     page.photos = page.photos.iter().filter_map(|p| Some(full(p)?.to_string())).collect();
     page
+}
+
+/// The answer of a service that is there for programs.
+pub fn json(url: &str) -> Result<serde_json::Value, String> {
+    #[cfg(test)]
+    return tests::map(url);
+    #[cfg(not(test))]
+    {
+        let url = address(url).ok_or(tr("races_only_public_https_pages"))?;
+        let (_, bytes) = get(&url, MAX_PAGE, "json").map_err(|e| if let Read::Silent(why) = e { why } else { "HTTP 404".into() })?;
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    }
 }
 
 /// A picture of a race. Waits for the site: never on a UI thread.
@@ -177,12 +224,27 @@ pub(crate) mod tests {
 
     /// Pages that tests put in place of the real ones.
     pub static SITES: std::sync::LazyLock<Mutex<HashMap<String, Read>>> = std::sync::LazyLock::new(Default::default);
+    /// The same for what is read as HTML: the calendar.
+    pub static HTML: std::sync::LazyLock<Mutex<HashMap<String, Result<String, Read>>>> = std::sync::LazyLock::new(Default::default);
+
+    /// What the map knows in tests: two towns near each other and one far away. About "Offline" it gives no answer.
+    pub fn map(url: &str) -> Result<serde_json::Value, String> {
+        let name = url.split("&name=").nth(1).unwrap();
+        let (lat, lon, country) = match name {
+            "Praha" => (50.088, 14.4208, "Czechia"),
+            "Nymburk" => (50.1861, 15.0417, "Czechia"),
+            "Madrid" => (40.4165, -3.7026, "Spain"),
+            "Offline" => return Err("timed out".into()),
+            _ => return Ok(serde_json::json!({})),
+        };
+        Ok(serde_json::json!({ "results": [{ "name": name, "country": country, "country_code": &country[..2], "latitude": lat, "longitude": lon, "feature_code": "PPL" }] }))
+    }
 
     #[test]
     fn only_addresses_of_the_internet_are_visited() {
         for (ip, public) in [
-            ("93.184.216.34", true), ("2606:2800:220:1::1", true), ("172.32.0.1", true), ("100.128.0.1", true),
-            ("127.0.0.1", false), ("10.0.0.1", false), ("192.168.1.1", false), ("172.16.0.1", false), ("169.254.169.254", false), ("100.64.0.1", false), ("0.0.0.0", false), ("255.255.255.255", false), ("224.0.0.1", false), ("198.18.0.1", false),
+            ("93.184.216.34", true), ("2606:2800:220:1::1", true), ("172.32.0.1", true), ("100.128.0.1", true), ("198.18.0.1", true),
+            ("127.0.0.1", false), ("10.0.0.1", false), ("192.168.1.1", false), ("172.16.0.1", false), ("169.254.169.254", false), ("100.64.0.1", false), ("0.0.0.0", false), ("255.255.255.255", false), ("224.0.0.1", false),
             ("::1", false), ("::", false), ("fe80::1", false), ("fd00::1", false), ("::ffff:127.0.0.1", false), ("2002:7f00:1::", false), ("2001::1", false), ("64:ff9b::7f00:1", false),
         ] {
             assert_eq!(is_public(ip.parse().unwrap()), public, "{ip}");
@@ -195,6 +257,10 @@ pub(crate) mod tests {
             assert_eq!(address(url).is_some(), ok, "{url}");
         }
         assert_eq!(address("http://www.beh.cz/a?b#c").unwrap().as_str(), "https://www.beh.cz/a?b");
+        // Their terms say no: nothing is asked of them at all.
+        for closed in ["https://www.nazavody.cz/zavod/1", "https://finishers.com/"] {
+            assert!(!allowed(&address(closed).unwrap()), "{closed}");
+        }
         // A name that leads home: most systems know this one.
         assert!(matches!(html("https://localhost.localdomain/").unwrap_err(), Read::Silent(_)));
     }
@@ -205,5 +271,26 @@ pub(crate) mod tests {
         let page = in_full(page::read(html), &Url::parse("https://www.beh.cz/2027/").unwrap());
         assert_eq!(page.links, [("Enter".to_string(), "https://www.beh.cz/2027/prihlaska?a=1".to_string()), ("Form".into(), "https://form.cz/1".into())]);
         assert_eq!(page.photos, ["https://www.beh.cz/img/a%20b.jpg"]);
+    }
+
+    #[test]
+    fn a_google_form_that_takes_no_more_entries_is_closed() {
+        let form = |at: &str| Read::Page(in_full(page::read("<p>このフォームは回答の受け付けを終了しました</p>"), &Url::parse(at).unwrap()));
+        assert!(form("https://docs.google.com/forms/d/e/1/closedform").page().is_some_and(|p| !clockmanage_core::races::closed(&p.text).is_empty()));
+        assert!(form("https://docs.google.com/forms/d/e/1/viewform").page().is_none());
+    }
+
+    #[test]
+    fn a_page_that_drips_is_given_up() {
+        struct Drip;
+        impl std::io::Read for Drip {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(5));
+                to[0] = b'x';
+                Ok(1)
+            }
+        }
+        assert_eq!(whole(Drip, Instant::now() + Duration::from_millis(30)).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(whole(&b"all of it"[..], Instant::now() + Duration::from_secs(5)).unwrap(), b"all of it");
     }
 }

@@ -92,6 +92,8 @@ pub fn gave_up(output: &str) -> Option<&'static str> {
         Some(tr("meals_this_claude_code_is_too_old"))
     } else if output.contains("Please run /login") {
         Some(tr("ai_claude_code_isnt_logged_in"))
+    } else if output.contains("hit your") && output.contains("limit") {
+        Some(tr("ai_the_limit_of_your_claude_plan"))
     } else {
         None
     }
@@ -127,6 +129,7 @@ mod tests {
         let raw = r#"API Error 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-4-5-20250929"}}"#;
         assert_eq!(gave_up(raw), Some("Модель Claude больше недоступна. Обновите Claude Code и попробуйте ещё раз."));
         assert_eq!(gave_up("stopped"), None);
+        assert!(gave_up("You've hit your session limit · resets 3pm").unwrap().contains("Лимит"));
         assert!(gave_up("error: unknown option '--tools'").unwrap().contains("claude update"));
         assert!(gave_up("Not logged in · Please run /login").unwrap().contains("API-ключ"));
     }

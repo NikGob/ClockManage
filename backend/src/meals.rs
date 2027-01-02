@@ -603,7 +603,7 @@ pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
         if !saved {
             let (text, details) = match res {
                 Err(e) => (e, String::new()),
-                Ok(out) => (ai::gave_up(&out).unwrap_or(tr("meals_the_agent_ended_without_a_list")).to_string(), out),
+                Ok(end) => (ai::gave_up(&end.said).unwrap_or(tr("meals_the_agent_ended_without_a_list")).to_string(), end.said),
             };
             fail(&shared, by, text, details);
         }

@@ -18,6 +18,7 @@ use crate::clock::{self, Ts, TzSpec, MIN, SEC};
 use crate::coach::Coach;
 use crate::i18n::tr;
 use crate::relay::{self, NTFY};
+use crate::stats::week_monday;
 use crate::tr;
 
 const DAY: i64 = 24 * 60 * MIN;
@@ -108,13 +109,13 @@ impl Sport {
         self.topic = relay::new_topic();
     }
 
-    /// What the iPhone opens, with the word at its end. By itself it says nothing (`Meant::Opened`),
-    /// so a messenger that looks at the link for a preview doesn't send anybody to the gym.
     /// The coach is a part of Sport: with Sport off it is off too.
     pub fn coach_on(&self) -> bool {
         self.enabled && self.coach.enabled
     }
 
+    /// What the iPhone opens, with the word at its end. By itself it says nothing (`Meant::Opened`),
+    /// so a messenger that looks at the link for a preview doesn't send anybody to the gym.
     pub fn link(&self) -> String {
         format!("{NTFY}/{}/send?in=3d&tags={AHEAD_TAG}&m=", self.topic)
     }
@@ -579,13 +580,40 @@ impl Journal {
         Ok(())
     }
 
+    /// The days with a workout.
+    fn done(&self, tz: TzSpec, now: Ts) -> BTreeSet<NaiveDate> {
+        self.visits.iter().filter(|v| v.to.is_some() && v.counts(now)).map(|v| clock::local_date(v.from, tz)).collect()
+    }
+
+    /// The last months against the goal, the oldest first, from the first workout on record. A week
+    /// belongs to the month of its Thursday.
+    pub fn months(&self, goal: u32, tz: TzSpec, now: Ts, count: usize) -> Vec<Month> {
+        let (done, this) = (self.done(tz, now), week_monday(clock::local_date(now, tz)));
+        let mut months: Vec<Month> = vec![];
+        let Some(start) = done.first().map(|day| week_monday(*day)) else { return months };
+        for monday in start.iter_weeks().take_while(|m| *m <= this) {
+            let first = (monday + Duration::days(3)).with_day(1).expect("a month has a first day");
+            if months.last().is_none_or(|m| m.first != first) {
+                months.push(Month { first, weeks: vec![], met: 0, of: 0, going: false });
+            }
+            let (month, days) = (months.last_mut().expect("just there"), done.range(monday..monday + Duration::days(7)).count() as u32);
+            month.weeks.push(days);
+            month.going = monday == this;
+            // This week isn't over, and of the first one only a part may be known.
+            if days >= goal || !month.going && monday != start {
+                month.of += 1;
+                month.met += u32::from(days >= goal);
+            }
+        }
+        months.split_off(months.len().saturating_sub(count))
+    }
+
     pub fn overview(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> Overview {
         let date = clock::local_date(now, tz);
         let (_, starts, ends) = cfg.times(date, tz);
         let state = self.state(cfg, tz, now);
         let visit = if state == State::Gym { self.open() } else { self.on(date, tz, now) }.cloned();
-        let done: BTreeSet<NaiveDate> = self.visits.iter().filter(|v| v.to.is_some() && v.counts(now)).map(|v| clock::local_date(v.from, tz)).collect();
-        let monday = date - Duration::days(date.weekday().num_days_from_monday() as i64);
+        let (done, monday) = (self.done(tz, now), week_monday(date));
         let in_week = |m: NaiveDate| done.range(m..m + Duration::days(7)).count() as u32;
         let before = (1..).map(|w| monday - Duration::days(7 * w)).take_while(|m| in_week(*m) >= cfg.goal).count() as u32;
         Overview {
@@ -610,6 +638,7 @@ impl Journal {
             today: date.weekday().num_days_from_monday() as usize,
             done: in_week(monday),
             streak: before + u32::from(in_week(monday) >= cfg.goal),
+            months: self.months(cfg.goal, tz, now, 3),
         }
     }
 }
@@ -633,6 +662,20 @@ pub struct Overview {
     /// Days of this week with a workout, and weeks in a row with the goal met.
     pub done: u32,
     pub streak: u32,
+    /// This month and the ones before it.
+    pub months: Vec<Month>,
+}
+
+/// How steadily a month went.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Month {
+    pub first: NaiveDate,
+    /// The days with a workout in each of its weeks; the last one still goes on while `going`.
+    pub weeks: Vec<u32>,
+    pub going: bool,
+    /// In how many of the weeks that can be judged the goal was met.
+    pub met: u32,
+    pub of: u32,
 }
 
 /// The title and the text of a reminder at `now`.
@@ -1058,6 +1101,22 @@ mod tests {
         let o = j.overview(&c, TZ, t(2, "12:00"));
         assert_eq!((o.state, o.done, o.streak), (State::Done, 2, 3));
         assert_eq!(o.visit.unwrap().name, "Бег");
+    }
+
+    #[test]
+    fn a_month_is_judged_by_its_weeks() {
+        let (mut j, day) = (Journal::default(), |d: &str| clock::date_minute(d.parse().unwrap(), TZ, 18 * 60));
+        assert_eq!(j.months(3, TZ, day("2027-01-06"), 3), []);
+        // From a Wednesday on: 1, 3, 2, 0, 3 and in the week that goes on 1.
+        for d in ["2026-12-02", "2026-12-07", "2026-12-09", "2026-12-11", "2026-12-14", "2026-12-16", "2026-12-28", "2026-12-30", "2027-01-01", "2027-01-04"] {
+            j.log("", 60, day(d)).unwrap();
+        }
+        let month = |first: &str, weeks: &[u32], going, met, of| Month { first: first.parse().unwrap(), weeks: weeks.into(), going, met, of };
+        let december = month("2026-12-01", &[1, 3, 2, 0, 3], false, 2, 4);
+        assert_eq!(j.months(3, TZ, day("2027-01-06"), 3), [december.clone(), month("2027-01-01", &[1], true, 0, 0)]);
+        assert_eq!(j.months(1, TZ, day("2027-01-06"), 1), [month("2027-01-01", &[1], true, 1, 1)]);
+        // New Year's Day is in December's last week.
+        assert_eq!(j.months(3, TZ, day("2027-01-02"), 3), [Month { going: true, ..december }]);
     }
 
     #[test]

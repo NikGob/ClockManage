@@ -86,8 +86,8 @@ pub fn segmented(ui: &mut Ui, id: Id, parts: &[Part<'_>], selected: usize) -> Op
     let widths: Vec<f32> = (0..n)
         .map(|i| {
             if grid {
-                // An odd last part on the second row spans the full width instead of leaving a hole.
-                if i % cols == 0 && i + 1 == n { avail } else { cell_w }
+                // The last part takes the rest of the second row instead of leaving a hole.
+                if i + 1 == n { avail - cell_w * (i % cols) as f32 } else { cell_w }
             } else {
                 2.0 * pad + lead[i] + texts[i]
             }
