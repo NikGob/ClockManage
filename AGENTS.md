@@ -11,6 +11,7 @@ Before every commit (any OS, same as the Linux CI job):
 
 ```sh
 cargo test -p clockmanage-core -p cm-guard -p clockmanage-backend
+node --test scripts/pwa-test.mjs   # if you touched pwa/
 ```
 
 This never compiles the app in `src-tauri/`. If you touched `src-tauri/` or `backend/`, or a `core` API they use (for example the `McpHost` trait), also check the app on Windows and on Linux. On Windows the app needs the launch guard as a sidecar, the same way the Windows CI job does:

@@ -109,14 +109,16 @@ async function open(raw, sealed) {
 }
 
 // ---- to the PC ----
-/** Seals a message and sends it to the PC's address; it waits there while the PC is off. When it was
- *  sent (s): a phone's clock is as good as the relay's, see `pcNow`. */
+/** Seals a message and sends it to the PC's address; it waits there while the PC is off. `at` is
+ *  when it was written (now, unless `msg` says): of a kind the PC takes nothing older than it has.
+ *  When it was sent (s): a phone's clock is as good as the relay's, see `pcNow`. */
 async function send(msg) {
   const { link } = load();
   // No address yet, or (404, 410) one the service has dropped: the PC's next day brings a new one.
   const gone = () => new Error(tr('pwa_clockmanage_on_the_pc_has'));
   if (!link.up.startsWith('https:')) throw gone();
-  const sealed = await seal(unb64(link.key), { ...msg, at: pcNow() });
+  const timed = { at: pcNow(), ...msg };
+  const sealed = await seal(unb64(link.key), timed);
   // Mozilla's service takes only bodies that say they are Web Push (what is inside it neither checks
   // nor can read), an ntfy server may refuse just those.
   const headers = link.up.includes('.mozilla.com/') ? { TTL: '604800', 'Content-Encoding': 'aes128gcm' } : {};
@@ -127,6 +129,9 @@ async function send(msg) {
     if (res.status === 404 || res.status === 410) throw gone();
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   }
+  // The PC moved meanwhile and may have missed it there.
+  const { link: now } = load();
+  if (now?.key === link.key && now.up !== link.up) await send(timed);
   return Date.now() / 1000;
 }
 
@@ -945,9 +950,11 @@ function renderMeals(s) {
   }; });
   page.querySelector('#save').onclick = async () => {
     const text = page.querySelector('#diet').value.trim();
-    if (!await tell({ t: 'diet', text })) return;
+    const at = pcNow();
+    if (!await tell({ t: 'diet', text, at })) return;
     const { diet: had, edit } = load();
-    store({ diet: { text, at: pcNow() }, edit: { text, over: edit?.over ?? had?.text } });
+    // One saved after this one may have got through first.
+    if (!(edit?.at > at)) store({ diet: { text, at: pcNow() }, edit: { text, at, over: edit?.over ?? had?.text } });
   };
 }
 
@@ -1242,13 +1249,17 @@ async function subscribe() {
 /** The PC has another address and reads the old one no more: sends again what it may have missed
  *  there, the subscription and a diet saved here. */
 async function sendAgain() {
-  const { moved, subscribed, edit } = load();
+  const { link, moved, subscribed } = load();
   if (!moved) return;
   try {
     const sub = subscribed && await (await navigator.serviceWorker.ready).pushManager.getSubscription();
     if (sub) await sendSub(sub);
-    if (edit) await send({ t: 'diet', text: edit.text });
-    store({ moved: false });
+    // Only now: another one may have been saved meanwhile. It goes with the time it was saved at,
+    // so it doesn't win over one saved while it is on its way.
+    const { edit } = load();
+    if (edit) await send({ t: 'diet', text: edit.text, at: edit.at });
+    // Moved once more meanwhile: all of it goes there too.
+    if (load().link?.up === link.up) store({ moved: false });
   } catch { /* with the next message from the PC */ }
 }
 
