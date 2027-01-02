@@ -1903,6 +1903,25 @@ fn trophy() -> Art {
     b.done(|| tr("art_trophy").to_string())
 }
 
+fn dumbbell() -> Art {
+    let mut b = B::new();
+    b.t("M64 210 Q120 218 176 210", 0.0, 400.0);
+    b.fill("M62 86 Q60 130 62 174 L86 174 Q88 130 86 86 Z", Tint::P, 300.0);
+    b.fill("M154 86 Q152 130 154 174 L178 174 Q180 130 178 86 Z", Tint::P, 340.0);
+    b.fill("M40 104 Q38 130 40 156 L62 156 L62 104 Z", Tint::S, 500.0);
+    b.fill("M200 104 Q202 130 200 156 L178 156 L178 104 Z", Tint::S, 540.0);
+    b.s("M86 130 Q120 126 154 130", 100.0, 400.0);
+    b.s("M62 84 Q60 130 62 176 L86 176 Q88 130 86 84 Z", 200.0, 600.0);
+    b.s("M154 84 Q152 130 154 176 L178 176 Q180 130 178 84 Z", 260.0, 600.0);
+    b.s("M62 102 L40 102 Q38 130 40 158 L62 158", 560.0, 450.0);
+    b.s("M178 102 L200 102 Q202 130 200 158 L178 158", 600.0, 450.0);
+    b.s("M40 130 L26 130", 880.0, 150.0);
+    b.s("M200 130 L214 130", 900.0, 150.0);
+    b.t("M84 58 Q120 42 156 58", 1050.0, 300.0);
+    b.t("M100 36 Q120 28 140 36", 1150.0, 250.0);
+    b.done(|| tr("art_dumbbell").to_string())
+}
+
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum A {
@@ -1919,6 +1938,7 @@ enum A {
     Stretch,
     Glass,
     Trophy,
+    Dumbbell,
 }
 
 fn arts() -> &'static [Art] {
@@ -1938,6 +1958,7 @@ fn arts() -> &'static [Art] {
             stretch(),
             water_glass(),
             trophy(),
+            dumbbell(),
         ]
     })
 }
@@ -1957,6 +1978,7 @@ fn set_for(kind: &str) -> &'static [A] {
         "segment" => &[A::Bowl, A::Stretch, A::Tea],
         "prep" => &[A::Hammock, A::Tea],
         "ask" => &[A::Tea, A::Notebook],
+        "gym" => &[A::Dumbbell],
         _ => &[A::Alarm],
     }
 }

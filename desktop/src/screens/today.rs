@@ -2,9 +2,9 @@
 //! the web UI's Today: the timer card on the left (its colour tells the phase), the plan beside
 //! it; one column in a narrow window.
 
-mod art;
+pub(super) mod art;
 pub(crate) mod btn;
-mod dial;
+pub(super) mod dial;
 
 use clockmanage_backend::app;
 use clockmanage_core::clock::MIN;
@@ -28,8 +28,8 @@ use crate::app::{Ctx, Undo};
 use crate::widgets::{dur, hm, mmss};
 
 /// From this content width the plan stands beside the timer (the web's 920 px window).
-const WIDE: f32 = 780.0;
-const GAP: f32 = 16.0;
+pub(super) const WIDE: f32 = 780.0;
+pub(super) const GAP: f32 = 16.0;
 
 #[derive(Default)]
 pub struct Today {
@@ -128,7 +128,7 @@ fn track(s: &ColorScheme) -> Color32 {
 }
 
 /// Text that wraps in `width`, every line centred; returns its height.
-fn centered(ui: &mut Ui, text: &str, style: TypeStyle, color: Color32, alpha: f32, dy: f32) {
+pub(super) fn centered(ui: &mut Ui, text: &str, style: TypeStyle, color: Color32, alpha: f32, dy: f32) {
     if text.is_empty() {
         return;
     }
@@ -144,7 +144,7 @@ fn centered(ui: &mut Ui, text: &str, style: TypeStyle, color: Color32, alpha: f3
 }
 
 /// A thin progress bar (4 dp, round ends) whose fill follows `frac`.
-fn linear(ui: &mut Ui, id: Id, frac: f32, width: f32) {
+pub(super) fn linear(ui: &mut Ui, id: Id, frac: f32, width: f32) {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
     linear_at(ui, rect, id, frac, &s);

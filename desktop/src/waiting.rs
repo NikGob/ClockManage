@@ -1567,6 +1567,7 @@ mod tests {
                     lang: "ru",
                     update: UpdateStatus::default(),
                     meals: false,
+                    sport: false,
                 },
             }
         }

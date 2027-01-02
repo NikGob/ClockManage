@@ -10,6 +10,7 @@ use clockmanage_core::day::{fmt_change, fmt_day_min, fmt_min, same_name, worked_
 use clockmanage_core::stats::{self, DayStats};
 use clockmanage_core::view::{self, View};
 use clockmanage_core::mcp::{McpHost, NightStartRequest, PlanRequest};
+use clockmanage_core::ai::OWN_SERVICE;
 use clockmanage_core::{Config, DayState};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -63,6 +64,8 @@ pub struct Shared {
     /// Bundled Android APK + apk.json (version), served to paired phones for self-update.
     pub apk_dir: Option<std::path::PathBuf>,
     pub meals: Mutex<crate::meals::MealsRt>,
+    pub sport: Mutex<crate::sport::SportRt>,
+    pub coach: Mutex<crate::coach::CoachRt>,
     pub iphone: Mutex<crate::iphone::IphoneRt>,
     /// The PC's colours for the phone app (`set_phone_theme`), kept in `phone-theme.json`.
     pub phone_theme: Mutex<Option<Value>>,
@@ -78,7 +81,7 @@ pub struct Meta {
     pub phone: PhoneStatus,
     pub blocker_error: Option<String>,
     pub blocking_applied: bool,
-    /// Last disk write error (`config.json` / day log), shown in the problem banner so failures are never silent.
+    /// Last disk write error (`config.json` / day log / `sport.json`), shown in the problem banner so failures are never silent.
     pub store_error: Option<String>,
     /// Active browser without managed URL policies `(exe_name, display_name)` detected during a lock.
     pub unmanaged_browser: Option<(String, String)>,
@@ -103,6 +106,8 @@ pub struct Meta {
     pub update: crate::UpdateStatus,
     /// Meals is on: its screen shows in the menu.
     pub meals: bool,
+    /// Sport is on, the same.
+    pub sport: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -146,6 +151,7 @@ impl Shared {
                 lang: clockmanage_core::i18n::get().key(),
                 update: self.updates.status(),
                 meals: g.cfg.meals.enabled,
+                sport: g.cfg.sport.enabled,
             },
         }
     }
@@ -182,7 +188,7 @@ impl Shared {
         self.host.notify(title, body);
     }
 
-    fn play(&self, s: Sound) {
+    pub(crate) fn play(&self, s: Sound) {
         if self.lock().cfg.sound && !self.demo {
             sound::play(s);
         }
@@ -197,15 +203,29 @@ impl Shared {
         let passive = payload.get("passive").and_then(Value::as_bool).unwrap_or(false);
         // A passive notice ("Nope", a break) never covers a card waiting for the user: "Start
         // part 2", "I'm up" or the block line would vanish with it.
-        {
+        let gym = {
             let mut cur = self.overlay.lock().unwrap_or_else(|e| e.into_inner());
-            let waiting = cur.as_ref().is_some_and(|p| !p.get("passive").and_then(Value::as_bool).unwrap_or(false));
-            if passive && waiting && self.host.overlay_visible() {
+            let waiting = cur.as_ref().is_some_and(|p| !p.get("passive").and_then(Value::as_bool).unwrap_or(false)) && self.host.overlay_visible();
+            if passive && waiting {
                 return;
             }
-            *cur = Some(payload.clone());
+            let was = cur.replace(payload.clone());
+            waiting && was.is_some_and(|p| p["kind"] == "gym") && payload["kind"] != "gym"
+        };
+        if gym {
+            crate::sport::covered(self);
         }
         self.host.show_overlay(&payload, passive);
+    }
+
+    /// The kind of the card on the screen that waits for an answer.
+    pub(crate) fn waiting_card(&self) -> Option<String> {
+        if !self.host.overlay_visible() {
+            return None;
+        }
+        let cur = self.overlay.lock().unwrap_or_else(|e| e.into_inner());
+        let card = cur.as_ref().filter(|p| !p["passive"].as_bool().unwrap_or(false))?;
+        card["kind"].as_str().map(str::to_owned)
     }
 
     /// End of a nap: the overlay that only "Встал" closes (the ticker rings meanwhile).
@@ -332,14 +352,17 @@ impl Shared {
     }
 
     /// The paired iPhone gets a notification too (it can't count the day by itself in the
-    /// background). Off the timer's thread: it goes over the internet.
-    fn push_iphone(self: &Arc<Self>, title: &str, body: &str) {
+    /// background), in place of the last one with this `tag`. Off the caller's thread: it goes
+    /// over the internet.
+    pub(crate) fn push_iphone(self: &Arc<Self>, title: &str, body: &str, tag: &str) {
         if self.lock().cfg.iphone.subscription.is_none() {
             return;
         }
-        let (s, payload) = (self.clone(), json!({ "title": title, "body": body, "tag": "day" }).to_string());
+        let (s, payload) = (self.clone(), json!({ "title": title, "body": body, "tag": tag }).to_string());
+        // A phone without a network at the gym doesn't get the reminders after the workout.
+        let ttl = if tag == "sport" { 900 } else { 7200 };
         std::thread::spawn(move || {
-            if let Err(e) = crate::iphone::push(&s, &payload) {
+            if let Err(e) = crate::iphone::push(&s, &payload, ttl) {
                 eprintln!("iphone push: {e}");
             }
         });
@@ -407,7 +430,7 @@ impl Shared {
                     self.play(Sound::Alarm);
                     let action = start_label(next_name, *next_part, *next_parts);
                     self.notify(if *lunch { tr("day_lunch_over") } else { tr("view_break_over") }, &tr!("app_press_the_lock_is_still_on", action = action));
-                    self.push_iphone(if *lunch { tr("day_lunch_over") } else { tr("view_break_over") }, &action);
+                    self.push_iphone(if *lunch { tr("day_lunch_over") } else { tr("view_break_over") }, &action, "day");
                     self.show_overlay(json!({
                         "kind": "await", "passive": false,
                         "title": if *lunch { tr("day_lunch_over") } else { tr("view_break_over") },
@@ -460,7 +483,7 @@ impl Shared {
                     self.play(Sound::Ping);
                     let text = tr!("app_left", left_ms = fmt_dur(*left_ms), name = name);
                     self.notify(tr("app_ending_soon"), &text);
-                    self.push_iphone(tr("app_ending_soon"), &text);
+                    self.push_iphone(tr("app_ending_soon"), &text, "day");
                     self.show_overlay(json!({ "kind": "break", "passive": true, "auto_hide_ms": 4200, "title": tr("app_ending_soon"), "text": text }));
                 }
                 Event::SegmentEnded { name, alarm: true } => {
@@ -474,12 +497,12 @@ impl Shared {
                     if v.phase.kind == "segment" {
                         let text = tr!("app_next_segment", name = v.phase.title, minutes = v.phase.minutes);
                         self.notify(&tr!("app_is_over", name = name), &text);
-                        self.push_iphone(&tr!("app_is_over", name = name), &text);
+                        self.push_iphone(&tr!("app_is_over", name = name), &text, "day");
                         self.show_overlay(json!({ "kind": "break", "passive": true, "auto_hide_ms": 5200, "title": tr!("app_is_over", name = name), "text": text }));
                     } else {
                         let next = v.phase.subtitle.clone();
                         self.notify(&tr!("app_is_over", name = name), &tr!("app_start_when_youre_back", next = next));
-                        self.push_iphone(&tr!("app_is_over", name = name), &tr!("app_start_when_youre_back", next = next));
+                        self.push_iphone(&tr!("app_is_over", name = name), &tr!("app_start_when_youre_back", next = next), "day");
                         self.show_overlay(json!({
                             "kind": "await", "passive": false,
                             "title": tr!("app_is_over", name = name),
@@ -986,7 +1009,8 @@ fn enforcer(shared: Arc<Shared>, cell: HandoverCell) {
 
 // ---------------- MCP bridge ----------------
 
-pub struct McpBridge(pub Arc<Shared>);
+/// What MCP calls reach, and the run of the meal agent they come from (`None`: the coach or the user's own assistant).
+pub struct McpBridge(pub Arc<Shared>, pub Option<u64>);
 
 impl McpHost for McpBridge {
     fn session_state(&self) -> Value {
@@ -1411,26 +1435,16 @@ impl McpHost for McpBridge {
     }
 
     fn get_diet(&self) -> Value {
-        let (m, iphone_paired) = {
-            let g = self.0.lock();
-            (g.cfg.meals.clone(), g.cfg.iphone.subscription.is_some())
-        };
-        json!({
-            "diet": m.diet,
-            "service": clockmanage_core::meals::service_name(&m.service),
-            "address": m.address,
-            "location_set": m.location().is_some(),
-            "max_km": m.max_km,
-            "meal_times": m.times.iter().map(|t| clockmanage_core::config::fmt_hm(*t)).collect::<Vec<_>>(),
-            "lead_min": m.lead_min,
-            "iphone_paired": iphone_paired,
-        })
+        let g = self.0.lock();
+        let (m, address) = (&g.cfg.meals, &g.cfg.address);
+        json!({ "diet": m.diet, "service": clockmanage_core::meals::service_name(&m.service), "address": address.text, "location_set": address.at.is_some() })
     }
 
     fn set_diet(&self, text: &str) -> Result<Value, String> {
         {
             let mut g = self.0.lock();
             g.cfg.meals.diet = text.trim().to_string();
+            g.cfg.meals.normalize();
             self.0.store.save_config(&g.cfg);
         }
         self.0.host.event(UiEvent::Config);
@@ -1439,16 +1453,24 @@ impl McpHost for McpBridge {
         Ok(json!({ "saved": true, "chars": text.trim().chars().count() }))
     }
 
-    fn food_search(&self, query: Option<&str>) -> Result<Value, String> {
-        crate::meals::food_search(&self.0, query)
+    fn food_search(&self, query: Option<&str>, store: Option<&str>) -> Result<Value, String> {
+        crate::meals::food_search(&self.0, query, store)
     }
 
-    fn food_menu(&self, venue: &str) -> Result<Value, String> {
-        crate::meals::food_menu(&self.0, venue)
+    fn get_shopping_list(&self) -> Result<Value, String> {
+        crate::meals::get_shopping_list(&self.0)
     }
 
-    fn set_meal_options(&self, picks: Vec<clockmanage_core::mcp::MealPick>) -> Result<Value, String> {
-        crate::meals::set_meal_options(&self.0, picks)
+    fn set_shopping_list(&self, draft: clockmanage_core::meals::Draft) -> Result<Value, String> {
+        crate::meals::set_shopping_list(&self.0, draft, self.1)
+    }
+
+    fn coach_enabled(&self) -> bool {
+        crate::coach::enabled(&self.0)
+    }
+
+    fn coach_tool(&self, name: &str, args: Value) -> Result<Value, String> {
+        crate::coach::tool(&self.0, name, args)
     }
 }
 
@@ -1796,7 +1818,7 @@ pub fn apply_config(shared: &Arc<Shared>, cfg: Config) -> Result<Config, String>
 pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) -> Result<Config, String> {
     cfg.normalize();
     let shared = shared.clone();
-    let (autostart_changed, mcp_changed, phone_changed, meals_changed, saved) = shared.mutate(|g, now| {
+    let (autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, coach_changed, saved) = shared.mutate(|g, now| {
         // Paired phones are managed by pairing / "forget" only: a settings screen opened before
         // a phone was paired must not drop its token. Plans set ahead for dates come from MCP.
         cfg.phone.devices = g.cfg.phone.devices.clone();
@@ -1809,13 +1831,27 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         }
         // The iPhone link and the push keys change only through pairing.
         let i = &g.cfg.iphone;
-        (cfg.iphone.link, cfg.iphone.subscription, cfg.iphone.vapid_key, cfg.iphone.relay_seen) = (i.link.clone(), i.subscription.clone(), i.vapid_key.clone(), i.relay_seen);
+        (cfg.iphone.link, cfg.iphone.subscription, cfg.iphone.vapid_key) = (i.link.clone(), i.subscription.clone(), i.vapid_key.clone());
+        // The link of Sport comes with its first start, and later only from "New link".
+        cfg.sport.topic = g.cfg.sport.topic.clone();
+        if cfg.sport.enabled && cfg.sport.topic.is_empty() {
+            cfg.sport.new_link();
+        }
+        // The address is saved only as the map finds it (`crate::address`).
+        (cfg.address, cfg.sport.coach.home) = (g.cfg.address.clone(), g.cfg.sport.coach.home.clone());
         if cfg.tz.is_some() {
             cfg.tz_offset_min = cfg.tz_offset_at(now);
         }
         let free = by_agent && g.cfg.agent_settings == AgentSettings::Always;
         let ctx = EditContext { locked: g.day.base_lock(now, &g.cfg) && !free };
         g.cfg.check_update(&cfg, ctx)?;
+        // The key for the user's own service goes only to the address it was checked at.
+        if cfg.ai.api_url != g.cfg.ai.api_url {
+            if crate::agent::has_login(&cfg.ai.api_url) {
+                return Err(tr("meals_the_address_starts_with_https").into());
+            }
+            crate::api_key::save(&shared.store.dir, OWN_SERVICE, "")?;
+        }
         system::apply_lang(&cfg);
         // A language switch takes the untouched defaults along (today's untouched plan follows below).
         cfg.follow_lang();
@@ -1823,6 +1859,12 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let mcp_changed = cfg.mcp_enabled != g.cfg.mcp_enabled || cfg.mcp_port != g.cfg.mcp_port;
         let phone_changed = cfg.phone.enabled != g.cfg.phone.enabled || cfg.phone.port != g.cfg.phone.port;
         let meals_changed = cfg.meals.enabled != g.cfg.meals.enabled;
+        let times = |s: &clockmanage_core::sport::Sport| (s.enabled, s.days, s.time_min, s.until_min, s.lead_min);
+        let sport_changed = times(&cfg.sport) != times(&g.cfg.sport);
+        let coach = |c: &Config| (c.sport.coach_on(), c.sport.coach.near(c.tz_spec()), c.sport.coach.km, c.sport.coach.distances.clone());
+        let coach_changed = coach(&cfg) != coach(&g.cfg);
+        let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min);
+        let lists_changed = cfg.meals.enabled && lists(&cfg.meals) != lists(&g.cfg.meals);
         let old = std::mem::replace(&mut g.cfg, cfg.clone());
         // During the lock what would loosen today waits for tomorrow (an earlier day end).
         if ctx.locked {
@@ -1861,8 +1903,11 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
             }
         }
         shared.store.save_config(&g.cfg);
-        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, g.cfg.clone()))
+        Ok((autostart_changed, mcp_changed, phone_changed, meals_changed, lists_changed, sport_changed, coach_changed, g.cfg.clone()))
     })?;
+    if lists_changed {
+        crate::meals::start_from_now(&shared);
+    }
     if shared.demo {
         shared.host.event(UiEvent::Config);
         shared.host.state(&shared.snapshot());
@@ -1879,6 +1924,12 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
     }
     if meals_changed {
         crate::meals::wake(&shared);
+    }
+    if sport_changed {
+        crate::sport::switched(&shared);
+    }
+    if coach_changed {
+        crate::coach::switched(&shared);
     }
     shared.host.event(UiEvent::Config);
     shared.host.state(&shared.snapshot());

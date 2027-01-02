@@ -1,6 +1,7 @@
 //! "Настройки": the week and its profiles, the study day, segment types, sounds, the look, the
-//! phones, Meals, MCP, the system and the version. Every change saves at once; the backend
-//! refuses what the lock doesn't allow, and the screen then shows the saved settings again.
+//! phones, Meals, Sport, the address, the AI, MCP, the system and the version. Every change saves
+//! at once; the backend refuses what the lock doesn't allow, and the screen then shows the saved
+//! settings again.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -15,15 +16,18 @@ use nikgob_md3e::{ColorScheme, Icon, Theme, TypeRole};
 
 use crate::app::{Ctx, Loader};
 use crate::screens::segmented::Part;
+use crate::screens::Route;
 
 mod about;
+mod address;
+pub(super) mod ai;
 mod alerts;
 mod day;
 mod look;
 mod phone;
 mod segments;
 mod tz;
-mod week;
+pub(super) mod week;
 
 pub use tz::TimeZoneDialog;
 
@@ -38,6 +42,8 @@ pub struct Settings {
     edits: HashMap<String, String>,
     iphone: Loader<phone::IphoneState>,
     iphone_dirty: Arc<AtomicBool>,
+    address: address::AddressState,
+    ai: ai::AiState,
     /// The time off being picked, until it is added.
     off_from: Option<clockmanage_core::chrono::NaiveDate>,
     off_to: Option<clockmanage_core::chrono::NaiveDate>,
@@ -142,9 +148,25 @@ impl Settings {
                     self.phone(ui, c, &mut cfg);
                     shown += 1;
                 }
-                if matches(&["еда", "meals", "food", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
+                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery"]) {
                     let _p = crate::perf::Span::new("s_meals");
                     self.meals(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                // "порт" and "port" inside "спорт" and "sport" are not meant: that's MCP's.
+                if matches(&["напоминания о тренировках", "тренировки", "workout reminders", "workouts", "зал", "gym", "iphone", "айфон"]) || ["спорт", "sport"].iter().any(|k| k.starts_with(&q)) {
+                    let _p = crate::perf::Span::new("s_sport");
+                    self.sport(ui, c, &mut cfg);
+                    shown += 1;
+                }
+                if matches(&["адрес", "address", "дом", "home", "где вы живёте", "where you live", "город", "city", "улица", "street", "доставк", "delivery", "забег", "races"]) {
+                    let _p = crate::perf::Span::new("s_address");
+                    self.address(ui, c);
+                    shown += 1;
+                }
+                if matches(&["ии", "ai", "нейросет", "модель", "model", "claude code", "клод", "агент", "agent", "api", "ключ", "key", "anthropic", "openai", "gpt", "gemini", "deepseek", "openrouter", "ollama", "тренер", "coach"]) {
+                    let _p = crate::perf::Span::new("s_ai");
+                    self.ai(ui, c, &mut cfg);
                     shown += 1;
                 }
                 if matches(&["mcp", "claude", "клод", "агент", "agent", "порт", "port", "сервер", "server", "ии", "ai"]) {
@@ -184,10 +206,12 @@ impl Settings {
         self.edits.clear();
         self.search.clear();
         self.iphone.reload();
+        self.ai.reload();
     }
 
     pub fn config_changed(&mut self) {
         self.stale = true;
+        self.ai.reload();
     }
 
     pub fn iphone_changed(&mut self) {
@@ -196,11 +220,20 @@ impl Settings {
 
     /// Save the draft as it is now; `ok` is said once it is saved.
     fn save(&self, c: &Ctx<'_>, cfg: &Config, ok: Option<String>) {
+        let job = self.save_job(cfg);
+        match ok {
+            Some(text) => c.run_say(move |s| job(s).map(|()| text)),
+            None => c.run(job),
+        }
+    }
+
+    /// What saves the draft as it is now, on a backend thread.
+    fn save_job(&self, cfg: &Config) -> impl FnOnce(&Arc<Shared>) -> Result<(), String> + Send + use<> {
         let n = self.saves.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let saves = self.saves.clone();
         let cfg = cfg.clone();
         saves.pending.fetch_add(1, Ordering::Relaxed);
-        let job = move |s: &Arc<Shared>| -> Result<(), String> {
+        move |s| {
             let r = {
                 let mut last = saves.applied.lock().unwrap_or_else(|e| e.into_inner());
                 if *last > n {
@@ -218,10 +251,6 @@ impl Settings {
             };
             saves.pending.fetch_sub(1, Ordering::Relaxed);
             r
-        };
-        match ok {
-            Some(text) => c.run_say(move |s| job(s).map(|()| text)),
-            None => c.run(job),
         }
     }
 
@@ -245,10 +274,32 @@ impl Settings {
     }
 }
 
+/// Which section Settings keeps at the top of the window, and until when.
+fn jump_id() -> Id {
+    Id::new("cm-set-jump")
+}
+
+/// Opens Settings at a section: "address" or "ai".
+pub(super) fn show_it(ui: &Ui, c: &mut Ctx<'_>, at: &'static str) {
+    // The rows above measure themselves in the first frames.
+    let until = ui.input(|i| i.time) + 0.4;
+    ui.data_mut(|d| d.insert_temp(jump_id(), (at, until)));
+    *c.navigate = Some(Route::Settings);
+}
+
+/// Here begins a section that [`show_it`] opens.
+fn jump(ui: &mut Ui, at: &str) {
+    let now = ui.input(|i| i.time);
+    if ui.data(|d| d.get_temp::<(&'static str, f64)>(jump_id())).is_some_and(|(to, until)| to == at && now < until) {
+        ui.scroll_to_cursor_animation(Some(Align::Min), egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
+}
+
 // ---- the page's layout: sections of rows, as the web UI's `.section`, `.surface` and `.setting` ----
 
 /// The widest the settings get (the web UI's `.readable`).
-const READABLE: f32 = 760.0;
+pub(super) const READABLE: f32 = 760.0;
 /// A row's padding and the gap between its parts.
 const PAD_X: f32 = 20.0;
 const PAD_Y: f32 = 16.0;
@@ -256,7 +307,7 @@ const GAP: f32 = 16.0;
 /// Narrower than this, a row's text goes above its controls instead of beside them.
 const MIN_TEXT: f32 = 180.0;
 
-fn sections_id() -> Id {
+pub(super) fn sections_id() -> Id {
     Id::new("cm-set-sections")
 }
 
@@ -272,7 +323,7 @@ fn tint(s: &ColorScheme, strong: bool) -> Color32 {
 
 /// A group of settings: its heading, a line about it and its rows on one surface, a thin line
 /// between the rows.
-fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnce(&mut Ui)) {
+pub(super) fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnce(&mut Ui)) {
     let _hp = crate::perf::Span::new("h_section_hdr");
     let s = Theme::get(ui.ctx()).scheme;
     let n = ui.data_mut(|d| {
@@ -302,7 +353,7 @@ fn section(ui: &mut Ui, title: Option<&str>, desc: Option<&str>, add: impl FnOnc
 
 /// One row of a section: its padding, the line above it and, for the options of the row above
 /// (`sub`), the indent with a guide line.
-fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let s = Theme::get(ui.ctx()).scheme;
     let idx = ui.data_mut(|d| {
         let n = d.get_temp_mut_or(row_index_id(), 0u32);
@@ -328,7 +379,7 @@ fn item<R>(ui: &mut Ui, sub: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The square tile with an icon at the start of a row.
 #[derive(Clone, Copy)]
-struct Badge {
+pub(super) struct Badge {
     icon: Icon,
     fill: Color32,
     fg: Color32,
@@ -336,7 +387,7 @@ struct Badge {
 
 impl Badge {
     /// The usual one: a soft tint of the primary colour.
-    fn soft(ui: &Ui, icon: Icon) -> Self {
+    pub(super) fn soft(ui: &Ui, icon: Icon) -> Self {
         let s = Theme::get(ui.ctx()).scheme;
         Self { icon, fill: tint(&s, false), fg: s.on_surface_variant }
     }
@@ -423,12 +474,12 @@ fn texts(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, s
 }
 
 /// One setting: its name, a line under it, the controls on the right (added last first).
-fn row(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+pub(super) fn row(ui: &mut Ui, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
     item(ui, false, |ui| sides(ui, None, |ui| texts(ui, title, info_tip, desc, false), right));
 }
 
 /// A row with a tile in front.
-fn badge_row(ui: &mut Ui, badge: Badge, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
+pub(super) fn badge_row(ui: &mut Ui, badge: Badge, title: &str, info_tip: Option<&str>, desc: Option<&str>, right: impl FnOnce(&mut Ui)) {
     item(ui, false, |ui| sides(ui, Some(badge), |ui| texts(ui, title, info_tip, desc, false), right));
 }
 
@@ -459,7 +510,7 @@ fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
 }
 
 /// A tooltip that wraps (the explanations are paragraphs), shown while hovered.
-fn tip(r: &Response, text: &str) {
+pub(super) fn tip(r: &Response, text: &str) {
     let _hp = crate::perf::Span::new("h_tip");
     if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(Id::new("md3e-tooltips"))).unwrap_or(true) {
         return;
@@ -484,7 +535,7 @@ fn galley(ui: &Ui, text: &str, style: nikgob_md3e::TypeStyle, color: Color32) ->
 }
 
 /// A switch; `Some(new)` when flipped.
-fn switch(ui: &mut Ui, salt: &str, on: bool, label: &str, tip_text: Option<&str>, enabled: bool) -> Option<bool> {
+pub(super) fn switch(ui: &mut Ui, salt: &str, on: bool, label: &str, tip_text: Option<&str>, enabled: bool) -> Option<bool> {
     let _hp = crate::perf::Span::new("h_switch");
     let mut v = on;
     let r = ui.add(Switch::new(&mut v).enabled(enabled).label(label).id_salt(("cm-set-sw", salt)));
@@ -532,12 +583,12 @@ fn snap(v: u32, up: bool, step: u32) -> i64 {
 
 /// The limits of a stepper; `ceil` caps growth (during the lock a segment with access can only
 /// get shorter).
-struct Step<'a> {
-    min: u32,
-    max: u32,
-    step: u32,
-    unit: &'a str,
-    ceil: u32,
+pub(super) struct Step<'a> {
+    pub(super) min: u32,
+    pub(super) max: u32,
+    pub(super) step: u32,
+    pub(super) unit: &'a str,
+    pub(super) ceil: u32,
 }
 
 /// The value's room in a minutes stepper.
@@ -572,7 +623,7 @@ fn pill(ui: &mut Ui, salt: &str, value: &str, unit: &str, value_w: f32, down: (b
 }
 
 /// − value + for minutes or seconds; `Some(new)` after a click.
-fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
+pub(super) fn stepper(ui: &mut Ui, salt: &str, v: u32, st: &Step<'_>) -> Option<u32> {
     let hi = st.max.min(st.ceil);
     let down = snap(v, false, st.step);
     let up = snap(v, true, st.step);
@@ -608,9 +659,10 @@ pub(crate) fn segmented<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, cur: T, op
 }
 
 /// A labelled button (the right side of a row, the dialogs' extras).
-fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool) -> Response {
+pub(super) fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool) -> Response {
     let _hp = crate::perf::Span::new("h_btn");
-    let mut b = Button::new(label).style(style).size(Size::S).enabled(enabled);
+    // Without a salt of its own a `Button` loses the keyboard focus in the next frame.
+    let mut b = Button::new(label).style(style).size(Size::S).enabled(enabled).id_salt(ui.next_auto_id());
     if let Some(i) = icon {
         b = b.icon(i);
     }
@@ -619,7 +671,7 @@ fn btn(ui: &mut Ui, label: &str, icon: Option<Icon>, style: Style, enabled: bool
 
 /// An outlined text field 40 high (the web's `.field input`); `trailing` draws an icon at its
 /// end. Returns the text edit's response (it loses the focus on Enter too).
-fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Icon>, enabled: bool) -> Response {
+pub(super) fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Icon>, enabled: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, frame) = ui.allocate_exact_size(vec2(width, 40.0), if enabled { Sense::click() } else { Sense::hover() });
     let frame = if enabled { frame.on_hover_cursor(egui::CursorIcon::Text) } else { frame };
@@ -653,12 +705,12 @@ fn field(ui: &mut Ui, id: Id, buf: &mut String, width: f32, trailing: Option<Ico
 }
 
 /// "13:45" of minutes since midnight.
-fn hm(min: u32) -> String {
+pub(super) fn hm(min: u32) -> String {
     format!("{:02}:{:02}", min / 60 % 24, min % 60)
 }
 
 /// A typed time: "14:30", "1430", "9:05", "9". `None` when it isn't one.
-fn parse_hm(text: &str) -> Option<u32> {
+pub(super) fn parse_hm(text: &str) -> Option<u32> {
     let t = text.trim();
     let (h, m) = match t.split_once(':') {
         Some((h, m)) => (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?),
@@ -674,7 +726,7 @@ fn parse_hm(text: &str) -> Option<u32> {
 /// A time field ("HH:MM", a clock at its end) that saves when it is left or on Enter, not on
 /// every typed digit. `Some(minutes)` once a new time was typed in; a wrong one shows the saved
 /// time again.
-fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
+pub(super) fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
     let buf = edits.entry(key.to_owned()).or_insert_with(|| hm(cur));
     let r = field(ui, Id::new(("cm-time", key)), buf, 112.0, Some(Icon::Schedule), enabled);
     if r.lost_focus() {
@@ -696,7 +748,7 @@ fn copy(ui: &Ui, c: &Ctx<'_>, text: &str) {
 
 /// A line of code (an address, a command) on a tinted box as wide as the row, and a button
 /// that copies it (the web's `.code`).
-fn code_line(ui: &mut Ui, c: &Ctx<'_>, text: &str, copy_tip: &str, salt: &str) {
+pub(super) fn code_line(ui: &mut Ui, c: &Ctx<'_>, text: &str, copy_tip: &str, salt: &str) {
     let s = Theme::get(ui.ctx()).scheme;
     let (_, copy_it) = sides(
         ui,

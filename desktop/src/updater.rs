@@ -127,12 +127,14 @@ fn safe_to_restart(shared: &Shared) -> bool {
 }
 
 /// Nobody is in the middle of something: the window and the cards are closed, no end-of-block
-/// line is waiting, and the user has been away from the keyboard for a while.
+/// line is waiting, the AI isn't at work (the user may pay for it), and the user has been away from
+/// the keyboard for a while.
 fn user_away(shared: &Shared) -> bool {
     !shared.host.main_visible()
         && !shared.host.overlay_visible()
         && shared.snapshot().view.pending_note.is_none()
         && clockmanage_backend::system::idle_ms().is_some_and(|ms| ms >= AWAY_MS)
+        && !clockmanage_backend::ai::at_work()
 }
 
 fn refresh(u: &Updates, shared: &Shared) {
@@ -274,6 +276,13 @@ fn newer(a: &str, b: &str) -> bool {
     parse(a) > parse(b)
 }
 
+fn package_name(r: &Release) -> String {
+    let raw_name = r.url.rsplit('/').next().unwrap_or("ClockManage-update");
+    let safe_name = sanitize_filename(raw_name);
+    let nonce = clockmanage_core::relay::new_link().down;
+    format!("{}-{}-{safe_name}", sanitize_filename(&r.version), &nonce[..10])
+}
+
 /// Stream the package directly into the private `updates/` dir (unique, non-predictable filename)
 /// and verify its minisign signature before returning the path. Deletes the file on any failure.
 fn download_to_disk(shared: &Shared, r: &Release) -> Result<PathBuf, String> {
@@ -282,10 +291,7 @@ fn download_to_disk(shared: &Shared, r: &Release) -> Result<PathBuf, String> {
     if !res.status().is_success() {
         return Err(res.status().to_string());
     }
-    let raw_name = r.url.rsplit('/').next().unwrap_or("ClockManage-update");
-    let safe_name = sanitize_filename(raw_name);
-    let nonce = clockmanage_core::relay::new_link().up;
-    let path = dir.join(format!("{}-{}-{safe_name}", sanitize_filename(&r.version), &nonce[..10]));
+    let path = dir.join(package_name(r));
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
     if let Err(e) = std::io::copy(&mut res, &mut file).and_then(|_| file.flush()) {
         drop(file);
@@ -453,6 +459,13 @@ mod tests {
         assert_eq!((r.version.as_str(), r.url.as_str(), r.signature.as_str()), ("9.0.0", "https://x/setup.exe", "b"));
         assert_eq!(pick(&json, "9.0.0", &keys).unwrap(), None);
         assert_eq!(pick(&json, "0.6.3", &["linux-x86_64-deb".to_owned()]).unwrap(), None);
+    }
+
+    #[test]
+    fn a_package_gets_another_name_each_time() {
+        let r = Release { version: "9.0.0".into(), url: "https://x/setup.exe".into(), signature: String::new() };
+        let (a, b) = (package_name(&r), package_name(&r));
+        assert!(a != b && a.starts_with("9.0.0-cm") && a.ends_with("-setup.exe"), "{a} {b}");
     }
 
     #[test]

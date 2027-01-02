@@ -7,10 +7,10 @@ mod trends;
 
 use std::sync::Arc;
 
-use clockmanage_backend::app;
+use clockmanage_backend::{app, sport};
 use clockmanage_backend::Shared;
 use clockmanage_core::chrono::{Datelike, Duration, NaiveDate};
-use clockmanage_core::clock::MIN;
+use clockmanage_core::clock::{self, MIN};
 use clockmanage_core::config::DayKind;
 use clockmanage_core::i18n::tr;
 use clockmanage_core::stats::{DayStats, TrendsStats, WeekStats};
@@ -135,6 +135,34 @@ impl DaySig {
 
 type Week = (WeekStats, String);
 
+/// A finished workout of Sport, as the day's table shows it.
+struct Workout {
+    date: String,
+    name: String,
+    time: String,
+    lasted: String,
+    effort: Option<&'static str>,
+}
+
+/// All of them, by the day they began; none while Sport is off.
+fn load_workouts(s: &Arc<Shared>) -> Result<Vec<Workout>, String> {
+    let (cfg, tz, now) = (app::get_config(s).sport, app::get_config(s).tz_spec(), clock::now_ts());
+    if !cfg.enabled {
+        return Ok(vec![]);
+    }
+    let visits = sport::sport_state(s).journal.visits;
+    let done = visits.into_iter().filter_map(|v| v.to.filter(|_| v.counts(now)).map(|to| (v, to)));
+    Ok(done
+        .map(|(v, to)| Workout {
+            date: clock::local_date(v.from, tz).to_string(),
+            time: format!("{}–{}", clock::hm(v.from, tz), clock::hm(to, tz)),
+            lasted: widgets::dur(to - v.from),
+            effort: v.effort.map(super::sport::level),
+            name: if v.name.is_empty() { cfg.place.clone() } else { v.name },
+        })
+        .collect())
+}
+
 #[derive(Default)]
 pub struct Log {
     mode: Mode,
@@ -147,6 +175,8 @@ pub struct Log {
     detail_loader: Loader<DayStats>,
     detail_for: Option<String>,
     detail: Option<Result<DayStats, String>>,
+    workouts_loader: Loader<Vec<Workout>>,
+    workouts: Vec<Workout>,
     /// Any date of the shown week; `None`: this week.
     week_of: Option<String>,
     week_loader: Loader<Week>,
@@ -171,7 +201,12 @@ impl Log {
         self.refresh();
     }
 
+    pub fn sport_changed(&mut self) {
+        self.workouts_loader.reload();
+    }
+
     fn refresh(&mut self) {
+        self.workouts_loader.reload();
         self.days_loader.reload();
         self.detail_loader.reload();
         self.week_loader.reload();
@@ -224,6 +259,9 @@ impl Log {
                     && let Some(r) = self.detail_loader.get(c, move |s| app::day_stats(s, date)).and_then(|mut g| g.take())
                 {
                     self.detail = Some(r);
+                }
+                if let Some(Ok(w)) = self.workouts_loader.get(c, load_workouts).and_then(|mut g| g.take()) {
+                    self.workouts = w;
                 }
             }
             Mode::Week => {
@@ -363,7 +401,7 @@ impl Log {
             Some(Err(e)) => {
                 widgets::text(ui, TypeRole::BodyLarge, e, s.on_surface);
             }
-            Some(Ok(st)) => day_detail(ui, st),
+            Some(Ok(st)) => day_detail(ui, st, &self.workouts),
         }
     }
 
@@ -548,7 +586,7 @@ fn day_row(ui: &mut Ui, d: &Day, selected: bool) -> egui::Response {
 }
 
 /// One day: the facts, then the tables of what happened (`.detail`).
-fn day_detail(ui: &mut Ui, st: &DayStats) {
+fn day_detail(ui: &mut Ui, st: &DayStats, workouts: &[Workout]) {
     let s = Theme::get(ui.ctx()).scheme;
     let gap = |ui: &mut Ui| ui.add_space(DETAIL_GAP);
     widgets::text(ui, TypeRole::HeadlineMedium, &date_label(&st.date), s.on_surface);
@@ -650,6 +688,17 @@ fn day_detail(ui: &mut Ui, st: &DayStats) {
                 Cell::new(fmt_min(b.actual_min)),
                 Cell::new(over),
             ]);
+        }
+        t.show(ui);
+    }
+
+    let mut done = workouts.iter().filter(|w| w.date == st.date).peekable();
+    if done.peek().is_some() {
+        gap(ui);
+        sub_heading(ui, tr("sport_workouts"));
+        let mut t = Table::new("cm-log-workouts", vec![Cell::new(tr("log_what")), Cell::new(tr("log_time")), Cell::new(tr("log_lasted"))], &[false, false, true]);
+        for w in done {
+            t.row(vec![Cell::new(&w.name).sub(w.effort.map(str::to_owned)), Cell::new(&w.time), Cell::new(&w.lasted)]);
         }
         t.show(ui);
     }
@@ -796,7 +845,7 @@ fn shift_date(iso: &str, days: i64) -> String {
 }
 
 /// "13 November · Friday" in the interface language.
-fn date_label(iso: &str) -> String {
+pub(super) fn date_label(iso: &str) -> String {
     match parse(iso) {
         Some(d) => format!("{} {} · {}", d.day(), month_long(d.month()), weekday_full(d.weekday().num_days_from_monday() as usize)),
         None => iso.to_owned(),
@@ -828,7 +877,7 @@ fn month_long(m: u32) -> &'static str {
     }
 }
 
-fn month_short(m: u32) -> &'static str {
+pub(super) fn month_short(m: u32) -> &'static str {
     match m {
         1 => tr("log_jan"),
         2 => tr("log_feb"),

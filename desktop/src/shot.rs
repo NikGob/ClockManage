@@ -7,7 +7,7 @@
 //!
 //! Steps, separated by `;`:
 //! - `wait:n` frames, `waitms:n` milliseconds;
-//! - `route:today|plan|meals|block|log|settings`;
+//! - `route:today|plan|meals|sport|block|log|settings`;
 //! - `move:x,y`, `click:x,y`, `rclick:x,y`, `dblclick:x,y`, `hold:x,y,ms` (logical points),
 //!   `wheel:x,y,dy`, `key:escape|enter|tab|…` (`key:ctrl+a`), `type:text`;
 //! - `size:WxH` resizes the window;
@@ -18,9 +18,9 @@
 //!   `segment:Name[:minutes]`, `queue:Name[:minutes]`, `minutes:n` (the running segment's
 //!   length), `ago:n` (the running phase and a pause started n minutes earlier),
 //!   `card:await|break|block|nope` (a preview of the card), `show_card:wake|prep|
-//!   segment|ask|day` (the other cards, as previews: their buttons do nothing), `mini` (the
-//!   mini timer on), `meals_wake` (the Meals thread on: it reads the picks saved in the
-//!   folder's `meals.json`).
+//!   segment|ask|day|gym` (the other cards, as previews: their buttons do nothing), `mini` (the
+//!   mini timer on), `sport_wake` (the Sport thread on: it asks ntfy.sh for the lines of the
+//!   folder's link).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -184,6 +184,7 @@ impl Shot {
                 let r = match a {
                     "plan" => Route::Plan,
                     "meals" => Route::Meals,
+                    "sport" => Route::Sport,
                     "block" => Route::Block,
                     "log" => Route::Log,
                     "settings" => Route::Settings,
@@ -296,9 +297,9 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
             app::preview_overlay(s, a.to_owned());
             Ok(())
         }
-        // A preview starts without the Meals thread: this starts it, and it reads the saved picks.
-        "meals_wake" => {
-            clockmanage_backend::meals::wake(s);
+        // A preview starts without the Sport thread: from now on it asks ntfy.sh for the iPhone's lines.
+        "sport_wake" => {
+            clockmanage_backend::sport::wake(s);
             Ok(())
         }
         // The running phase (and a pause) as if it had started `a` minutes earlier: progress on
@@ -338,6 +339,11 @@ fn backend_step(s: &Arc<Shared>, verb: &str, a: &str) -> Result<(), String> {
                     serde_json::json!({"kind": "ask", "title": tr("app_what_now"), "text": tr("app_what_now_pick_timer"), "types": types})
                 }
                 "day" => serde_json::json!({"kind": "day", "title": tr("view_day_closed"), "text": tr("app_the_lock_is_off")}),
+                "gym" => {
+                    let cfg = s.lock().cfg.sport.clone();
+                    let (title, text) = clockmanage_core::sport::reminder(&cfg, 0, 0, -i64::from(cfg.lead_min) * 60_000);
+                    serde_json::json!({"kind": "gym", "title": title, "text": text, "repeat_min": cfg.repeat.then_some(cfg.repeat_min)})
+                }
                 other => return Err(format!("no card {other}")),
             };
             let mut card = card;

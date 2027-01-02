@@ -1,19 +1,27 @@
 //! The desktop app without its windows: the timer and its threads, blocking, the MCP server,
-//! phone and iPhone sync, Meals. A window shell starts it with [`start`] and gets told what to
-//! show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`iphone`]) for
-//! what the user does.
+//! phone and iPhone sync, Meals, Sport. A window shell starts it with [`start`] and gets told what
+//! to show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`sport`], [`coach`],
+//! [`iphone`]) for what the user does.
 
+pub mod address;
+mod agent;
+pub mod ai;
+mod api_key;
 pub mod app;
 pub mod blocker;
+pub mod coach;
 #[cfg(target_os = "linux")]
 pub mod idle;
+mod inbox;
 pub mod iphone;
 pub mod mcp_server;
 pub mod meals;
 pub mod phone_server;
 pub mod sound;
+pub mod sport;
 pub mod store;
 pub mod system;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -30,8 +38,10 @@ pub use app::{Shared, Snapshot};
 pub enum UiEvent {
     /// The config changed (settings, plan, templates, a paired phone): read it again.
     Config,
-    /// Meals picks or their status changed.
+    /// The shopping list or a run of the agent changed.
     Meals,
+    /// Today's workout, the visits, what came from the iPhone or the coach changed.
+    Sport,
     /// The iPhone link changed.
     Iphone,
     /// The agent (MCP) or a phone changed something, not this window: say so.
@@ -138,6 +148,10 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     if cfg.mcp_port == 0 {
         cfg.mcp_port = mcp_server::free_port(cfg.phone.port);
     }
+    // Turned on in the file by hand.
+    if cfg.sport.enabled && cfg.sport.topic.is_empty() {
+        cfg.sport.new_link();
+    }
     store.save_config(&cfg);
     let mut day = app::load_today(&store, &cfg, now);
     // Today's plan, still the untouched template, takes the defaults' new names too.
@@ -153,6 +167,7 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     let (mcp_enabled, mcp_port) = (cfg.mcp_enabled, cfg.mcp_port);
     let phone_theme = store::read_json(&store.dir.join("phone-theme.json"));
     let blocker = blocker::Blocker::new(paths.data.join("blocker.json"));
+    let (sport_rt, coach_rt) = (sport::SportRt::load(&store), coach::CoachRt::load(&store));
 
     let shared = Arc::new(Shared {
         inner: Mutex::new(app::Inner { cfg, day, force_emit: true, last_emit_sec: 0, last_access_sec: 0, last_save: now, last_kill_note: 0, resync: false }),
@@ -169,6 +184,8 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
         finish_token: Mutex::new(None),
         apk_dir: paths.apk,
         meals: Mutex::new(Default::default()),
+        sport: Mutex::new(sport_rt),
+        coach: Mutex::new(coach_rt),
         iphone: Mutex::new(Default::default()),
         phone_theme: Mutex::new(phone_theme),
         demo: paths.demo,
@@ -189,6 +206,8 @@ pub fn start(paths: Paths, host: Box<dyn Host>, updater: Box<dyn Updater>) -> Ar
     });
     app::spawn_ticker(shared.clone());
     meals::wake(&shared);
+    sport::wake(&shared);
+    coach::wake(&shared);
     iphone::wake(&shared);
     shared
 }

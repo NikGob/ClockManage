@@ -394,7 +394,7 @@ table.t tr:last-child td { border-bottom: 0; }
 .toggle-line { display: flex; gap: 16px; align-items: center; justify-content: space-between; }
 .ff-line { display: flex; gap: 8px; align-items: center; padding-top: 4px; border-top: 1px solid var(--md-sys-color-outline-variant); padding-top: 12px; }
 .ff-line .grow { flex: 1; min-width: 0; }
-.ff-line .icon-btn.spin .icon { animation: spin 900ms var(--ease) infinite; }
+.ff-line .icon-btn.spin .icon, .badge.spin .icon { animation: spin 900ms var(--ease) infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---- motion details ---- */
@@ -510,7 +510,7 @@ table.t td:first-child .body-s { white-space: normal; max-width: 260px; }
 .seg-queue .arrow { animation: chip-in var(--dur-spring) var(--spring-fast) both; display: inline-block; }
 /* Endless loops wait while the window isn't focused (`.still`, main.js). */
 .still .hero[data-over="true"], .still .hero[data-over="true"] .big, .still .doodle.settled,
-.still .resting .zzz .z { animation-play-state: paused; }
+.still .resting .zzz .z, .still .badge.spin .icon { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .hero[data-over="true"], .hero[data-over="true"] .big, .chip, .seg-queue .arrow { animation: none; }
   .btn.filled.xl:hover::after, .btn.filled.lg:hover::after { animation: none; }
@@ -531,26 +531,122 @@ table.t td:first-child .body-s { white-space: normal; max-width: 260px; }
 }
 
 /* Meals */
-.meal-venue { margin-bottom: 12px; }
-.meal-sub { display: flex; align-items: center; gap: 8px; font: 500 16px/24px var(--font); margin: 16px 4px 8px; }
-.meal-sub svg { color: var(--md-sys-color-primary); }
-.meal-total .tnum { font-weight: 600; }
-.venue-pic { width: 40px; height: 40px; border-radius: 12px; object-fit: cover; flex: none; }
-.dish-pic { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: none; background: var(--md-sys-color-surface-container-highest); }
-.setting.dish { width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
-.setting.dish .tnum { color: var(--md-sys-color-primary); font-weight: 500; }
+#meals { max-width: 1120px; }
+#meals, #address, #ai { overflow-wrap: anywhere; } /* there can be a long path or address */
+.meals-top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 24px; margin-bottom: 2px; }
+.meals-top h2 { font: 600 14px/20px var(--font); color: var(--md-sys-color-primary); }
+.meals-top p { font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.meals-top + .readable { margin-top: 14px; }
+#meals .removable { height: auto; min-height: 32px; }
+:is(#meals, #ai) .hstack > .field { flex: 1 1 180px; }
+/* The controls go under the text when the row gets too narrow for both. */
+.setting.fold { flex-wrap: wrap; row-gap: 12px; }
+.setting.fold > .grow { flex-basis: 140px; }
+.setting.fold > :last-child:not(.chips) { margin-left: auto; justify-content: flex-end; }
+@media (max-width: 599px) { :is(#meals, #ai) .setting .segmented button { padding-inline: 10px; } }
+.run-status { margin-top: 14px; }
+.run-status:empty { margin: 0; }
+.run-status:empty + .surface { margin-top: 14px; }
+pre.code { margin: 0; white-space: pre-wrap; }
+
+/* The shopping list: by store and by food. */
+.groceries { overflow-wrap: normal; }
+.groceries .surface { border-radius: 24px; overflow: hidden; }
+.groceries .why { padding: 9px 16px 5px; font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.groceries .why b { font-weight: 600; color: var(--md-sys-color-primary); }
+.groceries .last { padding: 14px 16px 0; font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.groceries .interactive:not(.btn, .icon-btn):focus-visible { outline-offset: -3px; }
+.groceries :is(.name, .who b > span:first-child, .kinds b, .kinds small) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.groceries .times { color: var(--md-sys-color-on-surface-variant); }
+.shot { display: block; position: relative; flex: none; width: 40px; height: 40px; border-radius: 10px; overflow: hidden; background: var(--md-sys-color-surface-container-highest); }
+.shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shot .icon { position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; padding: 2px; border-radius: 50%; background: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-primary); }
+.groceries .pic { flex: none; width: 48px; height: 48px; border-radius: 12px; object-fit: cover; background: var(--md-sys-color-surface-container-highest); }
+.groceries span.pic { display: grid; place-items: center; }
+.groceries :is(.closed, .have) :is(.shot, .pic) { opacity: .45; }
+.groceries :is(.closed :is(b, .reason, .food, .tile), .have, .have :is(b, .reason)) { color: var(--md-sys-color-on-surface-variant); }
+
+/* A store: who on the left (a press shows its details in place), its foods on the right. */
+.groceries .line { display: grid; grid-template-columns: 244px minmax(0, 1fr) 40px; align-items: center; min-height: 51px; padding-right: 8px; }
+.groceries :is(.line, .opened) + :is(.line, .opened) { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.groceries .who { min-width: 0; min-height: 40px; padding: 4px 8px 4px 16px; border: 0; border-radius: 14px; background: none; text-align: left; color: inherit; font: 400 13px/18px var(--font); }
+.groceries .who b { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font: 600 14px/20px var(--font); }
+.groceries .who > .tnum { display: block; color: var(--md-sys-color-on-surface-variant); }
+.groceries .who .tag { margin: 0; }
+.groceries .foods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.groceries .food { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 4px 6px; border: 0; border-radius: 14px; background: none; text-align: left; font: 400 14px/17px var(--font); color: inherit; }
+.groceries :is(.words, button > .pic) { display: none; }
+.groceries .words { font: 400 13px/18px var(--font); color: var(--md-sys-color-on-surface-variant); }
+
+.groceries .whole { display: grid; grid-template: "who tiles" "do tiles" / 244px minmax(0, 1fr); background: var(--md-sys-color-surface-container); }
+.groceries .whole .who { grid-area: who; place-self: end start; max-width: 100%; }
+.groceries .whole .do { grid-area: do; align-self: start; display: flex; align-items: center; gap: 4px; padding: 6px 0 4px 16px; }
+.groceries :is(.whole, .opened) .who b { font: 500 18px/24px var(--font); }
+.groceries .tiles { grid-area: tiles; display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); padding: 5px 8px 5px 0; }
+.groceries .tile { align-self: start; padding: 6px 4px; border: 0; border-radius: 18px; background: none; text-align: left; font: 500 13px/16px var(--font); color: inherit; }
+@media (min-width: 1020px) { .groceries .tiles:has(.tile:nth-child(9)) .tile { padding: 6px 2px; font: 400 12px/15px var(--font); } }
+.groceries .tile .shot { width: 100%; max-width: 68px; height: auto; aspect-ratio: 1; border-radius: 14px; margin-bottom: 3px; }
+
+.groceries .opened { background: var(--md-sys-color-surface-container-high); }
+.groceries .shead { display: flex; align-items: center; gap: 16px; padding: 12px 8px 12px 16px; }
+.groceries .shead .who { flex: 1; padding: 0; }
+.groceries .up > .icon { transform: rotate(180deg); }
+
+.groceries .kinds { display: grid; grid-template-columns: 164px minmax(0, 1fr); gap: 0 16px; margin-top: 12px; }
+.groceries .kinds h3 { padding: 12px 0 0; font: 500 16px/22px var(--font); }
+.groceries .kinds p { font: 400 13px/18px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.groceries .kinds .foods { padding: 4px; }
+.groceries .kinds .food { padding: 6px 8px; }
+.groceries .kinds .food > span:last-child { min-width: 0; }
+.groceries .kinds b { font: 600 14px/18px var(--font); }
+.groceries .kinds small { font: 400 12px/16px var(--font); color: var(--md-sys-color-on-surface-variant); }
+
+@media (max-width: 1019px) {
+  .groceries .whole { grid-template: "who open chevron" "tiles tiles tiles" "words words words" / minmax(0, 1fr) auto auto; align-items: center; padding: 10px 0 12px; }
+  .groceries .whole .do { display: contents; }
+  .groceries .whole .btn { grid-area: open; }
+  .groceries .whole .icon-btn { grid-area: chevron; margin: 0 8px 0 4px; }
+  .groceries .tiles { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 52px); gap: 4px; padding: 8px 16px 0; }
+  .groceries .tiles .tile { padding: 0; border-radius: 10px; font-size: 0; line-height: 0; }
+  .groceries .tile .shot { border-radius: 10px; margin: 0; }
+  .groceries .whole > .words { grid-area: words; display: block; padding: 6px 16px 0; }
+  .groceries .line { grid-template-columns: minmax(0, 1fr) 40px; min-height: 64px; }
+  .groceries .line .foods, .groceries .line .kind { display: none; }
+  .groceries .line .who { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; padding: 8px 4px 8px 12px; }
+  .groceries .line .pic { display: grid; width: 44px; height: 44px; grid-row: span 2; }
+  .groceries .line .words { display: block; grid-column: 2 / 4; }
+  .groceries .kinds { grid-template-columns: minmax(0, 1fr); }
+  .groceries .kinds > div:first-child { padding: 0 16px 6px; }
+  .groceries .kinds .foods { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}
+@media (max-width: 599px) {
+  .groceries .whole { grid-template: "who chevron" "tiles tiles" "words words" "open open" / minmax(0, 1fr) auto; }
+  .groceries .whole .btn { margin: 10px 16px 0; }
+  .groceries .tiles { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(34px, 1fr)); }
+  .groceries .tile { max-width: 52px; }
+}
+@media (max-width: 719px) {
+  .groceries .shead { flex-wrap: wrap; }
+  .groceries .shead .btn { order: 3; flex: 1 1 100%; margin-right: 8px; }
+}
+
+/* The whole row opens the product; its menu button lies on top. */
+.product { position: relative; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.product > :first-child { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 56px; padding: 6px 60px 6px 20px; border: 0; background: none; text-align: left; }
+.product > :first-child:focus-visible { outline-offset: -3px; }
+.product > .icon-btn { position: absolute; right: 20px; top: calc(50% - 16px); }
+.product .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; font: 400 14px/20px var(--font); color: var(--md-sys-color-on-surface-variant); }
+.product .nm { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.product b { font: 600 16px/24px var(--font); color: var(--md-sys-color-on-surface); }
+.product .reason { color: var(--md-sys-color-on-surface); }
+.product .tnum { font-weight: 500; }
+.tag { flex: none; height: 20px; margin-top: 2px; padding: 2px 6px; border-radius: 6px; font: 500 11px/16px var(--font); letter-spacing: .3px; box-shadow: inset 0 0 0 1px var(--md-sys-color-outline); color: var(--md-sys-color-on-surface-variant); }
 .pair-box { align-items: flex-start; gap: 8px; }
 .pair-box .pin { font: 500 28px/36px var(--font); letter-spacing: .08em; color: var(--md-sys-color-primary); }
 .qr svg { width: 220px; height: 220px; border-radius: var(--shape-s); display: block; }
-.hstack.wrap { flex-wrap: wrap; }
 .chip { font: 500 14px/20px var(--font); padding: 6px 14px; border-radius: 999px; border: 1px solid var(--md-sys-color-outline-variant); background: none; color: var(--md-sys-color-on-surface); cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); border-color: transparent; }
 input.mono { font: 400 13px/20px ui-monospace, "Cascadia Code", Consolas, monospace; }
-.time-chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 2px 2px 14px; border-radius: var(--shape-full); background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font: 500 16px/24px var(--font); }
-.time-chip .icon-btn { width: 32px; height: 32px; color: inherit; }
-.time-chip .icon-btn .icon { width: 18px; height: 18px; }
-.setting .d.hstack { gap: 6px; }
-.setting .d.hstack .icon { width: 18px; height: 18px; }
 details.more summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
 details.more summary::-webkit-details-marker { display: none; }
 details.more summary::after { content: ""; width: 8px; height: 8px; margin-left: 4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-3px); transition: transform var(--dur-s2) var(--easing, ease); }

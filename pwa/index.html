@@ -104,51 +104,68 @@
 
     /* Cards and controls */
     h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 26px 4px 10px; font-weight: 600; }
-    h3 { display: flex; align-items: center; gap: 8px; font-size: 17px; margin: 20px 4px 10px; }
-    h3 svg { color: var(--primary); }
     .card { background: var(--card); border-radius: 28px; padding: 16px 20px; margin: 12px 0; }
-    .setting { display: flex; align-items: center; gap: 14px; padding: 6px 0; }
+    .setting { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 6px 0; }
     .setting + .setting { border-top: 1px solid var(--outline-variant); padding-top: 14px; margin-top: 8px; }
-    .setting .grow { flex: 1; min-width: 0; }
+    .setting .grow { flex: 1 1 8em; min-width: 0; }
     .setting .t { font-weight: 600; overflow-wrap: anywhere; }
     .badge { width: 40px; height: 40px; border-radius: 50%; background: var(--secondary); color: var(--on-secondary); display: grid; place-items: center; flex: none; }
     .badge svg { width: 22px; height: 22px; }
     .chipon { display: inline-flex; padding: 4px 12px; border-radius: 8px; background: var(--secondary); color: var(--on-secondary); font-size: 12px; font-weight: 700; }
-    .meals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-    .meal { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 6px; border: 0; border-radius: 24px;
-      background: var(--card); color: var(--on-surface); font: 600 15px/18px inherit; font-family: inherit; }
-    .meal svg { width: 26px; height: 26px; color: var(--primary); }
-    .meal.on { background: var(--primary); color: var(--on-primary); }
-    .meal.on svg { color: var(--on-primary); animation: pulse 1.2s ease-in-out infinite; }
-    @keyframes pulse { 50% { opacity: .35; } }
-    .hint { margin: 10px 4px 0; }
-    .picks-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 26px 4px 4px; }
-    .picks-head h2 { margin: 0; }
-    .venue { background: var(--card); border-radius: 28px; margin: 12px 0; overflow: hidden; }
-    .banner { height: 112px; background: var(--card-highest) center / cover no-repeat; }
-    .vhead { display: flex; align-items: center; gap: 12px; padding: 14px 16px 10px; }
-    .vhead .grow { flex: 1; min-width: 0; }
-    .vname { font-weight: 700; font-size: 17px; line-height: 22px; overflow-wrap: anywhere; }
-    .meta-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-    .pill2 { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; background: var(--card-highest); color: var(--muted); font-size: 13px; }
-    .pill2 svg { width: 14px; height: 14px; }
-    .open { display: inline-flex; align-items: center; gap: 6px; padding: 9px 14px; border-radius: 999px; background: var(--secondary); color: var(--on-secondary);
-      text-decoration: none; font-weight: 600; font-size: 15px; white-space: nowrap; }
-    .open svg { width: 16px; height: 16px; }
-    a.item { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--outline-variant); color: inherit; text-decoration: none; }
-    a.item:active { background: var(--card-high); }
-    .item .grow { flex: 1; min-width: 0; }
-    .thumb { width: 56px; height: 56px; border-radius: 12px; object-fit: cover; flex: none; background: var(--card-highest); }
+    .line { display: flex; gap: 8px; margin: 6px 4px 0; font-size: 14px; }
+    /* The shopping list: the stores in parts under a heading, each folded or open in place. */
+    .part { margin: 20px 4px 8px; font-size: 14px; line-height: 20px; font-weight: 400; color: var(--muted); }
+    .part b { font-weight: 600; color: var(--primary); }
+    .stores { background: var(--card); border-radius: 28px; overflow: hidden; }
+    .line + .stores, .stores + .line { margin-top: 12px; }
+    .store + .store { border-top: 1px solid var(--outline-variant); }
+    .store.open { background: var(--card-high); }
+    .fold { display: block; width: 100%; padding: 12px 16px; border: 0; background: none; font: inherit; text-align: left; }
+    .fold:active { background: var(--card-high); }
+    .who { display: flex; align-items: center; gap: 12px; }
+    .who .grow { flex: 1; min-width: 0; }
+    .who .muted { display: block; line-height: 19px; }
+    .who .chev { width: 24px; height: 24px; transform: rotate(90deg); }
+    .open .who .chev { transform: rotate(-90deg); }
+    .photo { width: 48px; height: 48px; border-radius: 12px; object-fit: cover; flex: none; background: var(--card-highest); }
+    .vname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 600; font-size: 16px; line-height: 21px; }
+    :is(.main, .open) > .fold .vname { font-size: 19px; line-height: 25px; }
+    /* The names stand beside a few photos and under many. */
+    .foods { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; }
+    .names { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; flex: 1 1 100px; min-width: 0; font-size: 14px; line-height: 18px; color: var(--muted); }
+    .shots { display: flex; flex-wrap: wrap; gap: 4px; }
+    .shot { display: block; position: relative; flex: none; width: 36px; height: 36px; border-radius: 10px; overflow: hidden; background: var(--card-highest); }
+    .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .shot svg { position: absolute; right: 1px; bottom: 1px; width: 15px; height: 15px; padding: 2px; border-radius: 50%; background: var(--card); color: var(--primary); }
+    .main .foods { display: block; }
+    .main .names { display: block; }
+    .main .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); margin-bottom: 8px; }
+    .main .shots .shot { width: 100%; max-width: 52px; height: auto; aspect-ratio: 1; }
+    .store > .btn { display: flex; margin: 0 16px 16px; }
+    .prod { border-top: 1px solid var(--outline-variant); }
+    .item { display: flex; }
+    .item a { flex: 1; min-width: 0; min-height: 56px; display: flex; align-items: center; gap: 12px; padding: 10px 0 10px 16px; color: inherit; text-decoration: none; }
+    .item a:last-child { padding-right: 16px; }
+    .item a:any-link:active { background: var(--card-highest); }
+    .item .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .item .shot { width: 48px; height: 48px; border-radius: 12px; }
     .iname { font-weight: 600; }
-    .why { display: flex; gap: 5px; align-items: flex-start; color: var(--muted); font-size: 14px; margin-top: 2px; }
-    .why svg { width: 14px; height: 14px; margin-top: 3px; color: var(--primary); }
-    .price { color: var(--primary); font-weight: 700; white-space: nowrap; }
+    .off :is(.iname, .shot), .names .off { opacity: .45; }
+    .amt { color: var(--muted); }
+    .tag { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: .03em; vertical-align: 1px; white-space: nowrap; color: var(--muted); box-shadow: inset 0 0 0 1px var(--outline); }
+    .more { width: 52px; flex: none; padding: 0; border: 0; background: none; color: var(--muted); }
+    .more svg { width: 24px; height: 24px; }
+    /* What ⋯ folds out under a product. */
+    .acts { display: grid; gap: 2px; padding: 0 8px 8px; }
+    .acts button { display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 6px 12px; border: 0; border-radius: 16px; background: none; font-size: 15px; line-height: 20px; text-align: left; }
+    .acts svg { width: 20px; height: 20px; color: var(--muted); }
+    .acts small { display: block; color: var(--muted); font-size: 13px; line-height: 17px; }
+    .acts [aria-pressed="true"] { background: var(--secondary); color: var(--on-secondary); }
+    .acts [aria-pressed="true"] :is(svg, small) { color: inherit; }
     .chev { color: var(--muted); width: 20px; height: 20px; }
-    .sum { display: flex; justify-content: space-between; padding: 10px 16px 14px; border-top: 1px solid var(--outline-variant); font-size: 14px; color: var(--muted); }
-    .sum b { color: var(--on-surface); }
-    details.card summary { list-style: none; display: flex; align-items: center; justify-content: space-between; font-weight: 600; cursor: pointer; }
+    details.card summary { list-style: none; display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; margin: -16px -20px; font-weight: 600; cursor: pointer; }
     details.card summary::-webkit-details-marker { display: none; }
-    details[open] summary { margin-bottom: 12px; }
+    details[open] summary { margin-bottom: -4px; }
     details[open] summary .chev { transform: rotate(90deg); }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
     .chip { border: 1px solid var(--outline-variant); background: none; color: var(--on-surface); border-radius: 8px; padding: 7px 14px; font: 500 14px/18px inherit; font-family: inherit; }
@@ -158,6 +175,7 @@
     .btn.tonal { background: var(--secondary); color: var(--on-secondary); }
     .btn.text { background: none; color: var(--primary); padding: 10px 8px; min-height: 0; }
     .btn:active { transform: scale(.97); }
+    button:disabled { opacity: .45; }
     input, textarea { width: 100%; font: inherit; color: inherit; background: var(--card-highest); border: 1px solid transparent; border-radius: 16px; padding: 12px 14px; }
     textarea:focus, input:focus { outline: none; border-color: var(--primary); }
     input.code { font-size: 22px; letter-spacing: .12em; text-transform: uppercase; text-align: center; }
@@ -167,7 +185,73 @@
     .brand img { width: 48px; height: 48px; border-radius: 12px; }
     .brand h1 { font-size: 28px; line-height: 34px; font-weight: 400; margin: 0; }
     #toast { position: fixed; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + var(--nav-h) + 12px); background: var(--on-surface); color: var(--surface);
-      border-radius: 14px; padding: 12px 16px; display: none; z-index: 6; }
+      border-radius: 14px; padding: 12px 16px; display: none; z-index: 6; pointer-events: none; }
+
+    /* Sport */
+    .hero.compact { min-height: 0; padding: 20px 20px 22px; }
+    .hero.compact .dial { width: min(100%, 220px); }
+    .hero.compact .title { font-size: 21px; line-height: 27px; margin-top: 10px; }
+    .hero.late { --bg: color-mix(in srgb, var(--error) 20%, var(--surface)); }
+    .row.center { justify-content: center; margin-top: 16px; }
+    .hero.compact .btn.tonal { background: color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); }
+    .hero.compact .btn.text { color: var(--fg); }
+    .effort { margin-top: 16px; font-size: 14px; font-weight: 600; text-align: center; }
+    .effort .row { display: grid; grid-template-columns: 1fr 1fr; width: 260px; margin: 10px auto 0; }
+    .effort .chip { min-height: 44px; border-color: color-mix(in srgb, var(--fg) 40%, transparent); color: var(--fg); }
+    .effort .chip.on { background: var(--fg); color: var(--bg); }
+    .wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+    .wd { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0 12px; border-radius: 16px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .wd svg, .wd i { width: 20px; height: 20px; display: block; }
+    .wd.done { background: var(--container); color: var(--on-container); }
+    .wd.planned { background: var(--card-highest); color: var(--on-surface); }
+    .wd.now { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .week-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 14px; font-size: 14px; font-weight: 600; color: var(--muted); }
+    .months .muted { text-align: right; }
+    .month { display: grid; grid-template-columns: 38px repeat(5, minmax(0, 1fr)) 56px; gap: 6px; align-items: center; margin-top: 8px; font-size: 14px; }
+    .month i { padding: 6px 0; border-radius: 12px; outline: 1px solid var(--outline-variant); outline-offset: -1px; font-style: normal; font-weight: 600; text-align: center; color: var(--muted); }
+    .month i.some { background: var(--card-highest); color: var(--on-surface); }
+    .month i.met { background: var(--container); color: var(--on-container); }
+    .month i.now { outline: 2px solid var(--primary); }
+    .month span { grid-column: 7; text-align: right; font-weight: 600; color: var(--muted); }
+    .steps { margin: 12px 0; padding-left: 20px; }
+    .steps li { margin: 6px 0; }
+    /* The coach and the races */
+    .subs { margin: 10px 4px 0; }
+    .subs .chip { min-height: 40px; padding: 7px 18px; }
+    .coach { display: block; width: 112px; height: 112px; flex: none; margin: 18px 0 0 8px; }
+    .coach canvas { display: block; width: 100%; height: 100%; }
+    .says { position: relative; margin-top: 24px; padding: 18px 20px 20px; border-radius: 28px; background: var(--card); }
+    .says::before { content: ''; position: absolute; left: 52px; top: -13px; width: 24px; height: 14px; background: inherit; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+    .says .title { font-size: 21px; line-height: 27px; overflow-wrap: anywhere; }
+    .says + .line { margin-top: 12px; }
+    .step { display: flex; gap: 10px; margin-top: 12px; }
+    .step svg { width: 20px; height: 20px; color: var(--primary); }
+    .step b { display: block; font-size: 14px; color: var(--primary); }
+    .races-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 26px 0 8px 4px; }
+    .races-top h2 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 400; letter-spacing: 0; text-transform: none; color: inherit; }
+    .near { display: flex; gap: 6px; margin: 0 4px 2px; }
+    .near svg { width: 20px; height: 20px; color: var(--muted); }
+    .near + .muted, .races + .muted { margin-left: 4px; margin-right: 4px; }
+    .races { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; margin: 16px 0; }
+    .race { display: block; padding: 8px 8px 16px; border-radius: 28px; background: var(--card); color: inherit; text-decoration: none; }
+    .race:active { background: var(--card-high); }
+    .pic { display: block; position: relative; margin-bottom: 12px; aspect-ratio: 8 / 5; border-radius: 20px; overflow: hidden; background: var(--card-highest) center / cover; }
+    .pic img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+    .pic img.in { opacity: 1; }
+    .when, .pick { position: absolute; display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 12px; font-size: 14px; line-height: 20px; font-weight: 600; }
+    .when { top: 10px; right: 10px; background: var(--surface); color: var(--on-surface); }
+    .pick { left: 10px; bottom: 10px; background: var(--primary); color: var(--on-primary); }
+    .race > :not(.pic) { display: flex; gap: 6px; margin: 4px 10px 0; overflow-wrap: anywhere; }
+    .race > b { font-size: 17px; line-height: 22px; }
+    .fact, .race small { color: var(--muted); font-size: 14px; line-height: 20px; }
+    .fact svg { margin-top: 1px; }
+    .race small { font-size: 12.5px; }
+    .brief { display: flex; align-items: center; gap: 16px; width: 100%; padding: 16px; border: 0; font: inherit; color: inherit; text-align: left; }
+    .brief:active { background: var(--card-high); }
+    .brief .coach { width: 72px; height: 72px; margin: 0; }
+    .brief > span:not(.coach) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .brief span > span { display: block; margin-top: 2px; }
+    .brief .left { font-size: 14px; font-weight: 600; color: var(--primary); }
     @media (prefers-reduced-motion: reduce) {
       #pages, .hero, nav .pill { transition: none; }
       nav button.grow .pill, .dial.spring { animation: none; }

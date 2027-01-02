@@ -6,6 +6,7 @@ use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::day::PlanBlock;
+use crate::geo::{Address, Point, Town};
 use crate::i18n::{tr, LangPref};
 use crate::tr;
 
@@ -409,10 +410,10 @@ fn follow_lang_names<'a>(names: impl Iterator<Item = &'a mut String>, keys: &[&'
 }
 
 impl Config {
-    /// The defaults (plan names, segment types, the emergency phrase, the diet) are written in the
-    /// language of the first run. While the user hasn't changed them they follow the interface
-    /// language: a later language switch, or a config from an older version, doesn't leave them
-    /// in another language. Returns whether anything changed.
+    /// The defaults (plan names, segment types, the emergency phrase, the diet, the gym) are
+    /// written in the language of the first run. While the user hasn't changed them they follow
+    /// the interface language: a later language switch, or a config from an older version, doesn't
+    /// leave them in another language. Returns whether anything changed.
     pub fn follow_lang(&mut self) -> bool {
         const BLOCKS: [&str; 3] = ["config_math", "config_languages", "config_project"];
         const SEGMENTS: [&str; 3] = ["config_lunch", "config_nap", "config_walk"];
@@ -427,6 +428,10 @@ impl Config {
         }
         if let Some(to) = default_in_other_lang(&self.meals.diet, &["meals_goal_a_clear_steady_mind"]) {
             self.meals.diet = to.into();
+            changed = true;
+        }
+        if let Some(to) = default_in_other_lang(&self.sport.place, &["sport_gym"]) {
+            self.sport.place = to.into();
             changed = true;
         }
         changed
@@ -476,16 +481,18 @@ pub enum AgentSettings {
     Always,
 }
 
-/// Settings the agent never changes: its own access, its connection, pairings and keys, the
-/// command the app runs for Meals and the page the iPhone opens.
-pub const AGENT_FIXED: [&str; 10] = [
+/// Settings the agent never changes: its own access, its connection, pairings and keys, the AI the
+/// app runs (a command, where the user's API key goes and what is bought with it), the address (the
+/// map finds it as it is typed in Settings), and the page the iPhone opens.
+pub const AGENT_FIXED: [&str; 11] = [
     "agent_settings",
     "mcp_enabled",
     "mcp_port",
     "plan_overrides",
     "phone.devices",
-    "meals.agent",
-    "meals.agent_cmd",
+    "ai",
+    "address",
+    "sport.topic",
     "profiles.full.autolock_next",
     "profiles.light.autolock_next",
     "profiles.off.autolock_next",
@@ -493,8 +500,10 @@ pub const AGENT_FIXED: [&str; 10] = [
 /// The paired iPhone: never changed by the agent (`iphone` is fixed as a whole) and left out of
 /// what it reads (its keys).
 const AGENT_IPHONE: &str = "iphone";
-/// Left out of what the agent reads: tokens and keys (plans set ahead come with `get_plan`).
-const AGENT_HIDDEN: [&str; 3] = ["plan_overrides", "phone.devices", AGENT_IPHONE];
+/// Left out of what the agent reads: tokens and keys, where the user lives (the coach's agent reads
+/// the pages of strangers, and a command of the user's has every tool), and what they wrote for the
+/// coach's review alone (plans set ahead come with `get_plan`).
+const AGENT_HIDDEN: [&str; 6] = ["plan_overrides", "phone.devices", "address", "sport.topic", "sport.coach.about", AGENT_IPHONE];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -559,8 +568,14 @@ pub struct Config {
     /// Time off: every day of it is a day off with no plan, no lock and no autolock, whatever the
     /// week schedule says. Sorted, never overlapping; past ones stay for the journal.
     pub time_off: Vec<TimeOff>,
-    /// Diet, address and meal times.
+    /// Who does what the app has for an AI.
+    pub ai: crate::ai::Ai,
+    /// Where the user lives, for Meals and Sport. Only `set_address` of the backend changes it.
+    pub address: Address,
+    /// The diet and the days of a shopping list.
     pub meals: crate::meals::Meals,
+    /// Workout days, their reminders and the iPhone's link.
+    pub sport: crate::sport::Sport,
     /// The paired iPhone web app.
     pub iphone: crate::iphone::Iphone,
     /// Before profiles (0.1.x): study day flags, migrated into `week` by `normalize`.
@@ -615,7 +630,10 @@ impl Default for Config {
             night_start: NightStart::default(),
             plan_overrides: BTreeMap::new(),
             time_off: vec![],
+            ai: crate::ai::Ai::default(),
+            address: Address::default(),
             meals: crate::meals::Meals::default(),
+            sport: crate::sport::Sport::default(),
             iphone: crate::iphone::Iphone::default(),
             study_days: None,
             plan_template: None,
@@ -678,11 +696,10 @@ impl Config {
         self.normalize_time_off();
     }
 
-    /// Sorted, each at most [`MAX_TIME_OFF_DAYS`] long, overlapping and adjacent ones merged.
     /// An iPhone paired before 0.7 (under `meals`) stays paired: its link moves to `iphone`.
     fn migrate_iphone(&mut self) {
         let m = &mut self.meals;
-        let (url, key, link, sub, seen) = (m.old_pwa_url.take(), m.old_vapid_key.take(), m.old_link.take(), m.old_subscription.take(), m.old_relay_seen.take());
+        let (url, key, link, sub) = (m.old_pwa_url.take(), m.old_vapid_key.take(), m.old_link.take(), m.old_subscription.take());
         let to = &mut self.iphone;
         if let Some(u) = url.filter(|u| !u.trim().is_empty()) {
             to.pwa_url = u;
@@ -693,9 +710,39 @@ impl Config {
         if link.is_none() || to.link.is_some() {
             return;
         }
-        (to.link, to.subscription, to.relay_seen) = (link, sub, seen.unwrap_or(0));
+        (to.link, to.subscription) = (link, sub);
     }
 
+    /// The AI set up in 0.7.0 or before (under `meals`) stays the one that works: it moves to `ai`.
+    fn migrate_ai(&mut self) {
+        let (m, ai) = (&mut self.meals, &mut self.ai);
+        let texts = [
+            (&mut m.old_agent, &mut ai.agent),
+            (&mut m.old_provider, &mut ai.provider),
+            (&mut m.old_api_url, &mut ai.api_url),
+            (&mut m.old_agent_cmd, &mut ai.agent_cmd),
+        ];
+        for (old, new) in texts {
+            if let Some(text) = old.take() {
+                *new = text;
+            }
+        }
+        if let Some(models) = m.old_models.take() {
+            ai.models = models;
+        }
+    }
+
+    /// The address Meals had in 0.7.0 or before stays the user's: it moves to `address`.
+    fn migrate_address(&mut self) {
+        let m = &mut self.meals;
+        let (text, place, lat, lon) = (m.old_address.take(), m.old_place.take(), m.old_lat.take(), m.old_lon.take());
+        if let (None, Some((lat, lon))) = (self.address.at, lat.zip(lon)) {
+            let text = text.unwrap_or_default();
+            self.address = Address { place: place.filter(|p| !p.is_empty()).unwrap_or_else(|| text.clone()), text, at: Some(Point { lat, lon }) };
+        }
+    }
+
+    /// Sorted, each at most [`MAX_TIME_OFF_DAYS`] long, overlapping and adjacent ones merged.
     fn normalize_time_off(&mut self) {
         let mut v: Vec<TimeOff> = self
             .time_off
@@ -791,7 +838,12 @@ impl Config {
     }
 
     pub fn normalize(&mut self) {
+        self.migrate_ai();
+        self.ai.normalize();
+        self.migrate_address();
         self.meals.normalize();
+        self.sport.normalize();
+        self.sport.coach.home = self.address.at.map(|at| Town { country: self.address.country().into(), at, ..Town::default() });
         self.migrate_iphone();
         self.iphone.normalize();
         if let Some(days) = self.study_days.take() {
@@ -937,12 +989,8 @@ impl Config {
     pub fn agent_view(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();
         for path in AGENT_HIDDEN {
-            let (parent, key) = path.rsplit_once('.').map_or((None, path), |(p, k)| (Some(p), k));
-            let obj = match parent {
-                Some(p) => v.get_mut(p),
-                None => Some(&mut v),
-            };
-            if let Some(serde_json::Value::Object(m)) = obj {
+            let (parent, key) = path.rsplit_once('.').map_or((String::new(), path), |(p, k)| (format!("/{}", p.replace('.', "/")), k));
+            if let Some(serde_json::Value::Object(m)) = v.pointer_mut(&parent) {
                 m.remove(key);
             }
         }
@@ -979,7 +1027,7 @@ impl Config {
 /// `patch` merged into `base` (the settings under `path`): a fixed or unknown setting is refused.
 fn merge_patch(base: &mut serde_json::Value, patch: &serde_json::Value, path: &str) -> Result<(), String> {
     let serde_json::Value::Object(p) = patch else {
-        return Err(tr!("config_changes_must_be_an_object"));
+        return Err(if path.is_empty() { tr!("config_changes_must_be_an_object") } else { tr!("config_a_setting_has_a_wrong_value", e = path) });
     };
     for (k, v) in p {
         let key = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
@@ -989,7 +1037,8 @@ fn merge_patch(base: &mut serde_json::Value, patch: &serde_json::Value, path: &s
         let Some(slot) = base.get_mut(k) else {
             return Err(tr!("config_there_is_no_setting", key = key));
         };
-        if v.is_object() && slot.is_object() {
+        // Also when `v` isn't an object: serde reads a section from a list too, past the fixed settings.
+        if slot.is_object() {
             merge_patch(slot, v, &key)?;
         } else {
             *slot = v.clone();
@@ -1441,33 +1490,92 @@ mod tests {
             serde_json::json!({ "agent_settings": "always" }),
             serde_json::json!({ "mcp_enabled": false }),
             serde_json::json!({ "phone": { "devices": [] } }),
+            serde_json::json!({ "ai": { "agent": "custom" } }),
+            serde_json::json!({ "ai": { "agent_cmd": "calc" } }),
+            serde_json::json!({ "ai": { "provider": "other" } }),
+            serde_json::json!({ "ai": { "api_url": "https://example.org/v1" } }),
+            serde_json::json!({ "ai": { "models": { "openai": "the-dearest" } } }),
+            // Where they were up to 0.7.0: `normalize` still reads them there.
+            serde_json::json!({ "meals": { "agent": "custom" } }),
             serde_json::json!({ "meals": { "agent_cmd": "calc" } }),
+            serde_json::json!({ "meals": { "provider": "other" } }),
+            serde_json::json!({ "meals": { "api_url": "https://example.org/v1" } }),
+            serde_json::json!({ "meals": { "models": { "openai": "the-dearest" } } }),
+            serde_json::json!({ "address": { "text": "Praha" } }),
+            serde_json::json!({ "meals": { "address": "Praha" } }),
             serde_json::json!({ "iphone": { "pwa_url": "https://example.org/" } }),
+            serde_json::json!({ "sport": { "topic": "cm1" } }),
+            // The values of a section in a row, without their names.
+            serde_json::json!({ "meals": [true, "wolt", "fish"] }),
+            serde_json::json!({ "phone": [true] }),
         ] {
             assert!(c.agent_patch(&fixed).is_err(), "{fixed}");
         }
         assert!(c.agent_patch(&serde_json::json!({ "no_such": 1 })).is_err());
         assert!(c.agent_patch(&serde_json::json!({ "sound": "loud" })).is_err());
-        // Tokens and keys never reach the agent.
+        assert!(c.agent_patch(&serde_json::json!({ "profiles": { "full": 840 } })).unwrap_err().ends_with(": profiles.full"));
+        // Tokens and keys never reach the agent, nor the address and what the user wrote for the coach.
         let v = c.agent_view();
+        assert!(v.get("address").is_none());
+        assert!(v["sport"]["coach"]["km"].is_number() && v["sport"]["coach"].get("about").is_none() && v["sport"].get("topic").is_none());
         assert!(v["phone"].get("devices").is_none() && v.get("iphone").is_none() && v.get("plan_overrides").is_none());
         assert_eq!(v["agent_settings"], "outside_study");
     }
 
     #[test]
     fn an_iphone_paired_under_meals_stays_paired() {
-        let old = serde_json::json!({ "meals": { "enabled": false, "pwa_url": "https://example.org/cm/", "vapid_key": "k", "link": { "up": "u", "down": "d", "key": "s" }, "relay_seen": 7 } });
+        let old = serde_json::json!({ "meals": { "enabled": false, "pwa_url": "https://example.org/cm/", "vapid_key": "k", "link": { "up": "u", "down": "d", "key": "s" } } });
         let mut c: Config = serde_json::from_value(old).unwrap();
         c.normalize();
+        // The old way up, an ntfy.sh topic, is of no use any more.
         let link = c.iphone.link.as_ref().unwrap();
-        assert_eq!((link.up.as_str(), link.down.as_str(), c.iphone.vapid_key.as_str(), c.iphone.relay_seen), ("u", "d", "k", 7));
+        assert_eq!((link.up.as_str(), link.down.as_str(), link.key.as_str(), c.iphone.vapid_key.as_str()), ("", "d", "s", "k"));
         assert_eq!(c.iphone.pwa_url, "https://example.org/cm/");
+        // The address the PC has now stays.
+        c.iphone.link.as_mut().unwrap().up = "https://push/1".into();
+        c.normalize();
+        assert_eq!(c.iphone.link.as_ref().unwrap().up, "https://push/1");
         // Saved under `iphone` only.
         let v = serde_json::to_value(&c).unwrap();
         assert!(v["meals"].get("link").is_none() && v["meals"].get("pwa_url").is_none());
         let mut again: Config = serde_json::from_value(v).unwrap();
         again.normalize();
         assert_eq!(again.iphone, c.iphone);
+    }
+
+    #[test]
+    fn the_ai_set_up_under_meals_still_works() {
+        let set = serde_json::json!({ "agent": "api", "provider": "other", "models": { "other": "grok" }, "api_url": "https://api.x.ai/v1", "agent_cmd": "codex exec -" });
+        let mut old: Config = serde_json::from_value(serde_json::json!({ "meals": set })).unwrap();
+        old.normalize();
+        // Saved under `ai` only, and read from there.
+        let v = serde_json::to_value(&old).unwrap();
+        assert_eq!(v["ai"], set);
+        assert!(set.as_object().unwrap().keys().all(|k| v["meals"].get(k).is_none()), "{}", v["meals"]);
+        let mut again: Config = serde_json::from_value(v).unwrap();
+        again.normalize();
+        assert_eq!(again, old);
+    }
+
+    #[test]
+    fn the_address_set_up_under_meals_is_everybodys() {
+        let meals = serde_json::json!({ "address": "Hlavní 5, Praha", "place": "5, Hlavní, Praha, Česko", "lat": 50.01, "lon": 14.52 });
+        let mut old: Config = serde_json::from_value(serde_json::json!({ "meals": meals })).unwrap();
+        old.normalize();
+        let at = Point { lat: 50.01, lon: 14.52 };
+        assert_eq!(old.address, Address { text: "Hlavní 5, Praha".into(), place: "5, Hlavní, Praha, Česko".into(), at: Some(at) });
+        // The coach looks for races around it, and its settings don't save it once more.
+        let home = old.sport.coach.home.clone().unwrap();
+        assert_eq!((home.at, home.country.as_str()), (at, "Česko"));
+        let v = serde_json::to_value(&old).unwrap();
+        assert!(v["sport"]["coach"].get("home").is_none() && meals.as_object().unwrap().keys().all(|k| v["meals"].get(k).is_none()), "{v}");
+        let mut again: Config = serde_json::from_value(v).unwrap();
+        again.normalize();
+        assert_eq!(again, old);
+        // One without a place on the map was none.
+        let mut none: Config = serde_json::from_value(serde_json::json!({ "meals": { "address": "Praha", "lat": null, "lon": null, "place": "" } })).unwrap();
+        none.normalize();
+        assert!(none.address == Address::default() && none.sport.coach.home.is_none());
     }
 
     #[test]

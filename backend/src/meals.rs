@@ -1,41 +1,70 @@
-//! Meals, an optional feature: delivery service data for the agent, the agent run before each
-//! meal and the picks, which also go to the paired iPhone (`crate::iphone`). While Meals is off
+//! Meals, an optional feature: delivery service data for the agent, the agent run on list days and
+//! the shopping list, which also goes to the paired iPhone (`crate::iphone`). While Meals is off
 //! its thread doesn't even start, or sleeps.
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use clockmanage_core::ai::{self, PROVIDERS};
 use clockmanage_core::chrono::NaiveDate;
 use clockmanage_core::clock::{self, Ts};
-use clockmanage_core::mcp::MealPick;
-use clockmanage_core::meals::{self, Dish, PickDish, PickVenue, Picks, Venue, SERVICES};
+use clockmanage_core::meals::{self, Draft, Failed, Groceries, GroceryList, Lines, Mark, Pack, Product, Store, Venue, SERVICES};
 use clockmanage_core::wolt;
+use clockmanage_core::Config;
 use clockmanage_core::i18n::tr;
 use clockmanage_core::tr;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::ai::{agent, Agent, Task};
 use crate::app::Shared;
 
+pub const USER_AGENT: &str = concat!("ClockManage/", env!("CARGO_PKG_VERSION"), " (+https://github.com/NikGob/ClockManage)");
 const CACHE_MS: Ts = 10 * 60_000;
-const AGENT_TIMEOUT: Duration = Duration::from_secs(600);
+/// After a start or a sleep the network comes up first.
+const SETTLE_MS: Ts = 60_000;
+/// How long Apple keeps a push for an iPhone that is off, seconds: the list is good for days.
+const PUSH_TTL: u32 = 24 * 3600;
 
-/// What cached venues were fetched for: the service id, the address and the distance limit.
-type VenuesKey = (&'static str, f64, f64, f64);
+/// What cached stores were fetched for: the service id and the address.
+type StoresKey = (&'static str, f64, f64);
+
+/// Who asked for a list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Hand,
+    Phone,
+    /// The schedule, for this list day.
+    Day(NaiveDate),
+}
+
+/// A run of the agent and what its list is for: as it was when the run began, however long it takes.
+#[derive(Clone, Copy)]
+struct Run {
+    /// Its calls carry it. Random: an agent left behind by an app that was closed isn't taken for a new one.
+    id: u64,
+    /// The list day it takes care of.
+    day: NaiveDate,
+    days: (NaiveDate, NaiveDate),
+    /// It has saved its list.
+    saved: bool,
+}
 
 #[derive(Default)]
 pub struct MealsRt {
-    picks: Option<Picks>,
-    /// The run now: its meal time ("" by hand), kind, and whether the iPhone asked for it.
-    running: Option<(String, String, bool)>,
-    error: Option<String>,
-    venues: Option<(Ts, VenuesKey, Vec<Venue>)>,
-    dishes: HashMap<String, Dish>,
-    published: Option<(String, Ts)>,
+    /// The list and what the user marked, read from the disk at the first use.
+    groceries: Option<Groceries>,
+    run: Option<Run>,
+    stores: Option<(Ts, StoresKey, Vec<Venue>)>,
+    /// What the searches returned, by store and id: a list is made of these.
+    products: HashMap<(String, String), Product>,
+    /// A run of the schedule ended during a part of study: it is told in the break.
+    waiting: bool,
+    /// What the web app was sent last, and when: the diet and the list.
+    published: [Option<(Value, Ts)>; 2],
 }
 
 #[derive(Serialize)]
@@ -44,12 +73,16 @@ pub struct MealsView {
     pub service: &'static str,
     /// Every delivery service: (id, brand name).
     pub services: Vec<(&'static str, &'static str)>,
-    /// Where Claude Code was found; `None` when it isn't installed.
-    pub claude: Option<String>,
-    pub picks: Option<Picks>,
+    pub list: Option<GroceryList>,
+    /// One order in the main store is enough for the diet.
+    pub covers_diet: bool,
+    pub lines: Lines,
+    pub pins: Vec<String>,
+    pub never: Vec<String>,
+    pub have: Vec<String>,
     pub running: bool,
-    pub error: Option<String>,
-    /// An iPhone takes the picks as notifications (paired in Settings → Phone).
+    pub failed: Option<Failed>,
+    /// An iPhone takes the lists as notifications (paired in Settings → Phone).
     pub paired: bool,
 }
 
@@ -64,7 +97,7 @@ pub fn http_client() -> &'static reqwest::blocking::Client {
     CLIENT.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::blocking::Client::builder()
-            .user_agent(concat!("ClockManage/", env!("CARGO_PKG_VERSION"), " (+https://github.com/NikGob/ClockManage)"))
+            .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
             .build()
             .expect("http client")
@@ -75,17 +108,51 @@ pub(crate) fn http() -> &'static reqwest::blocking::Client {
     http_client()
 }
 
-/// JSON from a delivery service, or the geocoder (`from` names it in the error).
-fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
-    let res = req.timeout(Duration::from_secs(25)).send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e))?;
+/// JSON from a delivery service, or from the map (`from` names it in the error). One that has had
+/// too many requests (429: the agent searches ten times at once) is asked again a little later.
+pub(crate) fn get_json(from: &str, req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
+    let req = req.timeout(Duration::from_secs(25));
+    let send = |req: reqwest::blocking::RequestBuilder| req.send().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e.without_url()));
+    let mut waits = [2, 5, 10].into_iter();
+    let res = loop {
+        let Some(copy) = req.try_clone() else { break send(req)? };
+        let res = send(copy)?;
+        match waits.next() {
+            Some(s) if res.status().as_u16() == 429 => std::thread::sleep(Duration::from_secs(s)),
+            _ => break res,
+        }
+    };
     if !res.status().is_success() {
         return Err(tr!("meals_service_didnt_answer", service = from, error = res.status()));
     }
-    res.json().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e))
+    res.json().map_err(|e| tr!("meals_service_didnt_answer", service = from, error = e.without_url()))
 }
 
-fn picks_path(shared: &Shared) -> std::path::PathBuf {
-    shared.store.dir.join("meals.json")
+/// Reads or changes what Meals remembers.
+fn groceries<T>(shared: &Shared, f: impl FnOnce(&mut Groceries) -> T) -> T {
+    in_run(shared, |g, _| f(g))
+}
+
+/// The same next to the run of the agent that is on: it neither ends nor gives way to another one meanwhile.
+fn in_run<T>(shared: &Shared, f: impl FnOnce(&mut Groceries, &mut Option<Run>) -> T) -> T {
+    let r = &mut *rt(shared);
+    f(r.groceries.get_or_insert_with(|| crate::store::read_json(&shared.store.dir.join("groceries.json")).unwrap_or_default()), &mut r.run)
+}
+
+/// Changes and saves it. The file is written under the lock, so two changes never cross.
+fn change<T>(shared: &Shared, f: impl FnOnce(&mut Groceries) -> Result<T, String>) -> Result<T, String> {
+    change_in_run(shared, |g, _| f(g))
+}
+
+fn change_in_run<T>(shared: &Shared, f: impl FnOnce(&mut Groceries, &mut Option<Run>) -> Result<T, String>) -> Result<T, String> {
+    let out = in_run(shared, |g, run| -> Result<T, String> {
+        let out = f(g, run)?;
+        let text = serde_json::to_string_pretty(g).map_err(|e| e.to_string())?;
+        crate::store::write_atomic(&shared.store.dir.join("groceries.json"), &text).map_err(|e| e.to_string())?;
+        Ok(out)
+    })?;
+    emit(shared);
+    Ok(out)
 }
 
 fn emit(shared: &Shared) {
@@ -123,13 +190,17 @@ fn check_on(shared: &Shared) -> Result<(), String> {
     if enabled(shared) {
         Ok(())
     } else {
-        Err(tr("meals_food_picks_are_off_turn_them").to_string())
+        Err(tr("meals_the_shopping_list_is_off_turn").to_string())
     }
 }
 
 fn start(shared: Arc<Shared>) -> Thread {
-    rt(&shared).picks = crate::store::read_json(&picks_path(&shared));
     let handle = std::thread::Builder::new().name("meals".into()).spawn(move || {
+        if groceries(&shared, |g| g.done.is_none()) {
+            start_from_now(&shared);
+        }
+        let mut last = 0;
+        let mut settled = 0;
         loop {
             if !enabled(&shared) {
                 std::thread::park();
@@ -137,76 +208,105 @@ fn start(shared: Arc<Shared>) -> Thread {
             }
             std::thread::park_timeout(Duration::from_secs(5));
             let now = clock::now_ts();
-            if let Some(meal) = due_meal(&shared, now) {
-                let _ = run_agent(shared.clone(), Some(meal), meals::kind_at(meal), false);
+            if now - last > SETTLE_MS {
+                settled = now + SETTLE_MS;
+            }
+            last = now;
+            let waiting = rt(&shared).waiting;
+            if waiting && !studying(&shared) {
+                tell(&shared);
+            }
+            if now >= settled && rt(&shared).run.is_none() {
+                if let Some(day) = due(&shared, now) {
+                    let _ = run_agent(&shared, By::Day(day));
+                }
             }
         }
     });
     handle.expect("meals thread").thread().clone()
 }
 
-fn due_meal(shared: &Shared, now: Ts) -> Option<u32> {
-    let (times, lead, tz, ready) = {
-        let g = shared.lock();
-        let m = &g.cfg.meals;
-        (m.times.clone(), m.lead_min, g.cfg.tz_spec(), !m.diet.trim().is_empty() && m.location().is_some())
-    };
-    let r = rt(shared);
-    if !ready || r.running.is_some() {
-        return None;
-    }
-    let today = clock::local_date(now, tz);
-    let picked: Vec<u32> = r
-        .picks
-        .iter()
-        .filter(|p| clock::local_date(p.at, tz) == today)
-        .filter_map(|p| clock::parse_hm(&p.meal))
-        .collect();
-    let tried: Vec<u32> = {
-        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-        t.retain(|(d, _)| *d == today);
-        t.iter().map(|(_, m)| *m).collect()
-    };
-    meals::due(&times, lead, clock::minute_of_day(now, tz), &[picked, tried].concat())
+fn due(shared: &Shared, now: Ts) -> Option<NaiveDate> {
+    let done = groceries(shared, |g| g.done);
+    let g = shared.lock();
+    g.cfg.address.at?;
+    meals::due(&g.cfg, &g.day, now, done)
 }
 
-/// Meals already tried today (a failed run is not retried every few seconds).
-static TRIED: Mutex<Vec<(NaiveDate, u32)>> = Mutex::new(Vec::new());
+/// A part of study is going on, not paused.
+pub(crate) fn studying(shared: &Shared) -> bool {
+    let g = shared.lock();
+    g.day.phase.is_work() && g.day.pause.is_none()
+}
+
+/// Meals was turned on, set up or got other list days: a list comes at the next time that is
+/// still ahead, not at this moment. Why there was none before (no address, say) is over.
+pub fn start_from_now(shared: &Shared) {
+    let now = clock::now_ts();
+    let day = {
+        let g = shared.lock();
+        meals::start_from(&g.cfg, &g.day, now)
+    };
+    rt(shared).waiting = false;
+    let _ = change(shared, |g| {
+        g.done = g.done.max(Some(day));
+        g.failed = None;
+        Ok(())
+    });
+}
+
+/// What the screens say around the list.
+fn lines(shared: &Shared, groceries: &Groceries) -> Lines {
+    let g = shared.lock();
+    meals::lines(&g.cfg, &g.day, groceries)
+}
 
 pub fn view(shared: &Shared) -> MealsView {
     let (paired, service) = {
         let g = shared.lock();
         (g.cfg.iphone.subscription.is_some(), g.cfg.meals.service.clone())
     };
+    let g = groceries(shared, |g| g.clone());
+    let lines = lines(shared, &g);
+    let mut list = g.shown();
     let r = rt(shared);
+    if let (Some(l), Some((_, _, venues))) = (&mut list, &r.stores) {
+        if !venues.is_empty() {
+            l.refresh(venues);
+        }
+    }
     MealsView {
         service: meals::service_name(&service),
         services: SERVICES.to_vec(),
-        claude: find_claude().map(|p| p.display().to_string()),
-        picks: r.picks.clone(),
-        running: r.running.is_some(),
-        error: r.error.clone(),
+        covers_diet: list.as_ref().is_some_and(GroceryList::covers_diet),
+        list,
+        lines,
+        pins: g.pins,
+        never: g.never,
+        have: g.have,
+        running: r.run.is_some(),
+        failed: g.failed,
         paired,
     }
 }
 
 // ---- delivery services ----
 
-/// A delivery service Meals picks food from. Wolt is the first. Another one (Yandex Eda,
-/// Samokat, Kuper…) implements this, gets its id in `clockmanage_core::meals::SERVICES` and its
-/// arm in `service()`; its picture host also goes into the CSP `img-src` of `tauri.conf.json` (the web UI).
-/// Prices are in minor units of the venue's currency (ISO 4217).
+/// A delivery service Meals buys from. Wolt is the first. Another one (Yandex Eda, Samokat,
+/// Kuper…) implements this, gets its id in `clockmanage_core::meals::SERVICES` and its arm in
+/// `service()`; its picture host also goes into the CSP `img-src` of `tauri.conf.json` (the web UI).
+/// Prices are in minor units of the store's currency (ISO 4217).
 pub trait Service: Sync {
     /// The brand name, as in `SERVICES`.
     fn name(&self) -> &'static str;
-    /// Restaurants and grocery stores that deliver to `at` within `max_km`, nearest first.
-    fn nearby(&self, at: (f64, f64), max_km: f64) -> Result<Vec<Venue>, String>;
-    /// Dishes and products matching `query` that deliver to `at` (the distance is checked later).
-    fn search(&self, query: &str, at: (f64, f64)) -> Result<Vec<Dish>, String>;
-    /// The menu of a restaurant; empty for a store that lists none.
-    fn menu(&self, venue: &Venue) -> Result<Vec<Dish>, String>;
-    /// The page of one dish or product.
-    fn item_url(&self, venue: &Venue, id: &str) -> String;
+    /// Grocery stores that deliver to `at`, nearest first.
+    fn stores(&self, at: (f64, f64)) -> Result<Vec<Venue>, String>;
+    /// Products matching `query` of any store that delivers to `at`.
+    fn search(&self, query: &str, at: (f64, f64)) -> Result<Vec<Product>, String>;
+    /// Products of one store matching `query`.
+    fn search_in(&self, store: &Venue, query: &str) -> Result<Vec<Product>, String>;
+    /// The page of one product.
+    fn item_url(&self, store: &Venue, id: &str) -> String;
     /// A picture URL sized for `width` pixels (or as it is).
     fn image(&self, url: &str, width: u32) -> String;
     /// Whether the app may open `url` as a page of this service.
@@ -229,29 +329,23 @@ impl Service for Wolt {
         "Wolt"
     }
 
-    fn nearby(&self, at: (f64, f64), max_km: f64) -> Result<Vec<Venue>, String> {
-        let page = get_json(self.name(), http().get(format!("https://consumer-api.wolt.com/v1/pages/restaurants?lat={}&lon={}", at.0, at.1)))?;
-        let mut list = wolt::parse_venues(&page, at, max_km);
-        // Stores are not on the restaurants page; a store list that fails leaves just the restaurants.
-        if let Ok(page) = get_json(self.name(), http().get(format!("https://consumer-api.wolt.com/v1/pages/venue-list/category-grocery?lat={}&lon={}", at.0, at.1))) {
-            let stores: Vec<Venue> = wolt::parse_venues(&page, at, max_km).into_iter().filter(|v| v.store && !list.iter().any(|r| r.slug == v.slug)).collect();
-            list.extend(stores);
-        }
-        Ok(list)
+    fn stores(&self, at: (f64, f64)) -> Result<Vec<Venue>, String> {
+        let page = get_json(self.name(), http().get(format!("https://consumer-api.wolt.com/v1/pages/venue-list/category-grocery?lat={}&lon={}", at.0, at.1)))?;
+        Ok(wolt::parse_stores(&page, at))
     }
 
-    fn search(&self, query: &str, at: (f64, f64)) -> Result<Vec<Dish>, String> {
+    fn search(&self, query: &str, at: (f64, f64)) -> Result<Vec<Product>, String> {
         let page = get_json(self.name(), http().post("https://restaurant-api.wolt.com/v1/pages/search").json(&json!({ "q": query, "target": "items", "lat": at.0, "lon": at.1 })))?;
         Ok(wolt::parse_search(&page))
     }
 
-    fn menu(&self, venue: &Venue) -> Result<Vec<Dish>, String> {
-        let page = get_json(self.name(), http().get(format!("https://consumer-api.wolt.com/consumer-api/consumer-assortment/v1/venues/slug/{}/assortment", venue.slug)))?;
-        Ok(wolt::parse_menu(&page, &venue.slug, &venue.currency))
+    fn search_in(&self, store: &Venue, query: &str) -> Result<Vec<Product>, String> {
+        let page = get_json(self.name(), http().post(format!("https://consumer-api.wolt.com/consumer-api/consumer-assortment/v1/venues/slug/{}/assortment/items/search", store.slug)).json(&json!({ "q": query })))?;
+        Ok(wolt::parse_store_search(&page, &store.slug, &store.currency))
     }
 
-    fn item_url(&self, venue: &Venue, id: &str) -> String {
-        wolt::dish_url(&venue.url, id)
+    fn item_url(&self, store: &Venue, id: &str) -> String {
+        wolt::product_url(&store.url, id)
     }
 
     fn image(&self, url: &str, width: u32) -> String {
@@ -263,390 +357,386 @@ impl Service for Wolt {
     }
 }
 
-/// The chosen service and its venues near the address (cached for a few minutes).
-fn nearby(shared: &Shared) -> Result<(&'static dyn Service, Vec<Venue>), String> {
-    let (at, max_km, id) = {
+/// Where the stores have to deliver.
+fn home(cfg: &Config) -> Result<(f64, f64), String> {
+    cfg.address.at.map(|at| (at.lat, at.lon)).ok_or_else(|| tr("address_add_your_address_first").to_string())
+}
+
+/// The chosen service and its stores that deliver to the address (cached for a few minutes).
+fn stores(shared: &Shared) -> Result<(&'static dyn Service, Vec<Venue>), String> {
+    let (at, id) = {
         let g = shared.lock();
-        let m = &g.cfg.meals;
-        (m.location().ok_or(tr("meals_set_the_address_first"))?, m.max_km, SERVICES.iter().find(|s| s.0 == m.service).unwrap_or(&SERVICES[0]).0)
+        (home(&g.cfg)?, SERVICES.iter().find(|s| s.0 == g.cfg.meals.service).unwrap_or(&SERVICES[0]).0)
     };
     let svc = service(id);
-    let key = (id, at.0, at.1, max_km);
+    let key = (id, at.0, at.1);
     let now = clock::now_ts();
-    if let Some((t, k, v)) = &rt(shared).venues {
+    if let Some((t, k, v)) = &rt(shared).stores {
         if now - t < CACHE_MS && *k == key {
             return Ok((svc, v.clone()));
         }
     }
-    let list = svc.nearby(at, max_km)?;
-    rt(shared).venues = Some((now, key, list.clone()));
+    let list = svc.stores(at)?;
+    rt(shared).stores = Some((now, key, list.clone()));
     Ok((svc, list))
 }
 
-pub fn food_search(shared: &Shared, query: Option<&str>) -> Result<Value, String> {
-    let (svc, venues) = nearby(shared)?;
+pub fn food_search(shared: &Shared, query: Option<&str>, store: Option<&str>) -> Result<Value, String> {
+    let (svc, stores) = stores(shared)?;
     let Some(q) = query else {
-        let list = |store: bool, n: usize| venues.iter().filter(|v| v.store == store && v.online).take(n).map(|v| json!({
-            "slug": v.slug, "name": v.name, "km": v.km, "eta": v.eta, "rating": v.rating, "tags": v.tags.iter().take(3).collect::<Vec<_>>()
-        })).collect::<Vec<_>>();
-        return Ok(json!({ "service": svc.name(), "restaurants": list(false, 40), "stores": list(true, 15) }));
+        let list: Vec<Value> = meals::best_stores(&stores)
+            .into_iter()
+            .map(|v| json!({ "slug": v.slug, "name": v.name, "km": v.km, "eta": v.eta, "votes": v.votes, "tags": v.tags.iter().take(3).collect::<Vec<_>>() }))
+            .collect();
+        return Ok(json!({ "service": svc.name(), "stores": list }));
     };
-    let at = shared.lock().cfg.meals.location().ok_or(tr("meals_set_the_address_first"))?;
-    let near: HashMap<&str, &Venue> = venues.iter().map(|v| (v.slug.as_str(), v)).collect();
-    // Results add up in the agent's context over many searches: few per venue, venue facts once.
-    let mut per_venue: HashMap<String, usize> = HashMap::new();
-    let found: Vec<Dish> = svc
-        .search(q, at)?
-        .into_iter()
-        .filter(|d| d.available && near.get(d.venue.as_str()).is_some_and(|v| v.online))
-        .filter(|d| {
-            let n = per_venue.entry(d.venue.clone()).or_default();
-            *n += 1;
-            *n <= 3
-        })
-        .take(20)
-        .collect();
-    let mut seen: HashMap<&str, Value> = HashMap::new();
-    for d in &found {
-        let v = near[d.venue.as_str()];
-        seen.entry(v.slug.as_str()).or_insert_with(|| json!({ "name": v.name, "store": v.store, "km": v.km, "eta": v.eta }));
-    }
+    let near: HashMap<&str, &Venue> = stores.iter().map(|v| (v.slug.as_str(), v)).collect();
+    // Results add up in the agent's context over many searches: a few of each store.
+    let found: Vec<Product> = if let Some(slug) = store {
+        let v = near.get(slug).ok_or_else(|| tr!("mcp_meals_no_such_store", store = slug))?;
+        svc.search_in(v, q)?.into_iter().filter(|p| p.available).take(10).collect()
+    } else {
+        let at = home(&shared.lock().cfg)?;
+        a_few_of_each(svc.search(q, at)?.into_iter().filter(|p| p.available && near.contains_key(p.store.as_str())).collect(), &meals::best_stores(&stores))
+    };
     let items: Vec<Value> = found
         .iter()
-        .map(|d| json!({ "id": d.id, "venue": d.venue, "name": d.name, "description": meals::short(&d.description, 90), "price": d.price }))
+        .map(|p| {
+            let mut item = json!({ "id": p.id, "store": p.store, "name": p.title, "description": meals::short(&p.description, 90), "price": p.price });
+            if p.by_weight {
+                item["per_kg"] = json!(true);
+            }
+            item
+        })
         .collect();
-    let currency = found.first().map(|d| d.currency.clone()).unwrap_or_default();
-    let venues_out = json!(seen);
-    let mut r = rt(shared);
-    if r.dishes.len() > 400 {
-        r.dishes.clear();
-    }
-    for d in found {
-        r.dishes.insert(d.id.clone(), d);
-    }
-    Ok(json!({ "query": q, "service": svc.name(), "currency": currency, "venues": venues_out, "items": items }))
+    let facts: HashMap<&str, Value> = found.iter().map(|p| near[p.store.as_str()]).map(|v| (v.slug.as_str(), json!({ "name": v.name, "km": v.km, "eta": v.eta }))).collect();
+    let out = json!({ "query": q, "currency": found.first().map(|p| p.currency.as_str()), "stores": facts, "items": items });
+    rt(shared).products.extend(found.into_iter().map(|p| ((p.store.clone(), p.id.clone()), p)));
+    Ok(out)
 }
 
-pub fn food_menu(shared: &Shared, slug: &str) -> Result<Value, String> {
-    let max_km = shared.lock().cfg.meals.max_km;
-    let (svc, venues) = nearby(shared)?;
-    let v = venues.iter().find(|v| v.slug == slug).ok_or_else(|| tr!("meals_no_such_restaurant_nearby", venue = slug, km = max_km))?;
-    let dishes: Vec<Dish> = svc.menu(v)?.into_iter().filter(|d| d.available).take(60).collect();
-    if dishes.is_empty() {
-        return Ok(json!({ "venue": v.slug, "name": v.name, "dishes": [], "note": tr("meals_no_menu_here_grocery_stores_list") }));
-    }
-    // Descriptions for the agent: enough to judge a dish, short enough for dozens of results.
-    let out: Vec<Value> = dishes.iter().map(|d| json!({ "id": d.id, "name": d.name, "description": meals::short(&d.description, 90), "price": d.price })).collect();
-    let mut r = rt(shared);
-    if r.dishes.len() > 400 {
-        r.dishes.clear();
-    }
-    for d in dishes {
-        r.dishes.insert(d.id.clone(), d);
-    }
-    Ok(json!({ "venue": v.slug, "name": v.name, "km": v.km, "eta": v.eta, "online": v.online, "currency": v.currency, "dishes": out }))
+/// 20 of the hits over all stores, two of a store: those of the `best` stores first, and what
+/// another branch sells under the same name and price once.
+fn a_few_of_each(mut found: Vec<Product>, best: &[&Venue]) -> Vec<Product> {
+    found.sort_by_key(|p| best.iter().position(|v| v.slug == p.store).unwrap_or(usize::MAX));
+    let (mut of_store, mut seen) = (HashMap::<String, usize>::new(), HashSet::new());
+    found.retain(|p| {
+        let n = of_store.entry(p.store.clone()).or_default();
+        *n < 2 && seen.insert((p.title.clone(), p.price)) && {
+            *n += 1;
+            true
+        }
+    });
+    found.truncate(20);
+    found
 }
 
-pub fn set_meal_options(shared: &Shared, picks: Vec<MealPick>) -> Result<Value, String> {
-    let max_km = shared.lock().cfg.meals.max_km;
-    let (svc, venues) = nearby(shared)?;
-    let mut r = rt(shared);
-    let mut out = Vec::new();
-    let (mut restaurants, mut stores) = (0, 0);
-    for p in &picks {
-        let v = venues.iter().find(|v| v.slug == p.venue).ok_or_else(|| tr!("meals_no_such_restaurant_nearby", venue = p.venue, km = max_km))?;
-        let mut dishes = Vec::new();
-        for (id, why) in &p.dishes {
-            let d = r.dishes.get(id).filter(|d| d.venue == v.slug).ok_or_else(|| tr!("meals_unknown_dish", id = id))?;
-            dishes.push(PickDish {
-                name: d.name.clone(),
-                price: d.price,
-                currency: d.currency.clone(),
-                url: svc.item_url(v, &d.id),
-                why: why.clone(),
-                image: svc.image(&d.image, 160),
-            });
-        }
-        let (count, max) = if v.store { (&mut stores, 5) } else { (&mut restaurants, 5) };
-        *count += 1;
-        if *count > max {
-            continue;
-        }
-        out.push(PickVenue { name: v.name.clone(), store: v.store, url: v.url.clone(), km: v.km, eta: v.eta.clone(), image: svc.image(&v.image, 600), dishes });
+/// The list day and the days of a list made now, or of the one being made.
+fn target(shared: &Shared) -> (NaiveDate, (NaiveDate, NaiveDate)) {
+    let run = rt(shared).run;
+    if let Some(run) = run {
+        return (run.day, run.days);
     }
-    let (meal, kind) = match &r.running {
-        Some((meal, kind, _)) => (meal.clone(), kind.clone()),
-        None => (String::new(), now_kind(shared).to_string()),
+    let now = clock::now_ts();
+    let g = shared.lock();
+    (meals::list_day(&g.cfg, &g.day, now), meals::covers(&g.cfg, &g.day, now))
+}
+
+pub fn get_shopping_list(shared: &Shared) -> Result<Value, String> {
+    let (_, (from, to)) = target(shared);
+    let tz = shared.lock().cfg.tz_spec();
+    Ok(groceries(shared, |g| {
+        let current = g.shown().map(|l| {
+            let items: Vec<Value> = l
+                .stores
+                .iter()
+                .flat_map(|s| {
+                    s.items.iter().map(move |i| {
+                        let others: Vec<&String> = i.others.iter().map(|p| &p.id).collect();
+                        json!({ "name": i.name, "group": i.group, "amount": i.amount, "store": s.slug, "id": i.pack.id, "why": i.why, "others": others, "in_season": i.season, "product": i.pack.title, "price": i.pack.price, "currency": i.pack.currency })
+                    })
+                })
+                .collect();
+            let stores: Vec<Value> = l.stores.iter().map(|s| json!({ "slug": s.slug, "kind": s.kind, "special": s.special })).collect();
+            json!({ "made": clock::iso(l.at, tz), "from": l.from, "to": l.to, "store_to_try": l.stores.iter().find(|s| s.to_try).map(|s| &s.slug), "stores": stores, "groups": l.groups, "items": items })
+        });
+        let recent = g.recent();
+        let mut stores: Vec<&String> = recent.iter().flat_map(|p| &p.stores).collect();
+        stores.sort();
+        stores.dedup();
+        let at_home = g.at_home(to);
+        json!({
+            "covers": { "from": from, "to": to }, "current": current,
+            "recent": recent.iter().map(|p| json!({ "from": p.from, "foods": p.foods })).collect::<Vec<_>>(), "recent_stores": stores,
+            "on_every_list": g.pins.iter().filter(|p| !meals::has(&at_home, p)).collect::<Vec<_>>(), "not_for_me": g.never, "have_it": at_home
+        })
+    }))
+}
+
+/// Saves the list of the agent's run `by`, or of the user's own assistant.
+pub fn set_shopping_list(shared: &Shared, mut draft: Draft, by: Option<u64>) -> Result<Value, String> {
+    // An agent that was set up by hand doesn't say who it is: what comes during a run is the run's.
+    let by = by.or(rt(shared).run.map(|run| run.id));
+    let (svc, venues) = stores(shared)?;
+    let (day, days) = target(shared);
+    let products = rt(shared).products.clone();
+    // A changed list may keep what the current one has without another search.
+    let current = groceries(shared, |g| g.list.clone()).unwrap_or_default();
+    let venue = |slug: &str| venues.iter().find(|v| v.slug == slug);
+    let store = |slug: &str| {
+        // A changed list may leave out what is already said of a store.
+        let (kind, special) = current.stores.iter().find(|s| s.slug == slug).map(|s| (s.kind.clone(), s.special)).unwrap_or_default();
+        venue(slug).map(|v| Store { slug: v.slug.clone(), name: v.name.clone(), url: v.url.clone(), km: v.km, eta: v.eta.clone(), image: svc.image(&v.image, 600), kind, special, ..Store::default() })
     };
-    let picks = Picks { at: clock::now_ts(), meal, kind, service: svc.name().to_string(), venues: out };
-    r.picks = Some(picks.clone());
-    r.error = None;
-    drop(r);
-    let _ = crate::store::write_atomic(&picks_path(shared), &serde_json::to_string_pretty(&picks).unwrap_or_default());
-    publish_picks(shared, &picks);
-    emit(shared);
-    let title = meals::picks_title(&picks);
-    let body = picks.venues.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(" · ");
-    shared.notify(&title, &body);
-    let pushed = match crate::iphone::push(shared, &meals::push_payload(&picks, &title)) {
-        Ok(sent) => sent,
-        Err(e) => {
-            rt(shared).error = Some(e.clone());
-            emit(shared);
-            return Ok(json!({ "shown": true, "pushed": false, "push_error": e }));
+    let pack = |slug: &str, id: &str| {
+        let Some(p) = products.get(&(slug.to_string(), id.to_string())) else {
+            return current.stores.iter().filter(|s| s.slug == slug).flat_map(|s| &s.items).flat_map(|i| i.others.iter().chain([&i.pack])).find(|p| p.id == id).cloned();
+        };
+        Some(Pack { id: p.id.clone(), title: p.title.clone(), price: p.price, currency: p.currency.clone(), by_weight: p.by_weight, url: svc.item_url(venue(slug)?, id), image: svc.image(&p.image, 160) })
+    };
+    let (mut answer, first) = change_in_run(shared, |g, run| {
+        // Cut off at its time limit, it may still send a list, older than the one that is there by now.
+        if by.is_some() && run.map(|run| run.id) != by {
+            return Err(tr("mcp_meals_this_run_is_over").to_string());
+        }
+        // A run makes a new list; what it saves after that corrects it.
+        if let Some(run) = run {
+            draft.change = run.saved;
+        }
+        let old = g.list.as_ref().filter(|_| draft.change).map(|l| (l.from, l.to));
+        draft.change = old.is_some();
+        let (groups, stores) = g.check(draft, store, pack)?;
+        let ((from, to), day) = old.map_or((days, Some(day)), |old| (old, None));
+        g.put(GroceryList { at: clock::now_ts(), from, to, service: svc.name().into(), groups, stores, skipped: vec![] }, day);
+        let is_new: Vec<bool> = g.list.iter().flat_map(GroceryList::items).map(|i| i.new || g.past.is_empty()).collect();
+        let new = is_new.iter().filter(|n| **n).count();
+        let first = run.as_mut().map(|run| !std::mem::replace(&mut run.saved, true));
+        Ok((json!({ "saved": true, "new": new, "repeated": is_new.len() - new, "missing": g.missing() }), first))
+    })?;
+    let list = groceries(shared, |g| g.list.clone()).unwrap_or_default();
+    let diet = shared.lock().cfg.meals.diet.clone();
+    if let Some(first) = first {
+        // The agent may still correct it: its run tells at the end. What the list lacks is no reason to
+        // refuse it: if the agent stopped there, the user would get none.
+        answer["lacks"] = json!(list.lacks(venues.len()));
+        if first {
+            // Next to the diet it sees what it let through among so many products.
+            let titles = |packs: &[Pack]| packs.iter().map(|p| p.title.clone()).collect::<Vec<_>>();
+            let foods: Vec<Value> = list.items().map(|i| json!({ "name": i.name, "product": i.pack.title, "others": titles(&i.others) })).collect();
+            answer["look_again"] = json!({ "do": tr("mcp_meals_compare_every_food_with_the"), "foods": foods, "diet": diet });
+        }
+    } else {
+        tell(shared);
+    }
+    Ok(answer)
+}
+
+// ---- notifications ----
+
+/// Says on the PC and the iPhone what the last run came to: the new list, or why there is none.
+fn tell(shared: &Shared) {
+    rt(shared).waiting = false;
+    let g = groceries(shared, |g| g.clone());
+    let lines = lines(shared, &g);
+    let (title, body, push) = match &g.failed {
+        Some(f) => {
+            let title = tr("meals_couldnt_make_the_list");
+            (title, f.text.clone(), json!({ "title": title, "body": f.text, "tag": "meals" }).to_string())
+        }
+        None => {
+            let body = meals::news(&g, &lines);
+            let push = meals::push_payload(&body, meals::for_phone(&g, &lines));
+            (lines.title.as_str(), body, push)
         }
     };
-    Ok(json!({ "shown": true, "pushed": pushed, "restaurants": picks.venues.len() }))
+    shared.notify(title, &body);
+    // The whole list first: the push carries less of it.
+    publish(shared, clock::now_ts());
+    if let Err(e) = crate::iphone::push(shared, &push, PUSH_TTL) {
+        shared.notify(tr("meals_iphone"), &e);
+    }
 }
 
 // ---- the agent ----
 
-fn now_kind(shared: &Shared) -> &'static str {
-    let tz = shared.lock().cfg.tz_spec();
-    meals::kind_at(clock::minute_of_day(clock::now_ts(), tz))
-}
-
-/// A notification on the iPhone that its pick failed (it would wait for nothing otherwise).
-fn push_failure(shared: &Shared, error: &str) {
-    let _ = crate::iphone::push(shared, &json!({ "title": tr("meals_couldnt_pick_food"), "body": error }).to_string());
-}
-
-pub fn run_agent(shared: Arc<Shared>, meal: Option<u32>, kind: &str, from_phone: bool) -> Result<(), String> {
-    let (cmd, ready_err, tz) = {
-        let g = shared.lock();
-        let m = &g.cfg.meals;
-        let err = if m.diet.trim().is_empty() {
-            Some(tr("meals_write_the_diet_first"))
-        } else if m.location().is_none() {
-            Some(tr("meals_set_the_address_first"))
-        } else {
-            None
-        };
-        (m.clone(), err, g.cfg.tz_spec())
-    };
-    check_on(&shared)?;
-    let label = meal.map(clockmanage_core::config::fmt_hm).unwrap_or_default();
-    if let Some(m) = meal {
-        let today = clock::local_date(clock::now_ts(), tz);
-        let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-        t.retain(|(d, _)| *d == today);
-        t.push((today, m));
-    }
-    let fail = |shared: &Shared, e: String| {
-        rt(shared).error = Some(e.clone());
-        emit(shared);
-        if from_phone {
-            push_failure(shared, &e);
+/// No new list, and why. The schedule doesn't try again on that day.
+fn fail(shared: &Shared, by: By, text: String, details: String) {
+    let _ = change(shared, |g| {
+        g.failed = Some(Failed { at: clock::now_ts(), text, details });
+        if let By::Day(day) = by {
+            g.done = g.done.max(Some(day));
         }
-        Err(e)
-    };
-    if let Some(e) = ready_err {
-        return fail(&shared, e.to_string());
-    }
-    let mcp = shared.mcp.status.lock().unwrap().clone();
-    if !mcp.running {
-        // On, but its port is taken: say that, not "turn it on".
-        let e = mcp.error.filter(|_| mcp.enabled).unwrap_or_else(|| tr("meals_turn_on_the_mcp_server").to_string());
-        return fail(&shared, e);
-    }
+        Ok(())
+    });
+}
+
+/// Has the agent make a new list. It takes minutes: the end comes as a notification.
+pub fn run_agent(shared: &Arc<Shared>, by: By) -> Result<(), String> {
+    check_on(shared)?;
+    let (day, days) = target(shared);
+    let id = rand::random();
     {
-        let mut r = rt(&shared);
-        if r.running.is_some() {
-            drop(r);
-            if from_phone {
-                push_failure(&shared, tr("meals_the_agent_is_already_picking"));
-            }
-            return Err(tr("meals_the_agent_is_already_picking").to_string());
+        let mut r = rt(shared);
+        if r.run.is_some() {
+            return Err(tr("meals_the_agent_is_already_making_a_list").to_string());
         }
-        r.running = Some((label.clone(), kind.to_string(), from_phone));
-        r.error = None;
-        r.dishes.clear();
+        r.run = Some(Run { id, day, days, saved: false });
+        r.waiting = false;
+        r.products.clear();
     }
-    emit(&shared);
-    let config = shared.store.dir.join("meals-mcp.json");
-    let _ = crate::store::write_atomic(&config, &json!({ "mcpServers": { "clockmanage": { "type": "http", "url": mcp.url } } }).to_string());
-    let line = match agent_line(&cmd, &config.display().to_string(), &mcp.url) {
-        Ok(line) => line,
-        Err(e) => {
-            rt(&shared).running = None;
-            return fail(&shared, e);
+    let ready = change(shared, |g| {
+        g.failed = None;
+        Ok(())
+    })
+    .and_then(|()| prepare(shared, id));
+    let end = move |shared: &Shared| {
+        rt(shared).run = None;
+        emit(shared);
+        // What the schedule did waits while a part of study runs.
+        if matches!(by, By::Day(_)) && studying(shared) {
+            rt(shared).waiting = true;
+        } else {
+            tell(shared);
         }
     };
-    let prompt = meals::agent_prompt(&label, kind, clockmanage_core::i18n::get().key());
+    let (task, agent) = match ready {
+        Ok(ready) => ready,
+        Err(e) => {
+            fail(shared, by, e.clone(), String::new());
+            if by == By::Hand {
+                // The user has just pressed the button and sees why.
+                rt(shared).run = None;
+                emit(shared);
+            } else {
+                end(shared);
+            }
+            return Err(e);
+        }
+    };
+    let shared = shared.clone();
     std::thread::spawn(move || {
-        let before = rt(&shared).picks.as_ref().map(|p| p.at);
-        let res = spawn_and_wait(&line, &prompt);
-        let mut r = rt(&shared);
-        r.running = None;
-        let got = r.picks.as_ref().map(|p| p.at) != before;
-        let error = (!got).then(|| match res {
-            Err(e) => e,
-            Ok(out) => meals::agent_gave_up(&out),
-        });
-        if let Some(e) = &error {
-            r.error = Some(e.clone());
+        let res = agent.run(&shared, task);
+        if !enabled(&shared) {
+            // Turned off meanwhile: nothing more to say.
+            rt(&shared).run = None;
+            emit(&shared);
+            return;
         }
-        drop(r);
-        emit(&shared);
-        if let (Some(e), true) = (error, from_phone) {
-            push_failure(&shared, &e);
+        let saved = rt(&shared).run.is_some_and(|run| run.saved);
+        if !saved {
+            let (text, details) = match res {
+                Err(e) => (e, String::new()),
+                Ok(end) => (ai::gave_up(&end.said).unwrap_or(tr("meals_the_agent_ended_without_a_list")).to_string(), end.said),
+            };
+            fail(&shared, by, text, details);
         }
+        end(&shared);
     });
     Ok(())
 }
 
-/// Claude Code on PATH, or where its installers put it.
-fn find_claude() -> Option<std::path::PathBuf> {
-    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    for (var, sub) in [("APPDATA", "npm"), ("USERPROFILE", ".local/bin"), ("HOME", ".local/bin"), ("HOME", ".npm-global/bin")] {
-        if let Some(base) = std::env::var_os(var) {
-            dirs.push(std::path::PathBuf::from(base).join(sub));
-        }
-    }
-    dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
-}
-
-/// The shell line of the chosen agent. Claude Code runs on its own login (`claude`, then
-/// `/login`) without the user's settings, hooks and plugins, on [`meals::CLAUDE_MODEL`]
-/// (its own default still asks for a retired model), and may call only the meal tools.
-fn agent_line(m: &clockmanage_core::meals::Meals, config: &str, url: &str) -> Result<String, String> {
-    if m.agent == "custom" {
-        if m.agent_cmd.trim().is_empty() {
-            return Err(tr("meals_write_the_agent_command_first").to_string());
-        }
-        return Ok(m.agent_cmd.replace("{mcp_config}", config).replace("{mcp_url}", url));
-    }
-    let claude = find_claude().ok_or(tr("meals_claude_code_isnt_found_install_it"))?;
-    Ok(format!("\"{}\" {}", claude.display(), claude_flags(config)))
-}
-
-/// Flags for the built-in Claude Code run. The model id is explicit: `sonnet` still resolves
-/// to the retired Sonnet 4.5 inside current Claude Code.
-fn claude_flags(config: &str) -> String {
-    format!(
-        "-p --model {} --setting-sources project,local --mcp-config \"{config}\" --strict-mcp-config --allowedTools \"{}\"",
-        meals::CLAUDE_MODEL,
-        meals::AGENT_TOOLS
-    )
-}
-
-fn shell(line: &str) -> Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut c = Command::new("cmd");
-        c.raw_arg(format!("/S /C \"{line}\"")).creation_flags(0x0800_0000);
-        c
-    }
-    #[cfg(not(windows))]
-    {
-        let mut c = Command::new("sh");
-        c.arg("-c").arg(line);
-        c
-    }
-}
-
-/// Runs the agent with the prompt on stdin; the tail of its output when it ends by itself.
-fn spawn_and_wait(line: &str, prompt: &str) -> Result<String, String> {
-    let mut child = shell(line)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| tr!("meals_couldnt_start_the_agent", error = e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.as_bytes());
-    }
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_string(&mut s);
-            }
-            s
-        })
+/// The task of the run `id` and who gets it, or what is missing for it.
+fn prepare(shared: &Shared, id: u64) -> Result<(Task, Agent), String> {
+    let (_, days) = target(shared);
+    let today = {
+        let g = shared.lock();
+        home(&g.cfg)?;
+        clock::local_date(clock::now_ts(), g.cfg.tz_spec())
     };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let started = Instant::now();
-    loop {
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
-        }
-        if started.elapsed() > AGENT_TIMEOUT {
-            let _ = child.kill();
-            return Err(tr("meals_the_agent_took_too_long").to_string());
-        }
-        std::thread::sleep(Duration::from_millis(500));
+    let task = Task {
+        prompt: meals::agent_prompt(today, days, clockmanage_core::i18n::get().key()),
+        role: "You make shopping lists with the tools of ClockManage.",
+        tools: &meals::AGENT_TOOLS,
+        saves: "set_shopping_list",
+        web: false,
+        run: Some(id),
+        on: enabled,
+    };
+    let agent = agent(shared, &task)?;
+    Ok((task, agent))
+}
+
+/// Takes out of a tool's answer what shows where the user lives: the address, but for its `country`
+/// (it tells the language of the stores), and the distances, which cross at the door. The order of
+/// the stores tells as much as the distances, so it is by votes, then by name.
+pub(crate) fn hide_home(answer: &mut Value, country: &str) {
+    if answer["address"].is_string() {
+        answer["address"] = json!(country);
     }
-    let text = format!("{}\n{}", out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    let tail: String = text.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
-    Ok(tail)
+    let no_km = |store: &mut Value| drop(store.as_object_mut().and_then(|s| s.remove("km")));
+    match answer.get_mut("stores") {
+        Some(Value::Array(list)) => {
+            list.iter_mut().for_each(no_km);
+            list.sort_by_cached_key(|s| (Reverse(s["votes"].as_i64()), s["slug"].to_string()));
+        }
+        Some(Value::Object(by_slug)) => by_slug.values_mut().for_each(no_km),
+        _ => {}
+    }
+    // The products of a search in all stores begin with the near ones.
+    if let Some(Value::Array(items)) = answer.get_mut("items") {
+        items.sort_by_cached_key(|i| i["store"].to_string());
+    }
 }
 
 // ---- the iPhone ----
 
-/// The whole picks for the web app: a push holds 4 KB, so it may carry fewer of them.
-fn publish_picks(shared: &Shared, picks: &Picks) {
-    let _ = crate::iphone::send(shared, &json!({ "t": "picks", "picks": picks }));
-}
-
-/// Sends the diet to the web app while Meals is on, when it changed and every 10 hours (ntfy
-/// keeps messages 12 h). Called by the iPhone thread.
-pub fn publish_diet(shared: &Shared, now: Ts) {
+/// Sends the diet and the list to the web app while Meals is on, when they changed and every 10
+/// hours (ntfy keeps messages 12 h). Without a list yet it says when the first one comes. Called
+/// by the iPhone thread, and before a push.
+pub fn publish(shared: &Shared, now: Ts) {
     if !enabled(shared) {
         return;
     }
+    let g = groceries(shared, |g| g.clone());
     let diet = shared.lock().cfg.meals.diet.clone();
-    if rt(shared).published.as_ref().is_some_and(|(d, at)| *d == diet && now - at < 10 * 3_600_000) {
-        return;
-    }
-    if crate::iphone::send(shared, &json!({ "t": "diet", "text": diet, "at": now })) == Ok(true) {
-        rt(shared).published = Some((diet, now));
+    let list = meals::for_phone(&g, &lines(shared, &g));
+    for (i, mut msg) in [json!({ "t": "diet", "text": diet }), json!({ "t": "picks", "picks": list })].into_iter().enumerate() {
+        if rt(shared).published[i].as_ref().is_some_and(|(sent, at)| *sent == msg && now - at < 10 * 3_600_000) {
+            continue;
+        }
+        let same = msg.clone();
+        msg["at"] = json!(now);
+        if msg["picks"]["at"] == json!(0) {
+            // No list: as of now, or the web app keeps the picks of an older version.
+            msg["picks"]["at"] = json!(now);
+        }
+        if crate::iphone::send(shared, &msg) == Ok(true) {
+            rt(shared).published[i] = Some((same, now));
+        }
     }
 }
 
-/// A new iPhone: it gets the diet again.
+/// A new iPhone: it gets the diet and the list again.
 pub fn forget_published(shared: &Shared) {
-    rt(shared).published = None;
+    rt(shared).published = Default::default();
 }
 
-/// What the web app sent for Meals: a pick asked for, a diet edit. Ignored while Meals is off.
+/// What the web app sent for Meals: a new list asked for, a mark, a diet edit.
+/// Ignored while Meals is off.
 pub fn from_phone(shared: &Arc<Shared>, msg: &Value) {
     if !enabled(shared) {
         return;
     }
+    let name = msg["name"].as_str().unwrap_or_default().trim();
     match msg["t"].as_str() {
-        Some("pick") => {
-            if let Some(kind) = meals::KINDS.into_iter().find(|k| msg["kind"].as_str() == Some(*k)) {
-                let _ = run_agent(shared.clone(), None, kind, true);
+        // A web app from before the shopping list asks for a meal; it gets a list too. The web app
+        // waits 10 minutes: asked while the PC was off, it isn't made hours later.
+        Some("pick") if clock::now_ts() - msg["at"].as_i64().unwrap_or(0) <= 600_000 => drop(run_agent(shared, By::Phone)),
+        Some("mark") if !name.is_empty() => {
+            if let Ok(mark) = serde_json::from_value(msg["mark"].clone()) {
+                let _ = meals_mark(shared, name, mark, msg["on"] == json!(true));
             }
         }
+        Some("another") => drop(meals_another(shared, name)),
         Some("diet") => {
             let text: String = msg["text"].as_str().unwrap_or("").chars().take(8000).collect();
-            save_cfg(shared, |m| m.diet = text);
+            save_cfg(shared, |m| {
+                m.diet = text;
+                m.normalize();
+            });
             emit(shared);
         }
         _ => {}
-    }
-}
-
-// ---- address ----
-
-/// "60.17, 24.94" as it is, anything else through OpenStreetMap's geocoder.
-pub fn geocode(address: &str) -> Result<(f64, f64, String), String> {
-    let nums: Vec<f64> = address.split([',', ' ', ';']).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
-    if nums.len() == 2 && address.chars().all(|c| c.is_ascii_digit() || " .,;-+".contains(c)) && nums[0].abs() <= 90.0 && nums[1].abs() <= 180.0 {
-        return Ok((nums[0], nums[1], address.trim().to_string()));
-    }
-    let url = reqwest::Url::parse_with_params("https://nominatim.openstreetmap.org/search", &[("q", address), ("format", "jsonv2"), ("limit", "1")]).map_err(|e| e.to_string())?;
-    let list = get_json("OpenStreetMap", http().get(url))?;
-    let first = list.get(0).ok_or(tr("meals_address_not_found"))?;
-    let num = |k: &str| first[k].as_str().and_then(|s| s.parse::<f64>().ok());
-    match (num("lat"), num("lon")) {
-        (Some(lat), Some(lon)) => Ok((lat, lon, first["display_name"].as_str().unwrap_or(address).to_string())),
-        _ => Err(tr("meals_address_not_found").to_string()),
     }
 }
 
@@ -656,46 +746,198 @@ pub fn meals_state(s: &Arc<Shared>) -> MealsView {
     view(s)
 }
 
-pub fn meals_pick_now(s: &Arc<Shared>) -> Result<(), String> {
-    run_agent(s.clone(), None, now_kind(s), false)
+pub fn meals_new_list(s: &Arc<Shared>) -> Result<(), String> {
+    run_agent(s, By::Hand)
 }
 
-/// Waits for the geocoder: never on a UI thread.
-pub fn meals_geocode(s: &Arc<Shared>, address: &str) -> Result<Value, String> {
+/// Marks a food of the list, or takes the mark off.
+pub fn meals_mark(s: &Shared, name: &str, mark: Mark, on: bool) -> Result<(), String> {
     check_on(s)?;
-    let (lat, lon, label) = geocode(address)?;
-    Ok(json!({ "lat": lat, "lon": lon, "label": label }))
+    change(s, |g| g.mark(name, mark, on))
+}
+
+/// Another product of the same store in place of this one; its title.
+pub fn meals_another(s: &Shared, name: &str) -> Result<String, String> {
+    check_on(s)?;
+    change(s, |g| g.another(name))
+}
+
+/// The Meals screen was opened: asks for the delivery times and what is closed now, unless that was
+/// minutes ago; `view` puts them on the list. They aren't saved with it: every opening would send
+/// the whole list to the iPhone again.
+pub fn meals_refresh(s: &Arc<Shared>) {
+    if !enabled(s) || groceries(s, |g| g.list.is_none()) {
+        return;
+    }
+    let s = s.clone();
+    std::thread::spawn(move || {
+        if stores(&s).is_ok() {
+            emit(&s);
+        }
+    });
 }
 
 pub fn open_url(url: &str) -> Result<(), String> {
     open_link(url)
 }
 
-/// Opens a page of a delivery service in the browser; nothing else opens from here.
+/// Opens a page of a delivery service, or the one where a service creates API keys, in the
+/// browser; nothing else opens from here.
 pub fn open_link(url: &str) -> Result<(), String> {
-    if !SERVICES.iter().any(|s| service(s.0).owns(url)) || url.contains(['"', '\'', ' ', '\n']) {
+    let known = SERVICES.iter().any(|s| service(s.0).owns(url)) || PROVIDERS.iter().any(|p| p.key_page == url && !url.is_empty());
+    if !known || url.contains(['"', '\'', ' ', '\n']) {
         return Err(tr("meals_only_delivery_service_links_open_from").to_string());
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(windows))]
-    Command::new("xdg-open").arg(url).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    crate::system::open_page(url)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::claude_flags;
+    use std::sync::Mutex;
+
+    use super::*;
+    use clockmanage_core::geo::Point;
+    use crate::{app, Host, Snapshot, TrayView, UiEvent, UpdateStatus, Updater};
+
+    fn v(slug: &str) -> Venue {
+        Venue { slug: slug.into(), name: slug.into(), km: 1.0, eta: String::new(), closed: false, votes: 0, tags: vec![], url: String::new(), currency: String::new(), image: String::new() }
+    }
+
+    /// A product; its title is its id too.
+    fn p(store: &str, title: &str) -> Product {
+        Product { id: title.into(), store: store.into(), title: title.into(), description: String::new(), price: 1, currency: String::new(), by_weight: false, available: true, image: String::new() }
+    }
+
+    struct NoWindow;
+
+    impl Host for NoWindow {
+        fn state(&self, _: &Snapshot) {}
+        fn event(&self, _: UiEvent) {}
+        fn notify(&self, _: &str, _: &str) {}
+        fn show_overlay(&self, _: &Value, _: bool) {}
+        fn hide_overlay(&self) {}
+        fn overlay_visible(&self) -> bool {
+            false
+        }
+        fn main_visible(&self) -> bool {
+            false
+        }
+        fn show_main(&self) {}
+        fn tray(&self, _: Option<&TrayView>, _: &TrayView) {}
+    }
+
+    impl Updater for NoWindow {
+        fn status(&self) -> UpdateStatus {
+            UpdateStatus::default()
+        }
+        fn check(&self, _: &Arc<Shared>, _: bool) {}
+        fn install(&self, _: &Arc<Shared>, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// The app without its windows, threads and servers. Not `crate::start`: that sets the language of
+    /// the whole process, and the other tests run in it at the same time.
+    fn app_in(dir: &std::path::Path) -> Arc<Shared> {
+        let (cfg, store) = (clockmanage_core::Config::default(), crate::store::Store::new(dir.to_path_buf()));
+        let day = app::load_today(&store, &cfg, clock::now_ts());
+        let blocker = crate::blocker::Blocker::new(dir.join("blocker.json"));
+        let (sport, coach) = (crate::sport::SportRt::load(&store), crate::coach::CoachRt::load(&store));
+        Arc::new(Shared {
+            inner: Mutex::new(app::Inner { cfg, day, force_emit: false, last_emit_sec: 0, last_access_sec: 0, last_save: 0, last_kill_note: 0, resync: false }),
+            store,
+            blocker_status: Mutex::new(blocker.status()),
+            blocker: Mutex::new(blocker),
+            mcp: Default::default(),
+            phone: Default::default(),
+            updates: Box::new(NoWindow),
+            host: Box::new(NoWindow),
+            admin: false,
+            overlay: Mutex::new(None),
+            tray: Mutex::new(None),
+            finish_token: Mutex::new(None),
+            apk_dir: None,
+            meals: Default::default(),
+            sport: Mutex::new(sport),
+            coach: Mutex::new(coach),
+            iphone: Default::default(),
+            phone_theme: Mutex::new(None),
+            demo: true,
+        })
+    }
 
     #[test]
-    fn claude_is_asked_for_sonnet_5_5_not_the_retired_one() {
-        let flags = claude_flags(r"C:\cfg.json");
-        assert!(flags.contains("--model claude-sonnet-5-5"), "{flags}");
-        assert!(!flags.contains("claude-sonnet-4-5"), "{flags}");
-        assert!(flags.contains("--setting-sources project,local"), "{flags}");
-        assert!(flags.contains(r#"--mcp-config "C:\cfg.json""#), "{flags}");
+    fn a_run_that_is_over_doesnt_replace_a_newer_list() {
+        let dir = std::env::temp_dir().join(format!("cm-late-list-{}", std::process::id()));
+        let shared = app_in(&dir);
+        save_cfg(&shared, |m| m.enabled = true);
+        shared.lock().cfg.address.at = Some(Point { lat: 50.0, lon: 14.0 });
+        shared.lock().cfg.ai = ai::Ai { agent: "custom".into(), agent_cmd: "my-agent {mcp_url}".into(), ..ai::Ai::default() };
+        {
+            // The delivery service has answered already: nobody is asked online.
+            let mut r = rt(&shared);
+            r.stores = Some((clock::now_ts(), ("wolt", 50.0, 14.0), vec![v("corner")]));
+            r.products = ["Kale", "Oats", "Tofu"].map(|food| (("corner".into(), food.into()), p("corner", food))).into();
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        shared.mcp.start(shared.clone(), true, port);
+        while !shared.mcp.status.lock().unwrap().running {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let begin = |id: u64| rt(&shared).run = Some(Run { id, day: NaiveDate::MIN, days: (NaiveDate::MIN, NaiveDate::MIN), saved: false });
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        // Sends a list of one food to an address of the MCP server; whether it was saved.
+        let save = |path: &str, food: &str| {
+            let list = json!({ "excluded": [], "stores": [], "groups": [{ "name": "Food", "why": "", "items": [{ "name": food, "store": "corner", "id": food, "why": "", "amount": 1 }] }] });
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "set_shopping_list", "arguments": list } });
+            let answer: Value = client.post(format!("http://127.0.0.1:{port}{path}")).json(&call).send().unwrap().json().unwrap();
+            answer["result"]["isError"] == json!(false)
+        };
+        let foods = || groceries(&shared, |g| g.list.iter().flat_map(GroceryList::items).map(|i| i.name.clone()).collect::<Vec<_>>());
+
+        // Each run gets an address of its own.
+        let Ok((_, Agent::Program(command))) = prepare(&shared, 1) else { panic!("no agent") };
+        assert!(format!("{command:?}").contains("/mcp/1") && std::fs::read_to_string(dir.join("mcp-set_shopping_list.json")).unwrap().contains("/mcp/1\""));
+        begin(1);
+        assert!(save("/mcp/1", "Kale") && rt(&shared).run.unwrap().saved);
+        // Its time is up, and the user has had a list made in a chat.
+        rt(&shared).run = None;
+        assert!(save("/mcp", "Oats") && !save("/mcp/1", "Kale"));
+        assert_eq!(foods(), ["Oats"]);
+        // A newer run is on.
+        begin(2);
+        assert!(!save("/mcp/1", "Kale") && !rt(&shared).run.unwrap().saved);
+        assert!(save("/mcp/2", "Tofu") && !save("/mcp/1", "Kale"));
+        assert_eq!(foods(), ["Tofu"]);
+        // An agent that was set up by hand comes to the common address: what it sends is the run's.
+        begin(3);
+        assert!(save("/mcp", "Kale") && rt(&shared).run.unwrap().saved);
+        shared.mcp.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wide_search_shows_the_best_stores_first() {
+        let (a, b) = (v("albert"), v("branch"));
+        let found = vec![p("kiosk", "Blueberry vape"), p("branch", "Borůvky 125 g"), p("albert", "Borůvky 125 g"), p("albert", "Borůvky 250 g"), p("albert", "Borůvky mražené")];
+        let few = a_few_of_each(found, &[&a, &b]);
+        assert_eq!(few.iter().map(|p| (p.store.as_str(), p.title.as_str())).collect::<Vec<_>>(), [("albert", "Borůvky 125 g"), ("albert", "Borůvky 250 g"), ("kiosk", "Blueberry vape")]);
+    }
+
+    #[test]
+    fn only_the_country_of_the_address_goes_out() {
+        let mut answer = json!({ "diet": "fish", "address": "Hlavní 5" });
+        hide_home(&mut answer, "Česko");
+        assert_eq!(answer, json!({ "diet": "fish", "address": "Česko" }));
+        // The list of stores and a search in them come with the near ones first.
+        let store = |slug: &str, votes: i64| json!({ "slug": slug, "km": 0.4, "votes": votes });
+        let mut stores = json!({ "stores": [store("near", 0), store("b", 0), store("a", 7), store("known", 90)] });
+        let mut search = json!({ "query": "ryba", "stores": { "a": { "km": 0.4, "eta": "20-30" } }, "items": [{ "id": "1", "store": "near" }, { "id": "3", "store": "a" }, { "id": "2", "store": "a" }] });
+        for answer in [&mut stores, &mut search] {
+            hide_home(answer, "Česko");
+        }
+        assert_eq!(stores, json!({ "stores": [{ "slug": "known", "votes": 90 }, { "slug": "a", "votes": 7 }, { "slug": "b", "votes": 0 }, { "slug": "near", "votes": 0 }] }));
+        assert_eq!(search, json!({ "query": "ryba", "stores": { "a": { "eta": "20-30" } }, "items": [{ "id": "3", "store": "a" }, { "id": "2", "store": "a" }, { "id": "1", "store": "near" }] }));
     }
 }

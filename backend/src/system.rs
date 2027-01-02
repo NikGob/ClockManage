@@ -183,6 +183,18 @@ pub fn idle_ms() -> Option<u64> {
     None
 }
 
+/// Opens a web page in the browser.
+pub fn open_page(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(url).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn open_path(path: &Path) {
     #[cfg(windows)]
     {

@@ -1,6 +1,6 @@
 import { call, esc } from '../api.js';
 import { icon, CHECK } from '../icons.js';
-import { run, snack, hm, tsHm } from '../ui.js';
+import { run, snack, menu, hm, WEEKDAYS, WEEKDAYS_FULL } from '../ui.js';
 import { tr, LOCALE, dec } from '../i18n.js';
 
 /** Ready diets: [id, name, text], built at render time so the texts are in the current language. */
@@ -10,10 +10,6 @@ function presets() {
     ['protein', tr('meals_brain_protein'), tr('meals_goal_plenty_of_protein_for')],
     ['light', tr('meals_brain_light'), tr('meals_goal_lose_weight_slowly_while')],
   ];
-}
-
-function kindName(kind) {
-  return { breakfast: tr('meals_breakfast'), lunch: tr('meals_lunch'), dinner: tr('meals_dinner') }[kind] || tr('meals_food_picks');
 }
 
 /** A price in minor units of its currency (ISO 4217: cents, kopecks; yen have none) for any
@@ -32,229 +28,419 @@ function money(minor, currency) {
   return plain();
 }
 
-const STEP_KM = { min: 0.5, max: 15, step: 0.5 };
-const STEP_LEAD = { min: 5, max: 180, step: 5 };
+/** One food can be written two ways: "Greek yogurt" and "greek-yogurt", «Свёкла» and «свекла». */
+const plainName = (name) => name.toLowerCase().replaceAll('ё', 'е').replace(/[^\p{L}\p{N}]/gu, '');
+const has = (foods, name) => foods.some((f) => plainName(f) === plainName(name));
+
+/** The no-break space keeps a dot off the start of a line. */
+const facts = (...parts) => parts.filter(Boolean).join('\u00a0· ');
+const priceOf = ({ price, currency, by_weight }) => (by_weight ? tr('meals_per_kg', { price: money(price, currency) }) : money(price, currency));
+const timeOf = ({ closed, eta }) => (closed ? tr('meals_closed_now') : eta ? tr('meals_eta_min', { eta: eta.replace('-', '–') }) : '');
+/** For sorting: the soonest first, then the ones without a time, then the closed ones. */
+const wait = ({ closed, eta }) => (closed ? 1e6 : 0) + (parseInt(eta, 10) || 1e5);
+
+const nameOf = ({ name, amount }) => `${esc(name)}${amount > 1 ? ` <span class="times">×${amount}</span>` : ''}`;
+const shot = ({ pack, season }) => `<span class="shot">${pack.image ? `<img src="${esc(pack.image)}" alt="" loading="lazy">` : ''}${season ? icon('eco') : ''}</span>`;
+const picOf = ({ image }) => (image ? `<img class="pic" src="${esc(image)}" alt="" loading="lazy">` : `<span class="pic">${icon('cart')}</span>`);
+const storeName = ({ name, to_try }) => `<b><span>${esc(name)}</span>${to_try ? `<span class="tag">${tr('meals_to_try')}</span>` : ''}</b>`;
+const openStore = ({ name, url }, look) => `<button class="btn ${look} interactive" data-open="${esc(url)}" aria-label="${tr('meals_open_store')}: ${esc(name)}">${icon('open')}${tr('meals_open_store')}</button>`;
+
+/** A selector that finds "the same" control after a redraw. */
+const keyOf = (el) => (el.id ? `#${el.id}` : [...el.attributes].filter((a) => a.name.startsWith('data-'))
+  .map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join(''));
+
+/** Gives `el` the children of `next` and touches only what differs: a field being typed in, a
+ *  loaded photo and a focused button stay the same elements through a redraw. */
+function patch(el, next) {
+  const now = [...el.childNodes];
+  const want = [...next.childNodes];
+  want.forEach((b, i) => {
+    const a = now[i];
+    if (!a) el.append(b);
+    else if (a.nodeName !== b.nodeName || a.id !== b.id) a.replaceWith(b);
+    else if (a.nodeType === Node.TEXT_NODE) { if (a.data !== b.data) a.data = b.data; }
+    else {
+      // `style` is the user's: the height they gave the diet.
+      for (const { name } of [...a.attributes]) if (name !== 'style' && !b.hasAttribute(name)) a.removeAttribute(name);
+      for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+      patch(a, b);
+    }
+  });
+  now.slice(want.length).forEach((a) => a.remove());
+}
+
+/** What is typed and not saved yet, by the field's id, and the AI service just picked (`provider`):
+ *  an unsaved diet waits here while another screen shows. */
+const typed = {};
 
 export function mountMeals(root, ctx) {
   let cfg = null;
   let st = null;
-  let tz = 0;
-  let draft = null;
-  let tab = null;
-  try { tab = localStorage.getItem('meals-tab'); } catch { /* storage may be unavailable */ }
+  let tab = 'stores';
+  let opened = null; // the store whose details show
+  let details = false; // what the agent printed before it failed shows
+  let asking = false;
+  let menuOpen = false;
 
-  root.innerHTML = `<div class="readable" id="meals"></div>`;
+  root.innerHTML = `<div id="meals"></div>`;
   const box = root.querySelector('#meals');
-  ctx.setActions(`<button class="btn tonal interactive" data-top="pick">${icon('restaurant')}${tr('meals_pick_now')}</button>`);
-  ctx.onAction = async (e) => {
-    const b = e.target.closest('[data-top="pick"]');
-    if (b) await run(() => call('meals_pick_now'), b);
-  };
+  ctx.setActions(`<button class="btn tonal interactive" data-top="new-list" disabled>${icon('cart')}${tr('meals_new_list')}</button>`);
+  const newBtn = document.querySelector('[data-top="new-list"]');
+  ctx.onAction = (e) => { if (e.target.closest('[data-top="new-list"]')) newList(); };
 
-  const ready = () => cfg.meals.diet.trim() && cfg.meals.lat != null && cfg.meals.lon != null;
+  const ready = () => !!cfg.address.at;
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const unsavedDiet = () => typed.diet != null && typed.diet !== cfg.meals.diet;
 
-  function picksTab() {
-    const p = st.picks;
-    const status = st.running
-      ? `<div class="setting"><span class="badge">${icon('restaurant')}</span><div class="grow"><div class="d">${tr('meals_the_agent_is_picking_food')}</div></div></div>`
-      : st.error ? `<div class="setting"><span class="badge">${icon('warning')}</span><div class="grow"><div class="d">${esc(st.error)}</div></div></div>` : '';
-    if (!p || !p.venues?.length) {
-      const hint = ready() ? tr('meals_no_picks_yet_before_each_meal') : tr('meals_set_the_address_first');
-      return `<section class="section">
-        <div class="surface">${status}<div class="setting"><div class="grow"><div class="d">${hint}</div></div>
-          ${ready() ? '' : `<button class="btn tonal interactive" data-tab="settings">${icon('settings')}${tr('main_settings')}</button>`}</div></div></section>`;
+  /** The agent is at work, or its last run failed. */
+  function statusCard() {
+    if (st.running) {
+      return `<div class="surface"><div class="setting"><span class="badge spin">${icon('refresh')}</span>
+        <div class="grow"><div class="t">${tr('meals_the_agent_is_making_a_new_list')}</div><div class="d">${tr('meals_usually_2_4_minutes_10_at')}</div></div></div></div>`;
     }
-    const service = p.service || st.service;
-    const title = p.meal ? tr('meals_kind_at', { kind: kindName(p.kind), time: p.meal }) : kindName(p.kind);
-    const card = (v) => `<div class="surface meal-venue">
-        <div class="setting">${v.image ? `<img class="venue-pic" src="${esc(v.image)}" alt="" loading="lazy">` : `<span class="badge">${icon(v.store ? 'cart' : 'restaurant')}</span>`}
-          <div class="grow"><div class="t">${esc(v.name)}</div><div class="d">${tr('meals_km_min', { km: dec(v.km), eta: esc(v.eta) })}</div></div>
-          <button class="btn tonal interactive" data-open="${esc(v.url)}">${icon('open')}${esc(tr('meals_open_in_service', { service }))}</button></div>
-        ${v.dishes.map((d) => `<button class="setting dish interactive" data-open="${esc(d.url)}" data-tip="${esc(tr('meals_opens_the_dish_on_service', { service }))}">
-          ${d.image ? `<img class="dish-pic" src="${esc(d.image)}" alt="" loading="lazy">` : ''}<div class="grow"><div class="t">${esc(d.name)}</div>${d.why ? `<div class="d">${esc(d.why)}</div>` : ''}</div><span class="tnum">${esc(money(d.price, d.currency))}</span></button>`).join('')}
-        ${v.dishes.length > 1 ? `<div class="setting meal-total"><div class="grow d">${tr('meals_total')}</div><span class="tnum">${esc(money(v.dishes.reduce((n, d) => n + d.price, 0), v.dishes[0].currency))}</span></div>` : ''}
-      </div>`;
-    const food = p.venues.filter((v) => !v.store).map(card).join('');
-    const shops = p.venues.filter((v) => v.store).map(card).join('');
-    return `<section class="section"><h2>${esc(title)}</h2>
-      <p class="section-d">${esc(tr('meals_picked_at_tap_a_dish', { time: tsHm(p.at, tz), service }))}</p>
-      ${status ? `<div class="surface">${status}</div>` : ''}
-      ${food ? `<h3 class="meal-sub">${icon('restaurant')}${tr('meals_restaurants')}</h3>${food}` : ''}
-      ${shops ? `<h3 class="meal-sub">${icon('cart')}${tr('meals_from_stores')}</h3>${shops}` : ''}</section>`;
+    const f = st.failed;
+    return `<div class="surface"><div class="setting fold"><span class="badge">${icon('warning')}</span>
+        <div class="grow"><div class="t">${esc(st.lines.failed)}</div><div class="d">${esc(f.text)}</div></div>
+        <div class="hstack">${f.details ? `<button class="btn text interactive" id="details" aria-expanded="${details}">${tr('meals_details')}</button>` : ''}
+          <button class="btn tonal interactive" id="again">${icon('refresh')}${tr('meals_try_again')}</button></div></div>
+      ${details && f.details ? `<div class="setting col"><pre class="code">${esc(f.details)}</pre></div>` : ''}</div>`;
   }
 
-  /** − value + like the steppers in Settings. */
-  function stepper(id, value, { min, max, step }, unit, label) {
-    return `<div class="num-step" role="group" aria-label="${esc(label)}">
-      <button class="icon-btn interactive" data-step="${id}" data-d="-1" aria-label="${tr('settings_less')}" ${value - step < min ? 'disabled' : ''}>${icon('remove')}</button>
-      <span class="v tnum">${dec(value)}<small> ${unit}</small></span>
-      <button class="icon-btn interactive" data-step="${id}" data-d="1" aria-label="${tr('settings_more')}" ${value + step > max ? 'disabled' : ''}>${icon('add')}</button>
-    </div>`;
+  function listTab() {
+    const { list, lines, running, failed } = st;
+    const hint = ready() ? lines.note : tr('address_add_your_address_first');
+    // Without a list the hint may be the very reason the last run failed: it is said once.
+    const status = `<div class="run-status" role="status">${running || (failed && (list || failed.text !== hint)) ? statusCard() : ''}</div>`;
+    if (!list) {
+      return status + (running ? '' : `<div class="surface"><div class="setting fold"><div class="grow"><div class="d">${esc(hint)}</div></div>
+        ${ready() ? '' : `<button class="btn tonal interactive" id="address-open">${icon('settings')}${tr('main_settings')}</button>`}</div></div>`);
+    }
+    return `${status}<div class="groceries">${tab === 'foods' ? byFood() : byStore()}${lines.skipped ? `<p class="last">${esc(lines.skipped)}</p>` : ''}</div>`;
+  }
+
+  /** The stores come in the order they are shown in: the main one, the special shops, the others. */
+  function byStore() {
+    const [main, ...others] = st.list.stores;
+    const open = st.list.stores.find((store) => store.slug === opened);
+    const card = (store) => (store === open ? openedStore(store) : store === main ? mainStore(store, !open) : storeRow(store));
+    const part = (title, about, stores) => (stores.length ? `<section><h3 class="why"><b>${title}</b> · ${about}</h3>
+      <div class="surface">${stores.map(card).join('')}</div></section>` : '');
+    return (st.covers_diet ? part(tr('meals_all_in_one_order'), tr('meals_covers_the_whole_diet'), [main])
+      : part(tr('meals_the_main_store'), tr('meals_most_of_the_diet_in_one'), main ? [main] : []))
+      + part(tr('meals_special_shops'), tr('meals_for_a_change_soonest_first'), others.filter((store) => store.special))
+      + part(tr('meals_everyday_stores'), tr('meals_a_small_order_soonest_first'), others.filter((store) => !store.special));
+  }
+
+  /** The same products by what the diet asks for. */
+  function byFood() {
+    const stores = [...st.list.stores].sort((a, b) => wait(a) - wait(b));
+    return st.list.groups.map((group) => {
+      const foods = stores.flatMap((store) => store.items.filter((item) => item.group === group.name)
+        .map((item) => product(item, 'food', `<span><b>${nameOf(item)}</b><small>${esc(store.name)}</small><small class="tnum">${esc(timeOf(store))}</small></span>`)));
+      return foods.length ? `<section class="kinds"><div><h3>${esc(group.name)}</h3><p>${esc(group.why)}</p></div>
+        <div class="surface"><div class="foods">${foods.join('')}</div></div></section>` : '';
+    }).join('');
+  }
+
+  /** Why a food is on the list: one without words of its own is there for what its group is there for. */
+  const whyOf = ({ why, group }) => why || st.list.groups.find((g) => g.name === group)?.why || '';
+
+  /** A photo and a name; a press opens the product where it is sold. A tile has no name in a narrow window: its hint does. */
+  const product = (item, cls, text = `<span class="name">${nameOf(item)}</span>`) => `<button class="${cls} interactive${has(st.have, item.name) ? ' have' : ''}" data-open="${esc(item.pack.url)}"
+      data-tip="${esc(`${cls === 'tile' ? item.name : ''}\n${whyOf(item)}\n${facts(item.pack.title, priceOf(item.pack), item.season && tr('meals_in_season'))}`.trim())}">${shot(item)}${text}</button>`;
+
+  /** The store itself: a press shows its details in place. The photo and the words are for narrow windows. */
+  const who = (store) => `<button class="who interactive" data-pick="${esc(store.slug)}" aria-expanded="false">${picOf(store)}${storeName(store)}
+      <span class="tnum">${esc(timeOf(store))}<span class="kind">${timeOf(store) && store.kind ? ' · ' : ''}${esc(store.kind)}</span></span>${words(store)}</button>`;
+  const words = (store) => `<span class="words">${store.items.map(nameOf).join(', ')}</span>`;
+  /** Beside a store's own button the chevron is for the mouse; alone it is also the keyboard's stop. */
+  const chevron = (store, open) => `<button class="icon-btn interactive${open ? ' up' : ''}" data-pick="${esc(store.slug)}" ${open ? 'aria-expanded="true"' : 'tabindex="-1"'} aria-label="${esc(tr('meals_details_store', { store: store.name }))}">${icon('expand_more')}</button>`;
+  const cardOf = (store, cls) => `data-store="${esc(store.slug)}" class="${cls}${store.closed ? ' closed' : ''}"`;
+
+  const mainStore = (store, bright) => `<div ${cardOf(store, 'whole')}>${who(store)}<div class="do">${openStore(store, bright ? 'filled' : 'tonal')}${chevron(store)}</div>
+      <div class="tiles">${store.items.map((item) => product(item, 'tile')).join('')}</div>${words(store)}</div>`;
+
+  const storeRow = (store) => `<div ${cardOf(store, 'line')}>${who(store)}<div class="foods">${store.items.map((item) => product(item, 'food')).join('')}</div>${chevron(store)}</div>`;
+
+  function openedStore(store) {
+    const km = tr('meals_km_away', { km: dec(Math.round(store.km * 10) / 10) }).replace(' ', '\u00a0');
+    return `<div ${cardOf(store, 'opened')}><div class="shead">${picOf(store)}<div class="who">${storeName(store)}<span class="tnum">${esc(facts(timeOf(store), km, store.kind))}</span></div>
+        ${openStore(store, 'filled')}${chevron(store, true)}</div>${store.items.map(productLine).join('')}</div>`;
+  }
+
+  function productLine(item) {
+    const { name, group, amount, season, pack } = item;
+    const have = has(st.have, name);
+    const tag = have ? tr('meals_at_home') : has(st.pins, name) ? tr('meals_every_list') : season ? tr('meals_in_season') : '';
+    return `<div class="product${have ? ' have' : ''}">
+        <button class="interactive" data-open="${esc(pack.url)}">${shot(item)}
+          <span class="txt"><span class="nm"><b>${esc(name)}</b>${tag ? `<span class="tag">${tag}</span>` : ''}</span><span class="reason">${esc(whyOf(item))}</span><span>${esc(facts(plainName(group) !== plainName(name) && group, pack.title, priceOf(pack)))}</span></span><span class="tnum">${amount > 1 ? `×${amount}` : ''}</span></button>
+        <button class="icon-btn sm interactive" data-more="${esc(name)}" aria-label="${tr('today_more')}: ${esc(name)}">${icon('more_horiz')}</button></div>`;
   }
 
   function settingsTab() {
     const m = cfg.meals;
-    const diet = draft ?? m.diet;
-    const where = m.lat != null && m.lon != null ? tr('meals_location_lat_lon', { lat: dec(m.lat.toFixed(4)), lon: dec(m.lon.toFixed(4)) }) : tr('meals_no_address_yet');
-    const times = m.times.map((t) => `<span class="time-chip tnum">${hm(t)}<button class="icon-btn interactive" data-untime="${t}" aria-label="${esc(tr('meals_remove_time', { time: hm(t) }))}">${icon('close')}</button></span>`).join('');
+    const diet = typed.diet ?? m.diet;
+    const foods = (title, about, names, mark) => `<div class="setting col">${heading(title, about)}
+            ${names.length ? `<div class="chips">${names.map((f) => `<span class="chip input removable">${esc(f)}<button class="x interactive" data-unmark="${mark}" data-food="${esc(f)}" aria-label="${tr('blocking_remove')} ${esc(f)}">${icon('close')}</button></span>`).join('')}</div>` : ''}</div>`;
     return `
       <section class="section">
-        <h2>${tr('meals_diet')}</h2>
-        <p class="section-d">${tr('meals_in_your_own_words_rules_banned')}</p>
+        <h2>${tr('meals_shopping_list')}</h2>
+        <p class="section-d">${tr('meals_the_agent_picks_what_your_diet')}</p>
         <div class="surface">
-          <div class="setting col"><div class="hstack wrap"><span class="d">${tr('meals_ready_diets')}</span>${presets().map(([id, name, text]) => `<button class="chip interactive" data-preset="${id}" aria-pressed="${diet === text}">${esc(name)}</button>`).join('')}</div>
-            <div class="field"><textarea id="diet" rows="8" spellcheck="false" aria-label="${tr('meals_diet')}">${esc(diet)}</textarea></div>
-            ${draft !== null && draft !== m.diet ? `<div class="hstack"><button class="btn tonal interactive" id="diet-save">${icon('check')}${tr('meals_save_the_diet')}</button><button class="btn text interactive" id="diet-undo">${tr('ui_cancel')}</button></div>` : ''}</div>
+          <div class="setting fold"><div class="grow"><div class="t">${tr('meals_comes_on')}</div></div>
+            <div class="chips" role="group" aria-label="${tr('meals_comes_on')}">${m.list_days.map((on, i) => `<button class="chip interactive" data-day="${i}" aria-pressed="${on}" aria-label="${WEEKDAYS_FULL[i]}">${on ? CHECK : ''}${WEEKDAYS[i]}</button>`).join('')}</div></div>
+          <div class="setting fold"><div class="grow"><div class="t">${tr('meals_when')}</div><div class="d">${tr('meals_when_the_study_day_closes_on')}</div></div>
+            <div class="field"><input type="time" id="list-time" aria-label="${tr('meals_when')}"></div></div>
+          ${foods(tr('meals_on_every_list'), tr('meals_they_stay_from_list_to'), st.pins, 'pin')}
+          ${foods(tr('meals_not_for_me'), tr('meals_never_offered_again'), st.never, 'never')}
         </div>
       </section>
       <section class="section">
         <h2>${tr('meals_delivery')}</h2>
         <div class="surface">
-          <div class="setting"><div class="grow"><div class="t">${tr('meals_delivery_service')}</div></div>
-            <div class="segmented" role="group">${st.services.map(([id, name]) => `<button class="interactive" data-service="${id}" aria-pressed="${m.service === id}">${CHECK}${esc(name)}</button>`).join('')}</div></div>
-          <div class="setting col"><div class="t">${tr('meals_address')}</div>
-            <div class="hstack"><div class="field grow"><input id="addr" value="${esc(m.address)}" placeholder="${tr('meals_street_house_city')}" aria-label="${tr('meals_address')}"></div>
-              <button class="btn tonal interactive" id="addr-find">${icon('search')}${tr('meals_find')}</button></div>
-            <div class="d hstack">${icon('pin')}<span>${esc(where)}</span></div></div>
-          <div class="setting"><div class="grow"><div class="t">${tr('meals_not_farther_than')}</div><div class="d">${tr('meals_restaurants_farther_away_are_never_offered')}</div></div>
-            ${stepper('max_km', m.max_km, STEP_KM, tr('meals_km'), tr('meals_not_farther_than'))}</div>
+          ${st.services.length > 1 ? `<div class="setting fold"><div class="grow"><div class="t">${tr('meals_delivery_service')}</div></div>
+            <div class="segmented" role="group">${st.services.map(([id, name]) => `<button class="interactive" data-service="${id}" aria-pressed="${m.service === id}">${CHECK}${esc(name)}</button>`).join('')}</div></div>` : ''}
+          <div class="setting fold">${heading(tr('settings_address'), ready() ? esc(cfg.address.place) : tr('address_add_your_address_first'))}
+            <button class="btn tonal interactive" id="address-open">${icon('settings')}${ready() ? tr('today_change') : tr('main_settings')}</button></div>
         </div>
       </section>
       <section class="section">
-        <h2>${tr('meals_meal_times')}</h2>
+        <h2>${tr('meals_diet')}</h2>
+        <p class="section-d">${tr('meals_in_your_own_words_rules_banned')}</p>
         <div class="surface">
-          <div class="setting col"><div class="hstack wrap">${times || `<span class="d">${tr('meals_no_meal_times_the_agent_picks')}</span>`}</div>
-            <div class="hstack"><div class="field"><input id="time-new" type="time" aria-label="${tr('meals_add_a_time')}"></div>
-              <button class="btn text interactive" id="time-add">${icon('add')}${tr('meals_add_a_time')}</button></div></div>
-          <div class="setting"><div class="grow"><div class="t">${tr('meals_pick_ahead')}</div><div class="d">${tr('meals_how_long_before_a_meal_the')}</div></div>
-            ${stepper('lead_min', m.lead_min, STEP_LEAD, tr('overlay_min'), tr('meals_pick_ahead'))}</div>
+          <div class="setting col"><div class="hstack"><span class="d">${tr('meals_ready_diets')}</span>${presets().map(([id, name, text]) => `<button class="chip interactive" data-preset="${id}" aria-pressed="${diet === text}">${esc(name)}</button>`).join('')}</div>
+            <div class="field"><textarea id="diet" rows="8" spellcheck="false" aria-label="${tr('meals_diet')}"></textarea></div>
+            ${unsavedDiet() ? `<div class="hstack"><button class="btn tonal interactive" id="diet-save">${icon('check')}${tr('meals_save_the_diet')}</button><button class="btn text interactive" id="diet-undo">${tr('ui_cancel')}</button></div>` : ''}</div>
         </div>
       </section>
       <section class="section">
         <h2>${tr('meals_iphone')}</h2>
         <div class="surface">
           <div class="setting"><span class="badge">${icon('phone')}</span>
-            <div class="grow"><div class="t">${st.paired ? tr('meals_iphone_connected') : tr('meals_no_iphone_yet')}</div><div class="d">${tr('meals_picks_also_come_as_notifications_to')}</div></div></div>
+            <div class="grow"><div class="t">${st.paired ? tr('meals_iphone_connected') : tr('meals_no_iphone_yet')}</div><div class="d">${tr('meals_new_lists_also_come_as')}</div></div></div>
         </div>
       </section>
       <section class="section">
-        <h2>${tr('meals_agent')}</h2>
-        <p class="section-d">${tr('meals_before_each_meal_clockmanage_asks_this')}</p>
+        <h2>${tr('settings_ai')}</h2>
         <div class="surface">
-          <div class="setting"><div class="grow"><div class="t">${tr('meals_who_picks')}</div></div>
-            <div class="segmented" role="group">${[['claude', tr('meals_claude_code')], ['custom', tr('meals_custom_command')]].map(([v, l]) =>
-              `<button class="interactive" data-agent="${v}" aria-pressed="${m.agent === v}">${CHECK}${l}</button>`).join('')}</div></div>
-          ${m.agent === 'custom'
-            ? `<div class="setting col"><div class="field"><input id="agent" class="mono" value="${esc(m.agent_cmd)}" spellcheck="false" placeholder="codex exec --skip-git-repo-check -" aria-label="${tr('meals_custom_command')}"></div>
-                <div class="d">${tr('meals_the_task_comes_on_stdin', { url: '<code>{mcp_url}</code>', config: '<code>{mcp_config}</code>' })}</div></div>`
-            : `<div class="setting"><span class="badge">${icon(st.claude ? 'check' : 'warning')}</span><div class="grow"><div class="d">${st.claude
-              ? tr('meals_found_it_runs_on_its_own', { path: `<code>${esc(st.claude)}</code>` })
-              : tr('meals_claude_code_isnt_found_install_it')}</div></div></div>`}
+          <div class="setting fold">${heading(tr('meals_who_makes_the_list'), { api: tr('meals_api_key'), custom: tr('meals_custom_command') }[cfg.ai.agent] || tr('meals_claude_code'))}
+            <button class="btn tonal interactive" id="ai-open">${icon('settings')}${tr('settings_ai_settings')}</button></div>
         </div>
       </section>`;
   }
 
-  function render() {
-    if (!cfg || !st) return;
-    // Until the address and the diet are set there is nothing to pick: open on Settings.
-    const shown = tab || (ready() ? 'picks' : 'settings');
-    const open = box.querySelector('details.more')?.open;
-    box.innerHTML = `
-      <div class="plan-tabs"><div class="segmented" role="tablist">
-        ${[['picks', tr('meals_picks')], ['settings', tr('main_settings')]].map(([id, l]) =>
-          `<button class="interactive" data-tab="${id}" role="tab" aria-selected="${shown === id}" aria-pressed="${shown === id}">${CHECK}${l}</button>`).join('')}
-      </div></div>
-      ${shown === 'picks' ? picksTab() : settingsTab()}`;
-    if (open) box.querySelector('details.more')?.setAttribute('open', '');
-  }
+  const heading = (title, about) => `<div class="grow"><div class="t">${title}</div><div class="d">${about}</div></div>`;
 
-  let queue = Promise.resolve();
-  function save(mut, okText) {
-    const job = queue.then(async () => {
-      const next = structuredClone(cfg);
-      mut(next.meals);
-      const saved = await run(() => call('save_config', { cfg: next }));
-      if (saved) { cfg = saved; if (okText) snack(okText); }
-      render();
-      return !!saved;
+  /** The store `stays` keeps its place on the screen, whatever changes above it. */
+  function render(stays = opened) {
+    // A row stays where its open menu hangs: what changed meanwhile shows when the menu closes.
+    if (!cfg || !st || menuOpen) return;
+    newBtn.disabled = asking || st.running;
+    const next = document.createElement('template');
+    const settings = tab === 'settings';
+    next.innerHTML = `<div class="meals-top"><div class="segmented" role="tablist">
+        ${[['stores', tr('meals_stores')], ['foods', tr('meals_foods')], ['settings', tr('main_settings')]].map(([id, l]) =>
+          `<button class="interactive" data-tab="${id}" role="tab" aria-selected="${tab === id}" aria-pressed="${tab === id}">${CHECK}${l}</button>`).join('')}
+      </div>${st.list && !settings ? `<div><h2>${esc(st.lines.title)}</h2><p>${esc(st.lines.note)}</p></div>` : ''}</div>
+      <div id="meals-${tab}" role="tabpanel"${settings ? ' class="readable"' : ''}>${settings ? settingsTab() : listTab()}</div>`;
+    const dots = () => [...box.querySelectorAll('[data-more]')];
+    const focused = document.activeElement;
+    const key = box.contains(focused) && keyOf(focused);
+    const at = dots().indexOf(focused);
+    const card = () => box.querySelector(`[data-store="${CSS.escape(stays || '')}"]`)?.getBoundingClientRect().top;
+    const top = card();
+    patch(box, next.content);
+    root.scrollTop += card() - top || 0;
+    // At an end of the list there is nothing to scroll: it glides to its place instead of jumping.
+    const left = top - card();
+    if (Math.abs(left) > 1 && !calm()) box.animate([{ transform: `translateY(${left}px)` }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2, 0, 0, 1)' });
+    const m = cfg.meals;
+    const saved = { diet: m.diet, 'list-time': hm(m.list_min) };
+    box.querySelectorAll('input, textarea').forEach((el) => {
+      const text = typed[el.id] ?? saved[el.id] ?? '';
+      if (el.value !== text) el.value = text;
     });
-    queue = job.catch(() => {});
-    return job;
+    // The focus follows its product; one that is gone leaves it to the next.
+    if (key && !document.activeElement.matches(key)) (box.querySelector(key) || dots()[Math.min(at, dots().length - 1)])?.focus({ preventScroll: true });
   }
 
-  box.addEventListener('input', (e) => {
-    if (e.target.id !== 'diet') return;
-    const was = draft !== null && draft !== cfg.meals.diet;
-    draft = e.target.value;
-    // The Save button comes and goes with a change; the text field keeps its focus and caret.
-    if (was !== (draft !== cfg.meals.diet)) {
-      const { selectionStart: a, selectionEnd: b } = e.target;
+  function go(to) {
+    tab = to;
+    opened = null;
+    render();
+    root.scrollTop = 0;
+  }
+
+  /** Shows a store's details in place of its row, or puts the row back. */
+  function toggle(slug) {
+    opened = opened === slug ? null : slug;
+    render(slug);
+    const card = box.querySelector(`[data-store="${CSS.escape(slug)}"]`);
+    card.querySelector('[data-pick]').focus({ preventScroll: true });
+    // What doesn't fit below slides in.
+    if (!box.getAnimations().length) card.scrollIntoView({ block: 'nearest', behavior: calm() ? 'auto' : 'smooth' });
+  }
+
+  function onKey(e) {
+    if (!box.isConnected) document.removeEventListener('keydown', onKey);
+    // An open menu or dialog closes first.
+    else if (e.key === 'Escape' && !e.defaultPrevented && !e.target.closest('dialog') && box.querySelector('.opened')) toggle(opened);
+  }
+  document.addEventListener('keydown', onKey);
+
+  /** One at a time: a save goes on top of the one before, and no older config comes after it. */
+  let queue = Promise.resolve();
+  const inTurn = (job) => { queue = queue.then(job).catch(console.warn); };
+
+  /** Saves what is typed into the field `id`; typed on since, the field keeps the newer text. */
+  function save(mut, okText, id) {
+    const text = typed[id];
+    inTurn(async () => {
+      const saved = await run(async () => {
+        // The newest: the snackbar can save the diet when this screen is gone and `cfg` is old.
+        const next = await call('get_config');
+        mut(next.meals);
+        return call('save_config', { cfg: next });
+      });
+      if (saved) {
+        cfg = saved;
+        if (typed[id] === text) delete typed[id];
+        if (okText) snack(okText);
+      }
       render();
-      const t = box.querySelector('#diet');
-      t.focus();
-      t.setSelectionRange(a, b);
+    });
+  }
+
+  function saveDiet() {
+    const text = typed.diet;
+    if (text != null) save((m) => { m.diet = text.trim(); }, tr('meals_the_diet_was_updated'), 'diet');
+  }
+
+  async function newList() {
+    if (asking || st.running) return;
+    // The agent reads the saved diet: a list by another one than on the screen would be a surprise.
+    if (unsavedDiet()) {
+      snack(tr('meals_the_diet_has_changes_that'), 10000, { label: tr('meals_save_the_diet'), run: saveDiet });
+      return;
     }
+    asking = true;
+    details = false;
+    if (ready()) go(tab === 'foods' ? tab : 'stores');
+    else render();
+    await run(() => call('meals_new_list'));
+    asking = false;
+    refresh();
+  }
+
+  /** The time saves when the field is left or on Enter: Chromium reports one after every typed digit. */
+  function commit({ id, value }) {
+    if (id !== 'list-time' || !(id in typed)) return;
+    const [h, min] = value.split(':').map(Number);
+    if (value) save((m) => { m.list_min = h * 60 + min; }, '', id);
+    else { delete typed[id]; render(); }
+  }
+
+  /** The ⋯ menu of a product: what the next lists do with this food, and its name to copy. */
+  async function more(b, name) {
+    const item = st.list.stores.flatMap((s) => s.items).find((i) => i.name === name);
+    const have = has(st.have, name);
+    const pinned = has(st.pins, name);
+    menuOpen = true;
+    const picked = await menu(b, [
+      { value: 'have', label: tr('meals_i_have_it'), sub: tr('meals_skip_it_on_the_next_list'), icon: icon('home'), selected: have },
+      { value: 'pin', label: tr('meals_on_every_list'), sub: tr('meals_keep_it_from_list_to'), icon: icon('push_pin'), selected: pinned },
+      { value: 'never', label: tr('meals_not_for_me'), sub: tr('meals_never_offer_it_again'), icon: icon('block') },
+      { value: 'another', label: tr('meals_find_another_in_this_store'), sub: item.others.length ? '' : tr('meals_nothing_like_it_here'), icon: icon('search'), disabled: !item.others.length },
+      '-',
+      { value: 'copy', label: tr('meals_copy_name'), icon: icon('copy') },
+    ]);
+    menuOpen = false;
+    b.focus({ preventScroll: true });
+    render();
+    const mark = (kind, on) => call('meals_mark', { name, mark: kind, on });
+    if (picked === 'have') run(() => mark('have', !have));
+    else if (picked === 'pin') run(() => mark('pin', !pinned));
+    else if (picked === 'never') {
+      run(async () => {
+        await mark('never', true);
+        snack(tr('meals_wont_be_offered_again', { name }), 10000, { label: tr('blocking_undo'), run: () => run(async () => {
+          await mark('never', false);
+          // "Not for me" ended the other marks: they come back with it.
+          if (have) await mark('have', true);
+          if (pinned) await mark('pin', true);
+          snack(tr('meals_is_back_on_the_list', { name }));
+        }) });
+      });
+    } else if (picked === 'another') {
+      const title = await run(() => call('meals_another', { name }));
+      if (title) snack(tr('meals_swapped_for', { title }));
+    } else if (picked === 'copy') {
+      try { await navigator.clipboard.writeText(name); snack(tr('meals_copied', { name })); } catch { snack(tr('log_couldnt_copy')); }
+    }
+  }
+
+  // A photo that didn't load gives way to an empty one: its plain square, no broken-picture sign.
+  box.addEventListener('error', (e) => { e.target.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'; }, true);
+  box.addEventListener('input', (e) => {
+    typed[e.target.id] = e.target.value;
+    render();
   });
-  box.addEventListener('change', (e) => {
-    const t = e.target;
-    if (t.id === 'agent') save((m) => { m.agent_cmd = t.value.trim(); });
-  });
+  box.addEventListener('focusout', (e) => commit(e.target));
   box.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
-    if (e.target.id === 'addr') box.querySelector('#addr-find')?.click();
-    else if (e.target.id === 'time-new') box.querySelector('#time-add')?.click();
+    if (e.key === 'Enter') commit(e.target);
   });
-  box.addEventListener('click', async (e) => {
+  box.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.tab) {
-      tab = b.dataset.tab;
-      try { localStorage.setItem('meals-tab', tab); } catch { /* storage may be unavailable */ }
+    // Read now: by the time a queued save runs, a redraw may have made another button of this one.
+    const { tab: to, open, pick, more: food, day, unmark, food: marked, service, preset } = b.dataset;
+    // A double click opens a product or a store once, and doesn't press what moved into the place.
+    if (e.detail > 1 && (open || pick || unmark)) return;
+    if (to) go(to);
+    else if (open) run(() => call('open_url', { url: open }), b);
+    else if (pick) toggle(pick);
+    else if (food) more(b, food);
+    else if (day) save((m) => { m.list_days[day] = !m.list_days[day]; });
+    else if (unmark) run(() => call('meals_mark', { name: marked, mark: unmark, on: false }));
+    else if (service) save((m) => { m.service = service; });
+    else if (preset) {
+      typed.diet = presets().find(([id]) => id === preset)[2];
       render();
-    } else if (b.dataset.open) await run(() => call('open_url', { url: b.dataset.open }));
-    else if (b.dataset.preset) {
-      draft = presets().find(([id]) => id === b.dataset.preset)[2];
+    } else if (b.id === 'details') {
+      details = !details;
       render();
-    } else if (b.id === 'diet-save') {
-      const text = box.querySelector('#diet').value.trim();
-      if (await save((m) => { m.diet = text; }, tr('meals_the_diet_was_updated'))) { draft = null; render(); }
-    } else if (b.id === 'diet-undo') {
-      draft = null;
+    } else if (b.id === 'again') newList();
+    else if (b.id === 'address-open' || b.id === 'ai-open') {
+      ctx.toSection = b.id.replace('-open', '');
+      ctx.navigate('settings');
+    }
+    else if (b.id === 'diet-save') saveDiet();
+    else if (b.id === 'diet-undo') {
+      delete typed.diet;
       render();
-    } else if (b.id === 'addr-find') {
-      const address = box.querySelector('#addr').value.trim();
-      if (!address) return;
-      const r = await run(() => call('meals_geocode', { address }), b);
-      if (r) save((m) => { m.address = address; m.lat = r.lat; m.lon = r.lon; }, r.label);
-    } else if (b.dataset.step) {
-      const [key, lim] = b.dataset.step === 'max_km' ? ['max_km', STEP_KM] : ['lead_min', STEP_LEAD];
-      const v = Math.min(lim.max, Math.max(lim.min, cfg.meals[key] + Number(b.dataset.d) * lim.step));
-      save((m) => { m[key] = v; });
-    } else if (b.id === 'time-add') {
-      const [h, mm] = (box.querySelector('#time-new').value || '').split(':').map(Number);
-      if (!Number.isFinite(h)) { snack(tr('meals_times_look_like_13_00_19_00')); return; }
-      const t = h * 60 + (mm || 0);
-      save((m) => { m.times = [...new Set([...m.times, t])].sort((x, y) => x - y); });
-    } else if (b.dataset.untime) {
-      const t = Number(b.dataset.untime);
-      save((m) => { m.times = m.times.filter((x) => x !== t); });
-    } else if (b.dataset.service) save((m) => { m.service = b.dataset.service; });
-    else if (b.dataset.agent) save((m) => { m.agent = b.dataset.agent; });
+    }
   });
 
+  let asked = 0;
   async function refresh() {
-    st = await call('meals_state');
+    const n = ++asked;
+    const next = await run(() => call('meals_state'));
+    // The answers can come out of order: only the last one counts.
+    if (next && n === asked) st = next;
     render();
   }
-  async function reload() {
-    cfg = await call('get_config');
-    await refresh();
-  }
+  const reload = () => inTurn(async () => {
+    cfg = await run(() => call('get_config')) || cfg;
+    refresh();
+  });
   reload();
 
   return {
-    update(s) { tz = s.meta.tz_offset_min; },
+    show() { call('meals_refresh'); },
+    update() {},
     config: reload,
     meals: refresh,
+    iphone: refresh,
   };
 }

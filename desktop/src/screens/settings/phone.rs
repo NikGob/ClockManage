@@ -129,13 +129,13 @@ impl Settings {
         });
     }
 
-    /// The iPhone web app: the day and, while Meals is on, the picks, through ntfy.sh. It works
-    /// with Meals off too.
+    /// The iPhone web app: the day and, while they are on, Meals and Sport, through ntfy.sh. It works
+    /// with both off too.
     fn iphone_rows(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config, ip: &IphoneState) {
         let s = Theme::get(ui.ctx()).scheme;
         let tz = c.snap.meta.tz_offset_min;
         let title = if ip.paired { tr("meals_iphone_connected") } else { tr("meals_no_iphone_yet") };
-        let mut desc = tr("settings_the_day_and_meal_picks_come").to_string();
+        let mut desc = tr("settings_the_day_and_the_shopping_list").to_string();
         if let Some(e) = &ip.error {
             desc += &format!(" · {e}");
         }

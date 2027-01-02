@@ -6,12 +6,12 @@
 //
 // Needs Google Chrome and ffmpeg; no npm packages (Chrome is driven over CDP). Keep the Chrome
 // profile on a short path (C:\cmp): past Windows' 260-character paths its cache storage fails,
-// and the iPhone pictures lose their picks.
+// and the iPhone pictures lose the shopping list.
 // The iPhone web app is served by this script itself, laid out as GitHub Pages serves it.
 import { launch, sleep } from './cdp.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { servePwa, PWA_PORT } from './pwa-server.mjs';
-import { demoState } from './iphone-day.mjs';
+import { demoState, phoneList } from './iphone-day.mjs';
 
 const [out, frames, profile, only] = process.argv.slice(2);
 const B = 'http://localhost:8766';
@@ -78,13 +78,14 @@ try {
   if (want('week')) { await main('state=work&route=log', 2000); await p.click('[data-logview="week"]'); await sleep(1500); await shot('week'); }
   if (want('settings')) { await main('state=work&route=settings', 2500); await shot('settings'); }
   if (want('nap')) { await main('state=segment&prep=1&route=today', 2500); await shot('nap'); }
-  if (want('meals')) { await main('state=work&route=meals', 2500); await shot('meals'); }
-  // The iPhone web app, paired and installed, with a made-up day and the mock's picks; ntfy.sh
-  // is never reached.
-  const IPHONE = ['iphone-today', 'iphone-plan', 'iphone-picks', 'iphone-diet'];
+  // A little higher than the others: the whole list with its last line.
+  if (want('meals')) { await p.viewport(W, 832, 1); await main('state=work&route=meals', 2500); await shot('meals'); await p.viewport(W, 800, 1); }
+  // The iPhone web app, paired and installed, with a made-up day and the mock's shopping list;
+  // ntfy.sh is never reached.
+  const IPHONE = ['iphone-today', 'iphone-plan', 'iphone-picks', 'iphone-diet', 'iphone-running'];
   if (IPHONE.some(want)) {
     await main('state=work&route=meals', 1500);
-    const picks = await p.eval(`import('./js/mock.js').then(async (m) => JSON.stringify((await m.invoke('meals_state')).picks))`);
+    const list = JSON.stringify(phoneList(await p.eval(`import('./js/mock.js').then((m) => m.invoke('meals_state'))`)));
     const diet = JSON.parse(readFileSync('ui/locales/en.json', 'utf8')).meals_goal_a_clear_steady_mind;
     await p.cdp('Network.enable');
     await p.cdp('Network.setBlockedURLs', { urls: ['*ntfy.sh*'] });
@@ -92,14 +93,23 @@ try {
     await p.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await p.go(`${PWA}/`, 500);
     // The day is stamped as each page opens: the timer is always 12 minutes into the part.
-    const open = async (tab) => {
-      const state = { ...demoState('en', Date.now(), { diet }), tab };
-      await p.eval(`localStorage.setItem('cm', ${JSON.stringify(JSON.stringify(state))}); caches.open('cm').then((c) => c.put('picks.json', new Response(${JSON.stringify(picks)}))).then(() => 1)`);
+    const open = async (tab, more) => {
+      const state = { ...demoState('en', Date.now(), { diet, ...more }), tab };
+      await p.eval(`localStorage.setItem('cm', ${JSON.stringify(JSON.stringify(state))}); caches.open('cm').then((c) => c.put('picks.json', new Response(${JSON.stringify(list)}))).then(() => 1)`);
       await p.go(`${PWA}/`, 2000);
     };
     await p.scheme('dark');
     if (want('iphone-today')) { await open('today'); await shot('iphone-today'); }
     if (want('iphone-picks')) { await open('meals'); await shot('iphone-picks'); }
+    if (want('iphone-running')) {
+      await open('sport', { sport: 'planned', coach: true });
+      await p.eval(`document.querySelector('[data-sub="running"]').click(); 1`);
+      await sleep(400);
+      // The races, under the coach's word.
+      await p.eval(`(() => { const top = document.querySelector('.races-top'); top.style.scrollMarginTop = '24px'; top.scrollIntoView({ block: 'start' }); return 1; })()`);
+      await sleep(600);
+      await shot('iphone-running');
+    }
     await p.scheme('light');
     if (want('iphone-plan')) { await open('plan'); await shot('iphone-plan'); }
     if (want('iphone-diet')) {

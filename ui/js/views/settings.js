@@ -4,6 +4,8 @@ import { applyTheme } from '../theme.js';
 import { run, snack, menu, WEEKDAYS, WEEKDAYS_FULL, KINDS, kindLabel, planSummary, hm, isoShift, rangeLabel } from '../ui.js';
 import { tr, LOCALE, dec } from '../i18n.js';
 import { NIKGOB } from '../logo.js';
+import { addressSettings } from './address.js';
+import { aiSettings } from './ai.js';
 import { utcLabel, tzOptions, autolockLaterDialog } from './dialogs.js';
 
 const SWATCHES = [
@@ -96,6 +98,9 @@ export function mountSettings(root, ctx) {
       <button class="icon-btn interactive" data-step="${path}" data-d="1" data-sz="${step}" data-lo="${min}" data-hi="${Math.min(max, ceil)}" aria-label="${tr('settings_more')}: ${up} ${unit}" ${disabled || up > Math.min(max, ceil) ? 'disabled' : ''}>${icon('add')}</button>
     </div>`;
   };
+
+  const address = addressSettings({ get: () => cfg, render: () => render() });
+  const ai = aiSettings({ get: () => cfg, save: (change) => save(change), render: () => render(), seg });
 
   // The dates typed for new time off survive a re-render until they are added.
   let offFrom = null;
@@ -209,8 +214,8 @@ export function mountSettings(root, ctx) {
       </section>`;
   }
 
-  // The iPhone web app: the day and, while Meals is on, the picks, through ntfy.sh. It works
-  // with Meals off too.
+  // The iPhone web app: the day and, while they are on, Meals and Sport, through ntfy.sh. It works
+  // with both off too.
   function iphoneRows() {
     if (!iphone) return '';
     const pr = iphone.pairing;
@@ -223,7 +228,7 @@ export function mountSettings(root, ctx) {
         <div class="hstack"><code class="code">${esc(pr.url)}</code><button class="icon-btn interactive" data-copy="${esc(pr.url)}" aria-label="${tr('settings_copied')}">${icon('copy')}</button></div>
       </div>` : '';
     return `<div class="setting"><span class="badge">${icon('phone')}</span>
-        <div class="grow"><div class="t">${iphone.paired ? tr('meals_iphone_connected') : tr('meals_no_iphone_yet')}</div><div class="d">${tr('settings_the_day_and_meal_picks_come')}${iphone.error ? ` · ${esc(iphone.error)}` : ''}</div></div>
+        <div class="grow"><div class="t">${iphone.paired ? tr('meals_iphone_connected') : tr('meals_no_iphone_yet')}</div><div class="d">${tr('settings_the_day_and_the_shopping_list')}${iphone.error ? ` · ${esc(iphone.error)}` : ''}</div></div>
         ${iphone.linked ? `<button class="btn text interactive" id="iphone-unpair">${tr('settings_unpair')}</button>` : ''}
         <button class="btn tonal interactive" id="iphone-pair">${icon('add')}${iphone.paired ? tr('meals_pair_again') : tr('meals_pair_an_iphone')}</button></div>
       ${pair}
@@ -236,11 +241,11 @@ export function mountSettings(root, ctx) {
     const on = cfg.meals.enabled;
     return `<section class="section">
         <h2>${tr('main_meals')}</h2>
-        <p class="section-d">${tr('settings_optional_before_each_meal_an')}</p>
+        <p class="section-d">${tr('settings_optional_on_the_days_you')}</p>
         <div class="surface">
           <div class="setting"><span class="badge">${icon('restaurant')}</span>
-            <div class="grow"><div class="t">${tr('settings_food_picks')}</div><div class="d">${on ? tr('settings_on_the_meals_screen_is') : tr('settings_off_nothing_of_it_runs')}</div></div>
-            ${on ? `<button class="btn text interactive" id="meals-open">${tr('app_open')}</button>` : ''}${sw('meals.enabled', on, tr('settings_food_picks'))}</div>
+            <div class="grow"><div class="t">${tr('meals_shopping_list')}</div><div class="d">${on ? tr('settings_on_the_meals_screen_is') : tr('settings_off_nothing_of_it_runs')}</div></div>
+            ${on ? `<button class="btn text interactive" id="meals-open">${tr('app_open')}</button>` : ''}${sw('meals.enabled', on, tr('meals_shopping_list'))}</div>
         </div>
       </section>`;
   }
@@ -392,12 +397,16 @@ export function mountSettings(root, ctx) {
 
       ${mealsSection()}
 
+      ${address.html()}
+
+      ${ai.html()}
+
       <section class="section">
         <h2>${tr('settings_mcp_for_claude')}</h2>
         <p class="section-d">${tr('settings_a_local_server_for_claude_it')}</p>
         <div class="surface">
           <div class="setting"><div class="grow"><div class="t">${tr('settings_local_mcp_server')}</div>
-            <div class="d">${m.mcp.running ? `${tr('settings_running_on')} 127.0.0.1:${m.mcp.port}` : m.mcp.enabled ? `${tr('settings_mcp_not_running')}${m.mcp.error ? ': ' + esc(m.mcp.error) : ''}` : tr('settings_mcp_off')}. ${tr('settings_tools')}: get_session_state, get_today_stats, get_week_stats, get_plan, set_plan, set_template, set_week_schedule, set_day_end, set_night_start, set_autolock, set_time_off, set_block_note, finish_block, get_blocklist, add_to_blocklist, remove_from_blocklist, start_focus_lock, get_settings, set_settings${cfg.meals.enabled ? ', get_diet, set_diet, food_search, food_menu, set_meal_options' : ''}.</div></div>${sw('mcp_enabled', cfg.mcp_enabled, tr('settings_mcp_server'), 'mcp')}</div>
+            <div class="d">${m.mcp.running ? `${tr('settings_running_on')} 127.0.0.1:${m.mcp.port}` : m.mcp.enabled ? `${tr('settings_mcp_not_running')}${m.mcp.error ? ': ' + esc(m.mcp.error) : ''}` : tr('settings_mcp_off')}. ${tr('settings_tools')}: get_session_state, get_today_stats, get_week_stats, get_plan, set_plan, set_template, set_week_schedule, set_day_end, set_night_start, set_autolock, set_time_off, set_block_note, finish_block, get_blocklist, add_to_blocklist, remove_from_blocklist, start_focus_lock, get_settings, set_settings${cfg.meals.enabled ? ', get_diet, set_diet, food_search, get_shopping_list, set_shopping_list' : ''}${cfg.sport.enabled && cfg.sport.coach.enabled ? ', get_training, set_coach_word, get_races, find_races, read_race_pages, add_races' : ''}.</div></div>${sw('mcp_enabled', cfg.mcp_enabled, tr('settings_mcp_server'), 'mcp')}</div>
           <div class="setting col">
             <div class="t">${tr('settings_address')}</div>
             <div class="hstack"><code class="code">${esc(mcpUrl)}</code><button class="icon-btn interactive" data-copy="${esc(mcpUrl)}" aria-label="${tr('settings_copy_the_address')}">${icon('copy')}</button></div>
@@ -442,6 +451,7 @@ export function mountSettings(root, ctx) {
     const back = focusKey && box.querySelector(focusKey);
     if (back && typing !== null) back.value = typing;
     back?.focus({ preventScroll: true });
+    if (back?.id.startsWith('ai-') && back.matches('input')) back.setSelectionRange(a.selectionStart, a.selectionEnd);
   }
 
   /** A selector that finds "the same" control after a re-render (keeps keyboard focus). */
@@ -454,6 +464,7 @@ export function mountSettings(root, ctx) {
     if (d.seed) return `[data-seed="${d.seed}"]`;
     if (d.tpl) return `[data-tpl="${d.tpl}"]`;
     if (d.autolock) return `[data-autolock="${d.autolock}"]`;
+    if (d.provider) return `[data-provider="${d.provider}"]`;
     if (d.v && el.closest('[data-seg]')) return `[data-seg="${el.closest('[data-seg]').dataset.seg}"] [data-v="${d.v}"]`;
     return el.id ? `#${el.id}` : null;
   }
@@ -555,6 +566,7 @@ export function mountSettings(root, ctx) {
   });
   box.addEventListener('input', (e) => {
     if (e.target.id === 'seed-in') applyTheme({ ...cfg.appearance, seed: e.target.value });
+    else { address.input(e.target); ai.input(e.target); }
   });
 
   // A time field saves when it is left or on Enter, not on `change`: Chromium fires that after
@@ -606,15 +618,17 @@ export function mountSettings(root, ctx) {
     if (rendering || !e.target.isConnected) return;
     if (e.target.type === 'time') commitTime(e.target);
     else if (e.target.id === 'mcpport') commitPort(e.target);
+    else ai.commit(e.target);
   });
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     if (e.target.type === 'time') commitTime(e.target);
     else if (e.target.id === 'mcpport') commitPort(e.target);
+    else { address.enter(e.target); ai.enter(e.target); }
   });
   box.addEventListener('click', async (e) => {
     const t = e.target.closest('button');
-    if (!t) return;
+    if (!t || address.click(t) || ai.click(t, e)) return;
     if (t.dataset.day !== undefined) pickKind(t);
     else if (t.id === 'off-add') addTimeOff();
     else if (t.dataset.offDel) dropTimeOff(t.dataset.offDel);
@@ -644,6 +658,7 @@ export function mountSettings(root, ctx) {
       // The new language arrives with the state; every window reloads into it.
       else if (name === 'lang') save((c) => { c.lang = t.dataset.v; });
       else if (name === 'agent') save((c) => { c.agent_settings = t.dataset.v; });
+      else if (name === 'ai') save((c) => { c.ai.agent = t.dataset.v; });
     } else if (t.dataset.sound) call('test_sound', { kind: t.dataset.sound });
     else if (t.dataset.ov) call('preview_overlay', { kind: t.dataset.ov });
     else if (t.dataset.copy) {
@@ -675,6 +690,7 @@ export function mountSettings(root, ctx) {
   async function reload() {
     cfg = await call('get_config');
     iphone = await call('iphone_state');
+    await ai.load();
     render();
   }
 
@@ -693,7 +709,11 @@ export function mountSettings(root, ctx) {
       const nsig = `${v.lock.base}|${v.started}|${v.day_end}|${v.kind}|${JSON.stringify(s.meta.mcp)}|${s.meta.admin}|${JSON.stringify(ph)}|${JSON.stringify(s.meta.update)}|${v.phase.kind}|${v.lock.blocked}`;
       if (nsig !== sig) { sig = nsig; if (cfg) render(); }
     },
-    show() { reload(); },
+    async show() {
+      await reload();
+      if (ctx.toSection) box.querySelector(`#${ctx.toSection}`).scrollIntoView();
+      ctx.toSection = null;
+    },
     config() { reload(); },
     iphone: refreshIphone,
   };
