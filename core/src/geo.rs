@@ -20,6 +20,9 @@ pub struct Point {
 }
 
 impl Point {
+    /// The most km that `rough` moves a point.
+    pub const ROUGH: u32 = 8;
+
     /// In a straight line, whole km.
     pub fn km(self, to: Point) -> u32 {
         let (a, b) = (self.lat.to_radians(), to.lat.to_radians());
@@ -164,6 +167,9 @@ mod tests {
         // Across the 180th meridian.
         assert_eq!(Point { lat: 0.0, lon: 179.5 }.km(Point { lat: 0.0, lon: -179.5 }), 111);
         assert_eq!((prague.rough(), hamburg.rough()), (Point { lat: 50.1, lon: 14.4 }, Point { lat: 53.6, lon: 10.0 }));
+        // The corner of a cell on the equator, where they are the largest.
+        let corner = Point { lat: 0.0499, lon: 0.0499 };
+        assert_eq!(corner.km(corner.rough()), Point::ROUGH);
     }
 
     #[test]

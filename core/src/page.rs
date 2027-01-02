@@ -177,12 +177,12 @@ pub fn read(html: &str) -> Page {
     let text = &mut page.text;
     let mut rest = html;
     // The tags that are open, and which of them hides, with where its words begin; the link that is
-    // open: where its words begin and where it goes; the list that is open: where it begins and how
-    // long it is.
+    // open: where its words begin and where it goes; the list that is open: its tag, where it begins
+    // and how long it is.
     let mut open: Vec<String> = vec![];
     let mut hidden: Option<(usize, usize)> = None;
     let mut link: Option<(usize, String)> = None;
-    let mut list: Option<(usize, usize)> = None;
+    let mut list: Option<(usize, usize, usize)> = None;
     while let Some(at) = rest.find('<') {
         words(text, &rest[..at]);
         rest = &rest[at..];
@@ -207,6 +207,14 @@ pub fn read(html: &str) -> Page {
         let ends = if tag.closes { open.iter().rposition(|n| n == name) } else { open.len().checked_sub(1).filter(|last| ENDLESS.contains(&name) && open[*last] == name) };
         if let Some(ends) = ends {
             open.truncate(ends);
+            // Before the end of what hides it, which is marked after its words.
+            if let Some((_, from, _)) = list.take_if(|(by, ..)| *by >= ends).filter(|l| l.2 > OPTIONS) {
+                let closed: Vec<String> = text[from..].lines().filter(|l| !crate::races::closed(l).is_empty()).map(|l| l.replace([HIDDEN, SHOWN], "")).collect();
+                text.truncate(from);
+                closed.iter().for_each(|l| { text.push_str(l); text.push('\n') });
+                // What was hidden only in the list is gone with it.
+                hidden.take_if(|(_, at)| *at >= from);
+            }
             if let Some((_, from)) = hidden.take_if(|(by, _)| *by >= ends) {
                 text.truncate(text.trim_end().len());
                 // Nothing in it.
@@ -227,13 +235,6 @@ pub fn read(html: &str) -> Page {
                     page.links.push((said, to));
                 }
                 (_, open) => link = open,
-            }
-            if name == "select" {
-                if let Some((from, _)) = list.take().filter(|l| l.1 > OPTIONS) {
-                    let closed: Vec<String> = text[from..].lines().filter(|l| !crate::races::closed(l).is_empty()).map(String::from).collect();
-                    text.truncate(from);
-                    closed.iter().for_each(|l| { text.push_str(l); text.push('\n') });
-                }
             }
             continue;
         }
@@ -289,9 +290,9 @@ pub fn read(html: &str) -> Page {
         }
         match name {
             "a" => link = tag.attr("href").map(|to| (text.len(), to.to_string())),
-            "select" => list = Some((text.len(), 0)),
+            "select" => list = Some((open.len() - 1, text.len(), 0)),
             "option" => {
-                list.iter_mut().for_each(|l| l.1 += 1);
+                list.iter_mut().for_each(|l| l.2 += 1);
                 said(text, &rest[..choice], tag.off() && hidden.is_none());
                 rest = &rest[choice..];
             }
@@ -673,6 +674,19 @@ mod tests {
         assert_eq!(page.text, "Race\n10 km\nHalf");
         let page = read(&format!("<select>{}<option>Half marathon: sold out</select>10 km", options(60)));
         assert_eq!(page.text, "Half marathon: sold out\n10 km");
+        // One that is hidden or switched off takes nothing that stands after it along.
+        let sold_out = "<option>Half marathon: sold out";
+        for (list, kept) in [
+            (format!("<select style='display:none'>{}</select>", options(60)), ""),
+            (format!("<select disabled>{}{sold_out}</select>", options(60)), "\n\u{e000}Half marathon: sold out\u{e001}"),
+            (format!("<select hidden>{}</select>", "<option value=1></option>".repeat(60)), ""),
+            (format!("<div hidden><select>{}</select></div>", options(60)), ""),
+            (format!("<div hidden><select>{}</div></select>", options(60)), ""),
+            (format!("<select><optgroup hidden>{sold_out}</option>{}</optgroup></select>", options(60)), "\nHalf marathon: sold out"),
+            (format!("<select><option disabled>Ž: sold out</option><optgroup hidden>{}</select>", options(60)), "\nŽ: sold out"),
+        ] {
+            assert_eq!(read(&format!("<p>Race</p>{list}<p>10 km")).text, format!("Race{kept}\n10 km"), "{}", &list[..40]);
+        }
     }
 
     #[test]

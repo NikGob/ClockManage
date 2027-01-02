@@ -41,11 +41,13 @@ pub struct SportRt {
     fails: u32,
     /// The link is on the screen, until then at least.
     setup: Ts,
+    /// The reminder's card comes once the one about the study day is answered.
+    owed: bool,
 }
 
 impl SportRt {
     pub fn load(store: &store::Store) -> Self {
-        Self { journal: store.load_sport(), looked: None, error: None, fails: 0, setup: 0 }
+        Self { journal: store.load_sport(), looked: None, error: None, fails: 0, setup: 0, owed: false }
     }
 
     fn look_every(&self, cfg: &Sport, tz: TzSpec, now: Ts) -> i64 {
@@ -98,7 +100,10 @@ pub fn wake(shared: &Arc<Shared>) {
 /// Turned on or off in the settings. The days and the time are still to be set: the first reminder
 /// doesn't ring at once.
 pub fn switched(shared: &Arc<Shared>) {
-    rt(shared).journal.reminded = Some(clock::now_ts());
+    {
+        let mut r = rt(shared);
+        (r.journal.reminded, r.owed) = (Some(clock::now_ts()), false);
+    }
     wake(shared);
 }
 
@@ -146,6 +151,8 @@ fn start(shared: Arc<Shared>) -> Thread {
             };
             if due {
                 remind(&shared, &cfg, tz, now);
+            } else {
+                card_again(&shared, &cfg, tz, now);
             }
             if shown != Some(state) {
                 shown = Some(state);
@@ -226,12 +233,7 @@ fn remind(shared: &Arc<Shared>, cfg: &Sport, tz: TzSpec, now: Ts) {
     let (title, text) = sport::reminder(cfg, today.starts, today.until, now);
     if cfg.pc_alarm {
         shared.play(Sound::Alarm);
-        // A card that waits for an answer about the study day stays; the notice says it too.
-        if shared.waiting_card().is_none_or(|kind| kind == "gym") {
-            // The last one has no next.
-            let again = (cfg.repeat && now + i64::from(cfg.repeat_min) * MIN < today.ends).then_some(cfg.repeat_min);
-            shared.show_overlay(json!({ "kind": "gym", "passive": false, "title": title, "text": text, "repeat_min": again }));
-        }
+        show_card(shared, cfg, &today, now);
     } else {
         shared.play(Sound::Ping);
     }
@@ -239,10 +241,43 @@ fn remind(shared: &Arc<Shared>, cfg: &Sport, tz: TzSpec, now: Ts) {
     shared.push_iphone(&title, &text, "sport");
 }
 
+/// A card that waits for an answer about the study day stays, and this one comes after it.
+fn show_card(shared: &Shared, cfg: &Sport, today: &Overview, now: Ts) {
+    let busy = shared.waiting_card().is_some_and(|kind| kind != "gym");
+    rt(shared).owed = busy;
+    if !busy {
+        let (title, text) = sport::reminder(cfg, today.starts, today.until, now);
+        // The last one has no next.
+        let again = (cfg.repeat && now + i64::from(cfg.repeat_min) * MIN < today.ends).then_some(cfg.repeat_min);
+        shared.show_overlay(json!({ "kind": "gym", "passive": false, "title": title, "text": text, "repeat_min": again }));
+    }
+}
+
+/// A card about the study day took the place of the reminder's.
+pub fn covered(shared: &Shared) {
+    rt(shared).owed = true;
+}
+
+fn card_again(shared: &Shared, cfg: &Sport, tz: TzSpec, now: Ts) {
+    if !rt(shared).owed {
+        return;
+    }
+    let today = rt(shared).journal.overview(cfg, tz, now);
+    if !calling(today.state) {
+        rt(shared).owed = false;
+    } else if shared.waiting_card().is_none() {
+        show_card(shared, cfg, &today, now);
+    }
+}
+
+fn calling(state: State) -> bool {
+    matches!(state, State::Soon | State::Window | State::Late)
+}
+
 /// Closes a reminder's card once there is nothing to remind of.
 fn close_card(shared: &Shared, cfg: &Sport, tz: TzSpec, now: Ts) {
-    let calling = matches!(rt(shared).journal.state(cfg, tz, now), State::Soon | State::Window | State::Late);
-    if !calling && shared.waiting_card().as_deref() == Some("gym") {
+    let state = rt(shared).journal.state(cfg, tz, now);
+    if !calling(state) && shared.waiting_card().as_deref() == Some("gym") {
         shared.host.hide_overlay();
     }
 }
@@ -519,6 +554,28 @@ pub(crate) mod tests {
         // Nor does what comes from the iPhone close it.
         take(&shared, &[line("a", "arrive", 0)], clock::now_ts());
         assert!(seen.lock().unwrap().card.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_reminder_comes_after_a_card_of_the_study_day() {
+        let (shared, seen, dir) = app("after");
+        let (cfg, tz) = settings(&shared);
+        let study = || shared.show_overlay(json!({ "kind": "await", "passive": false }));
+        let remind = || remind(&shared, &cfg, tz, clock::now_ts());
+        let card = || {
+            card_again(&shared, &cfg, tz, clock::now_ts());
+            seen.lock().unwrap().card.as_ref().map(|c| c["kind"].as_str().unwrap().to_owned())
+        };
+        let answer = || { shared.host.hide_overlay(); card() };
+        // It took the reminder's place, or stood there first.
+        (remind(), study());
+        assert_eq!((card().as_deref(), answer().as_deref(), answer()), (Some("await"), Some("gym"), None));
+        (study(), remind());
+        assert_eq!((card().as_deref(), answer().as_deref(), answer()), (Some("await"), Some("gym"), None));
+        // On the way by then.
+        (study(), remind(), sport_act(&shared, Act::Going));
+        assert_eq!((card().as_deref(), answer()), (Some("await"), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

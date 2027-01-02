@@ -501,6 +501,9 @@ fn read_lists<'a>(shared: &Shared, country: &str, lists: Vec<List<'a>>) -> Vec<(
 /// The races of the calendar that are as near `home` as wanted, or the regions of the country to
 /// choose from.
 fn find(shared: &Shared, w: &Wanted, cfg: &Coach, home: Point, today: NaiveDate) -> Result<Value, String> {
+    // By the rounded point the AI has: the order of fifty races by the exact one, and where their list
+    // ends, would tell it the address to some hundred metres. `save` measures exactly.
+    let home = home.rough();
     let regions: Vec<Option<&str>> = if w.regions.is_empty() { vec![None] } else { w.regions.iter().take(12).map(|r| Some(r.as_str())).collect() };
     if regions.iter().any(|region| races::calendar_url(Distance::Ten, &w.country, *region, 1).is_none()) {
         return Err(tr("races_the_country_in_english").into());
@@ -540,7 +543,7 @@ fn find(shared: &Shared, w: &Wanted, cfg: &Coach, home: Point, today: NaiveDate)
         closed += left_out;
         for race in races.into_iter().filter(|r| (from.to_string()..=to.to_string()).contains(&r.date)) {
             match race.at.map(|at| at.km(home)) {
-                Some(km) if km > cfg.km => {
+                Some(km) if km > cfg.km + Point::ROUGH => {
                     too_far.insert(race.link);
                 }
                 km => lists.entry(distance).or_default().push((km, race)),
@@ -999,6 +1002,28 @@ mod tests {
         shared.lock().cfg.sport.coach.enabled = false;
         assert_eq!(read(json!({ "country": "Testland", "regions": ["stred"] })).0, Some(Some(0)));
         assert_eq!(tool(&shared, "read_race_pages", json!({ "pages": ["https://coach-off.cz"] })).unwrap(), json!({ "pages": [null] }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_calendars_answer_gives_no_more_away_than_the_rounded_point() {
+        let (shared, _, dir) = on("rounded");
+        let date = (chrono::Utc::now().date_naive() + chrono::Duration::days(60)).to_string();
+        // By the exact home "south" is the nearest to the one, "near" to the other; "edge" is within 50 km
+        // of only one of them.
+        let list: Vec<Value> = [("near", 50.1), ("south", 50.02), ("edge", 50.58)]
+            .map(|(slug, lat)| json!({ "item": { "name": slug, "url": format!("{}/en/event/{slug}", races::CALENDAR), "startDate": date, "location": { "geo": { "latitude": lat, "longitude": 14.42 } } } }))
+            .into();
+        let rows: String = list.iter().map(|race| format!("<div data-race-url={}></div>", race["item"]["url"])).collect();
+        let html = format!("<script type=\"application/ld+json\">{}</script><body>{rows}</body>", json!({ "@type": "ItemList", "itemListElement": list }));
+        web::tests::HTML.lock().unwrap().insert(format!("{}/10k-races/cellland", races::CALENDAR), Ok(html));
+        let found = |lat: f64| {
+            live_in(&shared, Some(Point { lat, lon: 14.42 }));
+            tool(&shared, "find_races", json!({ "country": "Cellland" })).unwrap()
+        };
+        let (one, other) = (found(50.051), found(50.149));
+        assert_eq!(one["races"].as_array().unwrap().iter().map(|r| &r["name"]).collect::<Vec<_>>(), ["near", "south", "edge"], "{one}");
+        assert_eq!(one, other);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -203,13 +203,17 @@ impl Shared {
         let passive = payload.get("passive").and_then(Value::as_bool).unwrap_or(false);
         // A passive notice ("Nope", a break) never covers a card waiting for the user: "Start
         // part 2", "I'm up" or the block line would vanish with it.
-        {
+        let gym = {
             let mut cur = self.overlay.lock().unwrap_or_else(|e| e.into_inner());
-            let waiting = cur.as_ref().is_some_and(|p| !p.get("passive").and_then(Value::as_bool).unwrap_or(false));
-            if passive && waiting && self.host.overlay_visible() {
+            let waiting = cur.as_ref().is_some_and(|p| !p.get("passive").and_then(Value::as_bool).unwrap_or(false)) && self.host.overlay_visible();
+            if passive && waiting {
                 return;
             }
-            *cur = Some(payload.clone());
+            let was = cur.replace(payload.clone());
+            waiting && was.is_some_and(|p| p["kind"] == "gym") && payload["kind"] != "gym"
+        };
+        if gym {
+            crate::sport::covered(self);
         }
         self.host.show_overlay(&payload, passive);
     }

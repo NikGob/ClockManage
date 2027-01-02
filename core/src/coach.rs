@@ -307,7 +307,10 @@ pub fn training(journal: &Journal, cfg: &Sport, notes: &Notes, tz: TzSpec, now: 
         .map(|(day, v)| json!({ "date": day, "what": if v.name.is_empty() { "gym" } else { &v.name }, "minutes": v.len(now) / MIN, "effort": v.effort.map(effort) }))
         .collect();
     let now_is = journal.overview(cfg, tz, now);
-    let races: Vec<Value> = notes.shown(&cfg.coach, tz, now).iter().map(|r| json!({ "race": r.page, "name": r.name, "date": r.date, "distances": r.distances(), "days_left": (r.date - today).num_days() })).collect();
+    // Not the best first: that order would tell how far each is from the address.
+    let mut races = notes.shown(&cfg.coach, tz, now);
+    races.sort_by_key(|r| r.date);
+    let races: Vec<Value> = races.iter().map(|r| json!({ "race": r.page, "name": r.name, "date": r.date, "distances": r.distances(), "days_left": (r.date - today).num_days() })).collect();
     let skip = workouts.len().saturating_sub(40);
     // Of the week in which the records begin nobody knows what came before them.
     let whole = |from: NaiveDate| done().any(|(day, _)| day < from);
@@ -338,7 +341,7 @@ pub fn prompt(job: Job, lang: &str) -> String {
              1) Call get_races: the distances the user wants, `home` (their city, or only the country and where in it they live, to a tenth of a degree), how many km around it, the days a race may be on, and what is saved already. \
              The user doesn't see a saved race whose `state` isn't \"open\": read its pages first of all and save it again if one can enter.\n\
              2) Collect candidates with find_races, a calendar. Ask for the user's country first: it answers with its regions. Ask again with every region that lies at least partly within `km` of home. \
-             When a border is nearer than that, do the same for the countries behind it, all of them in one turn. You get the races of the wanted distances within `km`, the best first: the near and soon ones. \
+             When a border is nearer than that, do the same for the countries behind it, all of them in one turn. You get the races of the wanted distances within `km` or a little more, the best first: the near and soon ones. \
              If you can search the web, also look there for races near home that the calendar lacks, above all when it gives few or doesn't have the country.\n\
              3) Pick about 25 candidates from the top of that order, but some of every wanted distance, well-known races and small ones. When there are fewer, take them all. \
              Judge those you have found yourself the same way: a near race before a far one, and the sooner the better. Three or four months ahead is fine too; take later ones only when there are too few before.\n\
