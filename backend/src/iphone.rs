@@ -5,6 +5,7 @@
 //! iPhone is linked.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use clockmanage_core::relay::{self, NTFY};
 use clockmanage_core::tr;
 use clockmanage_core::phone;
 use clockmanage_core::webpush::{self, Subscription};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::app::Shared;
@@ -30,6 +31,8 @@ const DAY_REFRESH_MS: Ts = 10 * 3_600_000;
 const DAY_SETTLE_MS: Ts = 3_000;
 /// The longest wait before the line up is tried again.
 const LINE_WAIT: Duration = Duration::from_secs(300);
+/// The phone's clock and this PC's may be this far apart; further ahead, one was set wrong.
+const CLOCK_GAP_MS: Ts = 60_000;
 
 #[derive(Default)]
 pub struct IphoneRt {
@@ -306,19 +309,48 @@ struct Line {
     /// The key of the link it is for.
     key: Vec<u8>,
     inbox: Option<Inbox>,
-    parts: relay::Parts,
-    /// When the phone wrote the last message of each kind.
-    written: HashMap<String, i64>,
+    came: Came,
     /// When it was last opened (or that failed), and how long after that to try again.
     tried: Option<Instant>,
     wait: Duration,
 }
 
+/// What has come from the phone. Kept on the disk: the service hands nothing over twice, and the
+/// rest of a message, or an older one, may come after a restart.
+#[derive(Default, Serialize, Deserialize)]
+struct Came {
+    /// The link it is for, by its way down.
+    down: String,
+    parts: relay::Parts,
+    /// When the phone wrote the last message of each kind.
+    written: HashMap<String, i64>,
+}
+
+impl Came {
+    fn load(file: &Path, down: &str) -> Self {
+        let kept: Option<Self> = crate::store::read_json(file);
+        kept.filter(|came| came.down == down).unwrap_or_else(|| Self { down: down.into(), ..Self::default() })
+    }
+
+    fn save(&self, file: &Path) {
+        let _ = crate::store::write_atomic(file, &json!(self).to_string());
+    }
+
+    /// Takes one body: the message, when that was its last missing part and it is a new one.
+    fn take(&mut self, key: &[u8], body: &str, now: Ts) -> Option<Value> {
+        let sealed = self.parts.add(body)?;
+        let msg = serde_json::from_slice(&relay::open(key, &sealed).ok()?).ok()?;
+        in_order(&mut self.written, &msg, now).then_some(msg)
+    }
+}
+
 /// Applies what the web app sent since the last look; opens the line first when there is none.
 fn listen(shared: &Arc<Shared>, line: &mut Line) {
     let Some((link, key)) = link(shared) else { return };
+    let file = shared.store.dir.join("iphone-inbox.json");
     if line.key != key {
-        *line = Line { key, ..Line::default() }; // another pairing, with an address of its own
+        // The app has just started, or it is another pairing, with an address of its own.
+        *line = Line { key, came: Came::load(&file, &link.down), ..Line::default() };
     }
     if line.inbox.is_none() && line.tried.is_none_or(|t| t.elapsed() >= line.wait) {
         line.tried = Some(Instant::now());
@@ -337,9 +369,10 @@ fn listen(shared: &Arc<Shared>, line: &mut Line) {
     }
     let Some(inbox) = &mut line.inbox else { return };
     let taken = inbox.take(|body| {
-        if let Some(sealed) = line.parts.add(body) {
-            apply(shared, &line.key, &sealed, &mut line.written);
+        if let Some(msg) = line.came.take(&line.key, body, clock::now_ts()) {
+            apply(shared, &msg);
         }
+        line.came.save(&file); // before the service hears that it came
     });
     if (&inbox.address, &inbox.id) != (&link.up, &link.up_id) {
         save_cfg(shared, |i| {
@@ -357,20 +390,21 @@ fn listen(shared: &Arc<Shared>, line: &mut Line) {
     }
 }
 
-/// One sent while the PC slept can come minutes after a newer one of its kind: the older doesn't
-/// win. A time still to come is a clock set wrong, and mustn't shut out what is sent later.
+/// One sent while the PC slept can come minutes after a newer one of its kind, and the web app sends
+/// one again that may not have come: neither wins. A clock that was set wrong mustn't shut out what
+/// is sent later.
 fn in_order(written: &mut HashMap<String, i64>, msg: &Value, now: Ts) -> bool {
-    let at = msg["at"].as_i64().unwrap_or(0).min(now);
+    let at = msg["at"].as_i64().unwrap_or(0);
     let last = written.entry(msg["t"].to_string()).or_default();
-    let in_order = at >= *last;
-    *last = at.max(*last);
+    let in_order = at > *last || *last > now + CLOCK_GAP_MS;
+    if in_order {
+        *last = at;
+    }
     in_order
 }
 
 /// Applies one message: the web app's push subscription; while Meals is on, a pick and the diet.
-fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<String, i64>) {
-    let msg: Option<Value> = relay::open(key, sealed).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let Some(msg) = msg.filter(|m| in_order(written, m, clock::now_ts())) else { return };
+fn apply(shared: &Arc<Shared>, msg: &Value) {
     if msg["t"] == "sub" {
         let Ok(sub) = serde_json::from_value::<Subscription>(msg["sub"].clone()) else { return };
         // The web app sends it again when the PC's address changes.
@@ -389,7 +423,7 @@ fn apply(shared: &Arc<Shared>, key: &[u8], sealed: &str, written: &mut HashMap<S
             emit(shared);
         }
     } else {
-        crate::meals::from_phone(shared, &msg);
+        crate::meals::from_phone(shared, msg);
     }
 }
 
@@ -414,11 +448,40 @@ mod tests {
     #[test]
     fn an_older_message_doesnt_win() {
         let mut written = HashMap::new();
-        let mut comes = |t: &str, at: Ts| in_order(&mut written, &json!({ "t": t, "at": at }), 1_000);
-        assert!(comes("diet", 500));
-        assert!(!comes("diet", 400));
-        assert!(comes("pick", 400), "another kind");
-        assert!(comes("diet", 90_000), "from a clock set wrong");
-        assert!(comes("diet", 1_000), "and set right again");
+        // In seconds.
+        let mut comes = |t: &str, at: Ts, now: Ts| in_order(&mut written, &json!({ "t": t, "at": at * 1_000 }), now * 1_000);
+        assert!(comes("diet", 504, 500), "by a clock a little ahead");
+        assert!(!comes("diet", 504, 600), "the same one again");
+        assert!(!comes("diet", 400, 600));
+        assert!(comes("pick", 400, 600), "another kind");
+        assert!(comes("diet", 9_000, 700), "from a phone's clock set wrong");
+        assert!(comes("diet", 800, 800), "and set right again");
+        assert!(comes("diet", 200, 200), "the PC's was wrong and is set right");
+        assert!(!comes("diet", 100, 200));
+    }
+
+    #[test]
+    fn what_came_outlives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("cm-came-{}", std::process::id()));
+        let file = dir.join("iphone-inbox.json");
+        let (key, now) = (vec![7; 32], 1_000);
+        let diet = |text: &str, at: Ts| relay::parts(&relay::seal(&key, json!({ "t": "diet", "text": text, "at": at }).to_string().as_bytes()));
+        // The app starts anew for every body that comes.
+        let comes = |body: &str| {
+            let mut came = Came::load(&file, "cm1");
+            let msg = came.take(&key, body, now);
+            came.save(&file);
+            msg.map(|msg| msg["text"].as_str().unwrap().to_string())
+        };
+        let text = "fish ".repeat(1_500);
+        let parts = diet(&text, 500);
+        let (last, first) = parts.split_last().unwrap();
+        assert!(first.len() > 1 && first.iter().all(|body| comes(body).is_none()));
+        assert_eq!(comes(last), Some(text));
+        assert_eq!(comes(last), None, "the service saw no ack");
+        assert_eq!(comes(&diet("older", 400)[0]), None);
+        assert_eq!(comes(&diet("newer", 600)[0]).as_deref(), Some("newer"));
+        assert!(Came::load(&file, "cm2").written.is_empty(), "another pairing");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

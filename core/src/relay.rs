@@ -95,7 +95,7 @@ pub fn parts(sealed: &str) -> Vec<String> {
 }
 
 /// Puts sealed messages together from bodies that come one by one.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Parts {
     /// Those with parts still missing: (id, its parts).
     open: Vec<(String, Vec<Option<String>>)>,
