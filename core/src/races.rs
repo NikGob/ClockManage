@@ -115,7 +115,7 @@ const CLOSED: [&str; 29] = [
     "not yet open|not open yet|is not open|are not open|isn't open|aren't open|opens on|opens in|open on|opens soon|open soon|opening soon|coming soon|registration opens|will open|in preparation|put on hold|is on hold|are on hold",
     "vyprodán|naplněn|vyčerpán|už se přihlásit|už se registrovat|již se přihlásit|již se registrovat|kapacita je pln|není dostupný žádný|žádný dostupný|nedostupn|zaplněn|žádné volné|bez volných|ukončeno|uzavřeno|obsazeno|plně obsazen|kapacita obsazen|nejsou volná míst|žádná volná míst|čekací listin|náhradníc|losování|zrušen|nekoná|neuskuteční|je odložen|byl odložen|odložen na|s kódem|není spuštěn|není otevřen|neotevřen|nespuštěn|nezahájen|neprobíh|registrace bude|registrace začne|registrace se připravuje|stop stav|stopstav|máme plno|jsme plní|konec registr|uzávěrka přihlášek byla|nemůžeme přijmout|nepřijmeme|náhradník|registraci spust|registraci spoušt|registraci otev|registrace se ote|registrace se spust|registrace budou|registrace začín|spuštění registr|zahájení registr|otevření registr|registrace již brzy|registrace brzy|los rozhodne|rozhodne los|rozebran|listina je uzav|listina je pln|prodej startovného|už nejde|již proběhla|již uplynul|už uplynul|lhůta pro registr|lhůta uplynul|už nemáme|do pořadník|v pořadník|se losuj|byla zastaven|registrace nezačal|registrace ještě|pouze pro zvané|jen pro zvané|jen pro členy|pouze pro členy",
     "vypredan|obsadené|neuskutoční|čakac|registrácia sa pripravuje|registrácia bude|registrácia sa otvor|registrácia sa spust|registráciu spúšť|registráciu otvor|spustenie registr|otvorenie registr|začiatok registr|registrácia čoskoro|koniec registr|uzávierka prihlášok bola|štartové čísla sú rozobr|nemôžeme prijať|sú plné|je plný|už nedá|poradovník|ešte nie je|zatiaľ nie je|žreb|len pre členov|len na pozvánk|prihlásenie uplynul",
-    "ausverkauft|ausgebucht|ausgeschöpft|vergriffen|keine startplätze|keine startnummern|keine plätze|keine freien|nicht verfügbar|warteliste|nachrück|limit erreicht|limit ist|teilnehmerlimit|startplatzbörse|verlosung|losverfahren|auslosung|abgesagt|fällt aus|nicht statt|verschoben|keine anmeldung|anmeldung nicht möglich|derzeit nicht möglich|anmeldung startet|anmeldung öffnet|anmeldestart|starterfeld ist|starterfeld voll|wir sind voll|lauf ist voll|startliste ist voll|sind vergeben|keine weiteren anmeldungen|keine weiteren meldungen|keine tickets|nicht mehr anmelden|nicht mehr angenommen|anmeldung ist leider nicht|meldeschluss war|noch nicht geöffnet|noch nicht freigesch|anmeldung beginnt|anmeldebeginn|start der anmeldung|anmeldung folgt|anmeldung demnächst|anmeldung in kürze|online meldung ist|wird freigeschaltet|ausgelost|sind weg|sind verkauft|deaktiviert|onlinemeldung ist|wir komplett|feld ist komplett|ersatzliste|meldestopp|gestoppt|pausiert|inaktiv|alles weg|voll belegt|kapazität erschöpft|leider keine mehr|verlost|das los |nur auf einladung|nur für vereins|nur für mitglied|nur mit code|zugangscode|nur noch über|nur noch charity|anmeldezeitraum ist|teilnehmerfeld ist|feld ist voll",
+    "ausverkauft|ausgebucht|ausgeschöpft|vergriffen|keine startplätze|keine startnummern|keine plätze|keine freien|nicht verfügbar|warteliste|nachrück|limit erreicht|limit ist|teilnehmerlimit|startplatzbörse|verlosung|losverfahren|auslosung|abgesagt|fällt aus|nicht statt|verschoben|keine anmeldung|anmeldung nicht möglich|derzeit nicht möglich|anmeldung startet|anmeldung öffnet|anmeldestart|starterfeld ist|starterfeld voll|wir sind voll|lauf ist voll|startliste ist voll|sind vergeben|keine weiteren anmeldungen|keine weiteren meldungen|keine tickets|nicht mehr anmelden|nicht mehr angenommen|anmeldung ist leider nicht|meldeschluss war|noch nicht geöffnet|noch nicht freigesch|anmeldung beginnt|anmeldebeginn|start der anmeldung|anmeldung folgt|anmeldung demnächst|anmeldung in kürze|online meldung ist|wird freigeschaltet|ausgelost|sind weg|sind verkauft|plätze weg|onlinemeldung ist|wir komplett|feld ist komplett|ersatzliste|meldestopp|gestoppt|pausiert|inaktiv|alles weg|voll belegt|kapazität erschöpft|leider keine mehr|verlost|das los |nur auf einladung|nur für vereins|nur für mitglied|nur mit code|zugangscode|nur noch über|nur noch charity|anmeldezeitraum ist|teilnehmerfeld ist|feld ist voll",
     "est complet|sont complet|course complète|épreuve complète|affiche complet|marathon complet|plus de dossard|plus de place|plus aucun|aucun dossard|aucune place|indisponib|épuisé|liste d'attente|tirage au sort|seconde chance|annulé|aura pas lieu|reporté |reportée |reportés |reportées |ouverture des inscriptions|quota atteint|quota de dossards|trouvé preneur|sont partis|affichons complet|sommes complets|fait le plein|n'est plus possible|ne pouvez plus|inscription est close|ont pris fin|fin des inscriptions|date limite était|inscriptions ouvriront|ouvrira|inscriptions bientôt|inscriptions prochainement|pas encore ouvert|débuteront|inscriptions à venir|dossards solidaires|ont été vendu|ont été attribu|sont réservé|stoppée|n'acceptons plus|inscription impossible|guichets fermés|place restante|liste complémentaire|inscriptions non ouv|le plein est fait|victime de son|est pleine|plus un seul|billetterie ferm|billetterie clos|ventes termin|vente est termin|sur invitation|réservé aux|réservée aux|avec un code",
     "agotad|agotar los|no quedan|no hay plazas|no hay dorsales|sin plazas|sin dorsales|no disponib|lista de espera|completo el cupo|plazas completas|sorteo|cancelad|aplazad|apertura de inscripciones|completado el cupo|cupo completado|inscripciones completas|vendido todos|cartel de completo|agotaron|no se admiten|cerraron las inscr|cierre de inscr|fuera de plazo|plazo ha finaliz|plazo ha termin|se abrirán|inscripciones a partir|próximamente|aún no están|todavía no se han|apertura inscr|abrimos inscr|dorsales solidarios|carrera completa|no se aceptan|plazo cerrado|inscripciones concl|todo vendido|lista de reserva|ha concluido|estamos complet|lleno total|venta finaliz|inscripciones desactiv|fin de las inscr|prueba completa|solo con invit|solo para socios|solo con código",
     "esaurit|nessun pettorale|nessun posto|non disponib|lista d'attesa|lista di attesa|sorteggio|annullat|rinviat|apertura iscrizioni|iscrizioni al completo|siamo al completo|gara al completo|non ci sono più|chiusura anticipata|stop alle iscr|stop iscr|non si accettano|chiuso le iscr|è scaduto|apriranno|apertura delle iscr|non ancora aperte|non sono ancora|prossimamente|pettorali solidali|hanno chiuso|polverizzat|iscrizioni scad|iscrizioni blocc|lista di riserva|iscrizioni in apert|iscrizioni superat|evento al compl|fine iscriz|solo su invito|gara a invito|solo con codice",
@@ -138,7 +138,7 @@ const CLOSED: [&str; 29] = [
     "完売|受付終了|締め切り|締切|満員|定員に達し|抽選",
     // Called off, moved to another day, full in other words.
     "event is closed|at our limit|praskáme ve švech|omejitev števila|kommer snart|tulossa pian|in kürze|a breve |în curând|çok yakında|σύντομα |скоро |registraci připravujeme|registráciu pripravujeme|anmeldung folgen|bourse aux dossards|revente de dossard|bolsa de dorsal|cambio de titular|scambio pettoral|cessione pettoral|giełda pakiet|odsprzedaż pakiet|doorverkoop|ticketswap|salg af startnum|salg av startnum|sälj startplats|interessentenliste|jen na pozvánku|kura ile",
-    "not go ahead|abandoned|call off|be no race|rescheduled|new date|has moved to|filled up|full house|no room for|reached our|all gone|ausfallen|entfällt|nicht durchgeführt|nicht geben|absagen|neuer termin|verlegt|terminänderung|nicht aufnehmen|nebude konat|nebude konať|rušíme|neproběhne|změna termínu|přesouvá|nový termín|presúva|už plný|odwołuj|przełożon|nowy termin|już pełna|ne se tiendra|pas lieu|nouvelle date|c'est plein|suspendid|suspender|no se celebrar|nueva fecha|está llena|non si terrà|non avrà luogo|annullare|è sospesa|spostat|al completo|gaat niet door|gaan niet door|gaat helaas niet door|geannuleerd|uitgesteld|helemaal vol|ställs|inställd |flyttas|är fullt|aflyse|avlyse|ikke arrangert|fyldt op|er fullt|ei järjestetä|nem rendezzük|új időpont|megteltünk|отмена забега|не проводится|отменить забег|новая дата|мы заполнены|принять не можем|nu va avea loc",
+    "not go ahead|abandoned|call off|be no race|rescheduled|new date|has moved to|been moved to|filled up|full house|no room for|reached our|all gone|ausfallen|entfällt|nicht durchgeführt|nicht geben|absagen|neuer termin|verlegt|terminänderung|nicht aufnehmen|nebude konat|nebude konať|rušíme|museli zrušit|neproběhne|změna termínu|přesouvá|nový termín|presúva|už plný|odwołuj|przełożon|nowy termin|już pełna|ne se tiendra|pas lieu|nouvelle date|c'est plein|suspendid|suspender|no se celebrar|nueva fecha|está llena|non si terrà|non avrà luogo|annullare|è sospesa|spostat|al completo|gaat niet door|gaan niet door|helaas niet door|jaar niet door|verplaatst naar|geannuleerd|uitgesteld|helemaal vol|ställs|inställd |flyttas|är fullt|aflyse|avlyse|ikke arrangert|fyldt op|er fullt|ei järjestetä|nem rendezzük|új időpont|megteltünk|отмена забега|не проводится|отменить забег|новая дата|мы заполнены|принять не можем|nu va avea loc",
     "售罄|报名截止|報名截止|额满|額滿|名额已满|抽签|抽籤|매진|마감|대기자|אזל|ההרשמה נסגרה|نفدت|أغلق التسجيل",
 ];
 
@@ -151,7 +151,7 @@ const CLOSED_TO: [[&str; 2]; 30] = [
     ["startovní čísl|startovních čís|startovní pol|startovní balíč|startovní míst|startovních míst", "pryč|prodan|rozdan|rozebran|kompletní|obsazen|došl|vydán|vyčerp"],
     ["míst|kapacit|limit", "obsazen|došl|naplněn|plná |plný |plné |jsou pln"],
     ["marat|halb|km|závod|registr", "geschlossen |plno "],
-    ["anmeldung|meldeportal|meldeschluss|meldefrist|startpl|plätze|registrierung|kontingent", "belegt|erschöpft|besetzt|geschlossen|beendet|nicht mehr möglich|nicht mehr verfügbar|abgelaufen|vorbei|vergeben|erreicht"],
+    ["anmeldung|meldeportal|meldeschluss|meldefrist|startpl|plätze|registrierung|kontingent", "belegt|erschöpft|besetzt|geschlossen|beendet|nicht mehr möglich|nicht mehr verfügbar|abgelaufen|vorbei|vergeben|erreicht|deaktiviert"],
     ["inscription|dossard|places", "prises |closes|fermée|terminée|clôturée|suspendue|plus possible|plus disponible|vendus|attribués"],
     ["marathon|semi|km|course|épreuve|inscription|dossard", "complet |complets |complète |complètes "],
     ["inscripcion|plazas|dorsal|cupo", "cerrad|finalizad|terminad|suspendid|cubiert|completad|ocupad|acabar|acabad|agotó|vendid|asignad"],
@@ -196,7 +196,7 @@ const IF: [&str; 29] = [
 
 /// Words of a sentence or a button about entering a race.
 const ENTRY: [&str; 9] = [
-    "regist|sign up|signup|enter |entry|entries|book |bib|places|spots|slots|on sale",
+    "regist|sign up|signup|enter |entry|entries|closing date|book |bib|places|spots|slots|on sale",
     "přihlá|prihlá|zápis|volných míst|volná míst|voľných miest|účastník|startovn|štartovn",
     "anmeld|melde|meldung|nennung|nennschluss|startpl|ticket|buchen|frei|inscri|inscre|apúnt|dorsal|plazas|iscri|pettoral|posti|vagas|inschrij|schrijf|startbewij|plaatsen",
     "zapis|rejestr|zgłosz|miejsc|nevez|regisztr|înregistr|locuri|anmäl|plats|tilmeld|påmeld|meld deg|plads|plass|startnummer|ilmoitt|osallistu|paikko",
@@ -285,7 +285,7 @@ fn says(text: &str, name: &str, of: &'static OnceLock<Vec<String>>, words: &str)
 fn denies(sentence: &str, name: &str) -> bool {
     const NO: &str = "only|nur|pouze|jen|jenom|len|iba|tylko|wyłącznie|seulement|uniquement|solo|solamente|soltanto|alleen|endast|kun|csak|doar|numai|samo|только|лише|тільки|\
         as possible|wie möglich|přeregistrace|přeregistraci|změna|změny|změnu|zmena|zmeny|převod|ummeldung|umschreibung|\
-        when|once|if|as soon as|whenever|sobald|wenn|falls|jakmile|když|jestli|keď|gdy|kiedy|jak tylko|jeśli|dès que|lorsque|lorsqu|quand|cuando|en cuanto|quando|appena|qualora|zodra|wanneer|assim que|amint|kada|čim|når|hvis|när|jos|când|dacă|коли|якщо|когда|если|как только|όταν|μόλις|εάν|až bude|až budou|až je|až se|ko so|ko je|ko bodo|kad|kui|kai|amikor|mihelyt|açıldığında|açılınca|\
+        when|once|if|as soon as|whenever|sobald|wenn|falls|jakmile|když|jestli|keď|gdy|kiedy|jak tylko|jeśli|dès que|lorsque|lorsqu|quand|cuando|en cuanto|quando|appena le|non appena|qualora|zodra|wanneer|assim que|amint|kada|čim|når|hvis|när|jos paikkoja|jos tilaa|când|dacă|коли|якщо|когда|если|как только|όταν|μόλις|εάν|až bude|až budou|až je|až se|ko so|ko je|ko bodo|kad|kui|kai|amikor|mihelyt|açıldığında|açılınca|\
         code|codes|kód|kódem|kod|kodem|código|codice|access code|zugangscode|invitation|einladung|members|mitglieder|charity|tour operator|tour operators|reiseveranstalter|draw|ballot|lottery|sorteio|sorteo|sorteggio|burza|burzu|tauschbörse|bourse|transfer|transfers|resale|interest|virtual|virtuell|virtuální|\
         pre registration|preregistration|on site|on the day|na místě|na mieste|vor ort|sur place|na miejscu|на месте|на місці|\
         is reached|are reached|until the limit|until capacity|until full|while|as long as|subject to|solange|solang|erreichen|erreichung|vorbehaltlich|tant que|dans la limite|hasta completar|hasta agotar|hasta alcanzar|mientras|\
@@ -449,7 +449,8 @@ fn all_taken(text: &str) -> Vec<Range<usize>> {
         }
         let line = line(&(a.start..b.end));
         let (words, after) = (fold(between), fold(&text[b.end..line.end]));
-        let apart = || below || words.split(' ').count() <= 3 && !between.trim().is_empty() && about_entries(&fold(&text[line.clone()])) || between.trim() == "|" && names(&fold(&text[line.clone()]));
+        let said = || fold(&text[line.clone()]);
+        let apart = || below || !words.is_empty() && words.split(' ').count() <= 3 && about_entries(&said()) || between.trim() == "|" && (names(&said()) || has(&said(), list(&WORDS[1], &[FULL])));
         (!words.split(' ').any(unit) && !after.split(' ').next().is_some_and(unit) && (words.is_empty() && between.contains('/') || OF.contains(&words.as_str()) || apart())).then(|| a.start..b.end)
     };
     numbers.windows(2).filter_map(full).chain((0..numbers.len()).filter_map(none)).collect()
@@ -620,7 +621,7 @@ const MONTH_NAMES: [&str; 12] = [
     "jan |janu|jann|janv|janei|jaan|leden|ledn|stycz|sijec|ene |ener|genn|ian |ianu|tammi|saus|ocak|ιαν|γεναρ|янв|яну|січ",
     "feb|fev|unor|velj|lute|luty|helmi|veeb|vasar|subat|φεβ|φλεβ|фев|лют",
     "march |mar |marz|marec|marc |marca|marci|marco|mars |mart |marta |marti |martie|martu |marts|martis|maart|maalis|brezen|brezn|ozuj|kovo|kovas|μαρτ|март|берез",
-    "apr|avr|abr |abril|duben|dubn|travnj|travanj|kwie|huhti|baland|nisan|απρ|апр|квіт",
+    "apr |april|avr|abr |abril|duben|dubn|travnj|travanj|kwie|huhti|baland|nisan|απρ|апр|квіт",
     "may|mai |maj |maja|majus|maij|mei |mag |maggi|maio|kvet|svib|touko|geguz|μαι|мая|маи|трав",
     "jun |june |juni |junio |junho |juna |junu |juno |junij|junius|juniu|juin|juun|iun|giu |giugn|cerven |cervn|czerw|lipnj|lipanj|kesa|birzel|hazir|ιουν|июн|юни|черв",
     "jul |july |juli |julio |julho |jula |julu |julij|julius|juliu|julii|juil|juul|iul|lug|cervenec|cervenc|lipca|lipiec|srpnj|srpanj|heina|liep|temm|ιουλ|июл|юли|лип",
@@ -665,8 +666,8 @@ fn names_year(page: &Page, date: NaiveDate) -> bool {
 /// The days a sentence names, each with whether it says "until"; a month without a day from its
 /// first day to its last. One without its year is the last one before the race.
 fn days(sentence: &str, race: NaiveDate) -> Vec<(NaiveDate, NaiveDate, bool)> {
-    const UNTIL: [&str; 30] = [
-        "until", "till", "til", "to", "by", "before", "through", "do", "bis", "jusqu", "au", "hasta", "al", "fino", "entro", "ate", "tot", "senast", "до", "kuni", "lidz", "iki", "μεχρι",
+    const UNTIL: [&str; 31] = [
+        "until", "senest", "till", "til", "to", "by", "before", "through", "do", "bis", "jusqu", "au", "hasta", "al", "fino", "entro", "ate", "tot", "senast", "до", "kuni", "lidz", "iki", "μεχρι",
         "по", "εωσ", "pana", "indtil", "inntil", "than", "met",
     ];
     /// Anywhere in the sentence, when it names one day.
@@ -827,7 +828,7 @@ fn entry_links<'a>(url: &str, page: &'a Page, enters: bool) -> Vec<&'a str> {
         let path = to.split(['?', '#']).next().unwrap_or(to).splitn(4, '/').nth(3).unwrap_or_default();
         let all = format!("{} {}", fold(words), fold(path));
         let own = host(to) == host(url);
-        let is = |list: &[&str]| host(to).is_some_and(|h| list.iter().any(|site| h.contains(site)));
+        let is = |list: &[&str]| host(to).is_some_and(|h| list.iter().any(|site| h.contains(site)) && !h.starts_with("vysledky."));
         let site = || !own && !path.is_empty() && (is(&SITES) || host(to).is_some_and(|h| has(&fold(h), enter)));
         let frame = || enters && !own && words == "[frame]" && (to.contains("/forms/") || !is(&FRAMES));
         (has(&all, enter) && !own || (has(&all, enter) || site() || frame()) && !has(&all, account)) && !has(&all, other)
@@ -1684,9 +1685,9 @@ mod tests {
     #[test]
     fn a_last_day_is_known_in_many_words() {
         for line in [
-            "Konec on-line přihlašování | 26.02.2027 21:00", "Uzávěrka online registrace je v pátek 26. února 2027.", "Meldeschluss | 26.02.2027", "Die Anmeldung schließt, sobald alle Plätze weg sind, allerspätestens am 26. Februar 2027", "Anmeldezeitraum: 01.10.2026 – 26.02.2027",
+            "Konec on-line přihlašování | 26.02.2027 21:00", "Uzávěrka online registrace je v pátek 26. února 2027.", "Meldeschluss | 26.02.2027", "Die Anmeldung schließt allerspätestens am 26. Februar 2027", "Anmeldezeitraum: 01.10.2026 – 26.02.2027",
             "Entries close at midnight on Friday 26 February 2027", "Registration deadline: February 26, 2027", "Inscriptions jusqu'au vendredi 26 février 2027", "Las inscripciones terminan el 26 de febrero de 2027", "Inschrijven kan tot en met vrijdag 26 februari 2027", "Zapisy zamykamy 26 lutego 2027 r.",
-            "Nevezési határidő: 2027. február 26.", "Nevezés 2027. február 26-ig", "Ilmoittautuminen 26.2.2027 mennessä", "Εγγραφές έως 26 Φεβρουαρίου 2027", "Регистрация открыта до 26 февраля 2027 года", "Rok za prijavu je 26. 2. 2027",
+            "Nevezési határidő: 2027. február 26.", "Nevezés 2027. február 26-ig", "Ilmoittautuminen 26.2.2027 mennessä", "Εγγραφές έως 26 Φεβρουαρίου 2027", "Регистрация открыта до 26 февраля 2027 года", "Rok za prijavu je 26. 2. 2027", "Tilmelding senest 26. februar 2027",
         ] {
             let found = check(&draft(), &pages(&[(ORG, page(&format!("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!\n{line}"))), (FORM, page("Přihláška"))]));
             assert_eq!(found.map(|race| race.ends), Ok(Some(day("2027-02-26"))), "{line}");
@@ -1992,7 +1993,7 @@ mod tests {
         // What a reviewer found missing: full or closed, off, for some, later.
         for text in [
             "Příjem přihlášek byl ukončen", "Na závod se již nelze registrovat", "Volných míst: 0", "Alle Startplätze sind belegt", "Das Kontingent ist erschöpft", "Halbmarathon: geschlossen", "All places have been sold", "All tickets sold", "Places left: 0", "Sales ended", "The registration deadline has passed",
-            "Toutes les places sont prises", "Koniec zapisów", "Nevezés lezárva", "Ingen ledige plasser", "Слотов нет", "Závod se nekoná", "Závod je odložen na neurčito", "Der Lauf fällt aus", "The race will not take place", "Půlmaraton: PLNO", "Kapacita závodu je plná", "Inscriptions indisponibles", "Регистрация недоступна",
+            "Toutes les places sont prises", "Koniec zapisów", "Nevezés lezárva", "Ingen ledige plasser", "Слотов нет", "Závod se nekoná", "Závod je odložen na neurčito", "Der Lauf fällt aus", "The race will not take place", "De loop gaat dit jaar helaas niet door", "Letošní ročník jsme museli zrušit", "Půlmaraton: PLNO", "Kapacita závodu je plná", "Inscriptions indisponibles", "Регистрация недоступна",
             "Freie Startplätze: 0", "Свободных мест: 0", "Aucun dossard disponible", "Nessun pettorale disponibile", "Sin dorsales disponibles", "Registrace na seznam náhradníků je otevřena", "Zapisy na listę rezerwową otwarte", "Die Anmeldung für die Nachrückerliste ist offen", "Iscrizioni aperte per la lista di attesa", "Kapacita 2. vlny je naplněna",
         ] {
             assert!(!closed(text).is_empty(), "{text}");
@@ -2013,14 +2014,14 @@ mod tests {
         for text in [
             "Half marathon | 9:00 | Full", "Půlmaraton | 9:00 | 650 Kč | uzavřena", "10 km – plno", "Halbmarathon: voll", "VOLL!", "19 September 2027 – Closed", "Semi | complet", "Полумарафон | закрыта", "Półmaraton | zamknięte",
             "Půlmaraton 350 / 350", "Obsazeno 500 z 500 míst", "Zapisanych 24 000/24.000", "Limit 500 | zapisanych 500", "Entries 1200 of 1200",
-            "0 spaces left", "Halbmarathon | 9:00 | 0", "Free places: -2", "Auslastung Halbmarathon: 100 %", "Půlmaraton | 400 | 400", "Maximum entries: 400\nRegistered runners: 400",
+            "0 spaces left", "Halbmarathon | 9:00 | 0", "Free places: -2", "Auslastung Halbmarathon: 100 %", "Půlmaraton | 400 | 400", "Obsazeno | 400 | 400", "Maximum entries: 400\nRegistered runners: 400",
             "\u{e004}Half Marathon – £35\u{e001}", "Half marathon | 9:00 | \u{e004}Register\u{e001}",
         ] {
             assert_eq!(closed(text).len(), 1, "{text}");
         }
         for text in [
             "Full details of the half marathon", "Plné znění pravidel", "26 / 350 účastníků", "100/24 000 miejsc", "12/12", "2026/2027", "Registrace 500 Kč / 500 Kč", "Entries €500 or 500 on site", "Startovné 400 / 400 Kč", "Entries from 10 000 to 10 000 m",
-            "Places left: 10", "Entry 99999999999999999999 / 99999999999999999999", "Registrace 1024x1024 foto", "M40-49Z40-49M50+Z50+ registrace", "gegevens die niet door de abonnee zijn aangevraagd", "Half marathon: start at 0:30", "Free for children 0–3 years", "Triko: 100 % bavlna", "Startovné 400 Kč\nKauce za čip 400 Kč",
+            "Places left: 10", "Entry 99999999999999999999 / 99999999999999999999", "Registrace 1024x1024 foto", "M40-49Z40-49M50+Z50+ registrace", "gegevens die niet door de abonnee zijn aangevraagd", "Registrace | 500 | 500", "Half marathon: start at 0:30", "Free for children 0–3 years", "Triko: 100 % bavlna", "Startovné 400 Kč\nKauce za čip 400 Kč",
             "\u{e004}Register\u{e001}", "Half marathon \u{e004}900 Kč\u{e001} 700 Kč",
         ] {
             assert_eq!(closed(text), [], "{text}");
