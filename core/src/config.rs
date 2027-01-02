@@ -500,9 +500,10 @@ pub const AGENT_FIXED: [&str; 11] = [
 /// The paired iPhone: never changed by the agent (`iphone` is fixed as a whole) and left out of
 /// what it reads (its keys).
 const AGENT_IPHONE: &str = "iphone";
-/// Left out of what the agent reads: tokens and keys, and what the user wrote for the coach's review
-/// alone (plans set ahead come with `get_plan`).
-const AGENT_HIDDEN: [&str; 5] = ["plan_overrides", "phone.devices", "sport.topic", "sport.coach.about", AGENT_IPHONE];
+/// Left out of what the agent reads: tokens and keys, where the user lives (the coach's agent reads
+/// the pages of strangers, and a command of the user's has every tool), and what they wrote for the
+/// coach's review alone (plans set ahead come with `get_plan`).
+const AGENT_HIDDEN: [&str; 6] = ["plan_overrides", "phone.devices", "address", "sport.topic", "sport.coach.about", AGENT_IPHONE];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1513,8 +1514,9 @@ mod tests {
         assert!(c.agent_patch(&serde_json::json!({ "no_such": 1 })).is_err());
         assert!(c.agent_patch(&serde_json::json!({ "sound": "loud" })).is_err());
         assert!(c.agent_patch(&serde_json::json!({ "profiles": { "full": 840 } })).unwrap_err().ends_with(": profiles.full"));
-        // Tokens and keys never reach the agent, nor what the user wrote for the coach.
+        // Tokens and keys never reach the agent, nor the address and what the user wrote for the coach.
         let v = c.agent_view();
+        assert!(v.get("address").is_none());
         assert!(v["sport"]["coach"]["km"].is_number() && v["sport"]["coach"].get("about").is_none() && v["sport"].get("topic").is_none());
         assert!(v["phone"].get("devices").is_none() && v.get("iphone").is_none() && v.get("plan_overrides").is_none());
         assert_eq!(v["agent_settings"], "outside_study");

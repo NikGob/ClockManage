@@ -1,7 +1,8 @@
 // The iPhone side of ClockManage: pair with the PC through ntfy.sh, show the day (the timer and
-// the plan) the PC sends, and while Meals is on show the shopping list, ask for a new one, mark its
-// products and edit the diet; the PC's news come as pushes. Pages under a bottom bar, like the
-// Android app; nothing here blocks anything. What it sends goes to the address the PC tells it
+// the plan) the PC sends, while Meals is on show the shopping list, ask for a new one, mark its
+// products and edit the diet, and while Sport is on show the workout, the coach's words and the
+// races; the PC's news come as pushes. Pages under a bottom bar, like the Android app; nothing here
+// blocks anything. What it sends goes to the address the PC tells it
 // (backend/src/inbox.rs): ntfy.sh takes no messages from web pages of other sites.
 // Same sealing as core/src/relay.rs: AES-256-GCM, base64url(nonce ‖ ct).
 const NTFY = 'https://ntfy.sh';

@@ -28,7 +28,7 @@ impl Point {
         (12_742.0 * h.sqrt().min(1.0).asin()).round() as u32
     }
 
-    /// To a tenth of a degree, about ten km: all that an AI learns of where the user lives.
+    /// To a tenth of a degree, about ten km: all that the coach's AI learns of where the user lives.
     pub fn rough(self) -> Point {
         let tenth = |degrees: f64| (degrees * 10.0).round() / 10.0;
         Point { lat: tenth(self.lat), lon: tenth(self.lon) }

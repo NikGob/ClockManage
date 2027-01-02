@@ -1,6 +1,6 @@
 //! The AI the app works with (Settings → AI): Claude Code, the app itself with the user's own API
 //! key, or a command of the user's. It makes the shopping lists (`crate::meals`), looks for races
-//! and judges the training (`crate::sport`). `backend/src/ai.rs` runs it.
+//! and judges the training (`crate::coach`). `backend/src/ai.rs` runs it.
 
 use std::collections::BTreeMap;
 

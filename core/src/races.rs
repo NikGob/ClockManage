@@ -251,7 +251,8 @@ fn denies(sentence: &str, name: &str) -> bool {
     // part that says "open".
     let open = |part: &&str| says_open(&fold(part));
     let parts = || sentence.split([',', ';', '(', ')', '–', '—']);
-    says(sentence, no) || parts().filter(|part| open(part) || !parts().any(|part| open(&part))).any(|part| says(part, later))
+    let one_is_open = parts().any(|part| open(&part));
+    says(sentence, no) || parts().filter(|part| !one_is_open || open(part)).any(|part| says(part, later))
 }
 
 /// The folded words of a text without the name of the race, with a space on both ends: "the 23rd
@@ -292,17 +293,20 @@ fn told(text: &str) -> Vec<String> {
 }
 
 /// The whole sentences in which a quote stands, at every place: "Entries are open" may go on "to
-/// members only".
+/// members only". One that has it many times comes once.
 fn quoted(text: &str, quote: &str) -> Vec<String> {
     let (f, said, all) = (Folded::new(text), fold(quote), sentences(text));
     let sentence = |at: usize| all.iter().find(|s| s.contains(&at)).cloned().unwrap_or(0..text.len());
     let gap = |at: usize| f.text.as_bytes().get(at).is_none_or(|c| *c == b' ');
-    f.text
+    let mut whole: Vec<String> = f
+        .text
         .match_indices(&said)
         .map(|(at, _)| (at, at + said.len()))
         .filter(|(from, to)| (*from == 0 || gap(from - 1)) && gap(*to))
         .map(|(from, to)| text[sentence(f.place(text, from, to).start).start..sentence(f.place(text, to - 1, to).start).end].trim().to_string())
-        .collect()
+        .collect();
+    whole.dedup();
+    whole
 }
 
 /// A place on a page that says entries are closed, or may say so.

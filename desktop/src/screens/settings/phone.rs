@@ -129,8 +129,8 @@ impl Settings {
         });
     }
 
-    /// The iPhone web app: the day and, while Meals is on, the shopping list, through ntfy.sh. It works
-    /// with Meals off too.
+    /// The iPhone web app: the day and, while they are on, Meals and Sport, through ntfy.sh. It works
+    /// with both off too.
     fn iphone_rows(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, cfg: &mut Config, ip: &IphoneState) {
         let s = Theme::get(ui.ctx()).scheme;
         let tz = c.snap.meta.tz_offset_min;

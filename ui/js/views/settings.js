@@ -214,8 +214,8 @@ export function mountSettings(root, ctx) {
       </section>`;
   }
 
-  // The iPhone web app: the day and, while Meals is on, the shopping list, through ntfy.sh. It
-  // works with Meals off too.
+  // The iPhone web app: the day and, while they are on, Meals and Sport, through ntfy.sh. It works
+  // with both off too.
   function iphoneRows() {
     if (!iphone) return '';
     const pr = iphone.pairing;

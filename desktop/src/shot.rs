@@ -7,7 +7,7 @@
 //!
 //! Steps, separated by `;`:
 //! - `wait:n` frames, `waitms:n` milliseconds;
-//! - `route:today|plan|meals|block|log|settings`;
+//! - `route:today|plan|meals|sport|block|log|settings`;
 //! - `move:x,y`, `click:x,y`, `rclick:x,y`, `dblclick:x,y`, `hold:x,y,ms` (logical points),
 //!   `wheel:x,y,dy`, `key:escape|enter|tab|…` (`key:ctrl+a`), `type:text`;
 //! - `size:WxH` resizes the window;

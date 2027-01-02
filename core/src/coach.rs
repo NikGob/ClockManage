@@ -82,8 +82,8 @@ impl Coach {
         tz.iana_name().and_then(|name| name.rsplit_once('/')).filter(|(area, _)| *area != "Etc").map(|(_, city)| city.replace('_', " ")).unwrap_or_default()
     }
 
-    /// The order of the races, the best first: how near one is counts most, and how soon it is right
-    /// after that. The whole of `km` weighs as much as eight months.
+    /// The order of the races, the best first: near and soon weighed together. The whole of `km`
+    /// weighs as much as eight months.
     pub fn rank(&self, km: u32, today: NaiveDate, date: NaiveDate) -> i64 {
         i64::from(km) * 240 + (date - today).num_days() * i64::from(self.km)
     }
@@ -338,7 +338,7 @@ pub fn prompt(job: Job, lang: &str) -> String {
              1) Call get_races: the distances the user wants, `home` (their city, or only the country and where in it they live, to a tenth of a degree), how many km around it, the days a race may be on, and what is saved already. \
              The user doesn't see a saved race whose `state` isn't \"open\": read its pages first of all and save it again if one can enter.\n\
              2) Collect candidates with find_races, a calendar. Ask for the user's country first: it answers with its regions. Ask again with every region that lies at least partly within `km` of home. \
-             When a border is nearer than that, do the same for the countries behind it, all of them in one turn. You get the races of the wanted distances within `km`, the best first: how near one is counts most, and how soon it is right after that. \
+             When a border is nearer than that, do the same for the countries behind it, all of them in one turn. You get the races of the wanted distances within `km`, the best first: the near and soon ones. \
              If you can search the web, also look there for races near home that the calendar lacks, above all when it gives few or doesn't have the country.\n\
              3) Pick about 25 candidates from the top of that order, but some of every wanted distance, well-known races and small ones. When there are fewer, take them all. \
              Judge those you have found yourself the same way: a near race before a far one, and the sooner the better. Three or four months ahead is fine too; take later ones only when there are too few before.\n\

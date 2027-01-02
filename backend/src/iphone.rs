@@ -1,7 +1,7 @@
 //! The paired iPhone web app (`pwa/`), whether Meals is on or off: pairing, Web Push out, and the
 //! end-to-end sealed messages both ways (`clockmanage_core::relay`). Down through ntfy.sh go the
-//! day (the timer, the plan and today's workout), the diet and the shopping list; up through
-//! `crate::inbox` come its push subscription, while Meals is on a new list asked for, marks and
+//! day (the timer, the plan and today's workout), the diet, the shopping list, the coach's words and
+//! the races; up through `crate::inbox` come its push subscription, while Meals is on a new list asked for, marks and
 //! diet edits, and while Sport is on the buttons of its page. Its thread starts once an iPhone is
 //! linked.
 
