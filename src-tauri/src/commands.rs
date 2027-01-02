@@ -13,6 +13,7 @@ use clockmanage_backend::{system, Shared, Snapshot};
 use clockmanage_core::clock::Ts;
 use clockmanage_core::config::DayKind;
 use clockmanage_core::day::{PlanBlock, SingleCfg};
+use clockmanage_core::meals::Mark;
 use clockmanage_core::stats::DayStats;
 use clockmanage_core::Config;
 use serde_json::Value;
@@ -283,8 +284,29 @@ pub fn meals_state(s: S) -> MealsView {
 }
 
 #[tauri::command(async)]
-pub fn meals_pick_now(s: S) -> Result<(), String> {
-    meals::meals_pick_now(&s)
+pub fn meals_new_list(s: S) -> Result<(), String> {
+    meals::meals_new_list(&s)
+}
+
+#[tauri::command(async)]
+pub fn meals_mark(s: S, name: String, mark: Mark, on: bool) -> Result<(), String> {
+    meals::meals_mark(&s, &name, mark, on)
+}
+
+#[tauri::command(async)]
+pub fn meals_another(s: S, name: String) -> Result<String, String> {
+    meals::meals_another(&s, &name)
+}
+
+#[tauri::command(async)]
+pub fn meals_refresh(s: S) {
+    meals::meals_refresh(&s)
+}
+
+#[tauri::command]
+pub async fn meals_set_key(s: S<'_>, provider: String, key: String) -> Result<String, String> {
+    let shared = s.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || meals::meals_set_key(&shared, clockmanage_core::meals::provider(&provider), &key)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

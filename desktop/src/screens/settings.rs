@@ -23,7 +23,7 @@ mod look;
 mod phone;
 mod segments;
 mod tz;
-mod week;
+pub(super) mod week;
 
 pub use tz::TimeZoneDialog;
 
@@ -142,7 +142,7 @@ impl Settings {
                     self.phone(ui, c, &mut cfg);
                     shown += 1;
                 }
-                if matches(&["еда", "meals", "food", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
+                if matches(&["еда", "meals", "food", "список покупок", "покупки", "shopping list", "магазины", "stores", "диет", "diet", "wolt", "вольт", "доставк", "delivery", "адрес", "address", "агент", "agent"]) {
                     let _p = crate::perf::Span::new("s_meals");
                     self.meals(ui, c, &mut cfg);
                     shown += 1;
@@ -459,7 +459,7 @@ fn info_at(ui: &mut Ui, rect: Rect, text: &str) {
 }
 
 /// A tooltip that wraps (the explanations are paragraphs), shown while hovered.
-fn tip(r: &Response, text: &str) {
+pub(super) fn tip(r: &Response, text: &str) {
     let _hp = crate::perf::Span::new("h_tip");
     if text.is_empty() || !r.ctx.data(|d| d.get_temp::<bool>(Id::new("md3e-tooltips"))).unwrap_or(true) {
         return;
@@ -674,7 +674,7 @@ fn parse_hm(text: &str) -> Option<u32> {
 /// A time field ("HH:MM", a clock at its end) that saves when it is left or on Enter, not on
 /// every typed digit. `Some(minutes)` once a new time was typed in; a wrong one shows the saved
 /// time again.
-fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
+pub(super) fn time_field(ui: &mut Ui, edits: &mut HashMap<String, String>, key: &str, cur: u32, enabled: bool) -> Option<u32> {
     let buf = edits.entry(key.to_owned()).or_insert_with(|| hm(cur));
     let r = field(ui, Id::new(("cm-time", key)), buf, 112.0, Some(Icon::Schedule), enabled);
     if r.lost_focus() {

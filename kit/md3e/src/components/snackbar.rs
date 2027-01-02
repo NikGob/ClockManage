@@ -673,7 +673,7 @@ fn layout(
             0.0
         };
     let avail_text = (max_w - TEXT_LEFT - right).max(80.0);
-    // Natural width first, then wrap at the available width (max 2 lines).
+    // Natural width first, then wrap at the available width: an error says why at its end.
     let natural = common::plain(
         painter,
         text,
@@ -690,11 +690,11 @@ fn layout(
     );
     job.wrap = TextWrapping {
         max_width: text_w,
-        max_rows: 2,
+        max_rows: 8,
         ..TextWrapping::default()
     };
     let galley = painter.layout_job(job);
-    let lines: f32 = if galley.size().y > 24.0 { 2.0 } else { 1.0 };
+    let lines = galley.rows.len() as f32;
     Layout {
         size: vec2(width, (32.0 + 20.0 * lines).max(60.0)),
         text: galley,

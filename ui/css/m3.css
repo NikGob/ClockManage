@@ -358,7 +358,7 @@ dialog.m3[open] .dlg > * { animation: rise-in var(--dur-spring) var(--spring-fas
 /* ---- snackbar ---- */
 .snackbar {
   position: fixed; left: 50%; bottom: 24px; z-index: 50;
-  min-width: 288px; max-width: min(560px, calc(100vw - 32px));
+  width: max-content; min-width: 288px; max-width: min(560px, calc(100vw - 32px));
   padding: 14px 16px; border-radius: var(--shape-xs);
   background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface);
   display: flex; gap: 12px; align-items: center;
@@ -486,7 +486,7 @@ dialog.m3[open] .dlg > * { animation: rise-in var(--dur-spring) var(--spring-fas
   .doodle .pop, .doodle .fade { opacity: 1; }
   .doodle .wag-arcs { opacity: .5; }
 }
-.snackbar #snack-act { min-width: 0; white-space: nowrap; }
+.snackbar #snack-act { flex: none; white-space: nowrap; }
 .snackbar #snack-act[hidden] { display: none; }
 .snackbar { overflow: hidden; }
 .snackbar .snack-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--md-sys-color-inverse-primary); transform-origin: left; }

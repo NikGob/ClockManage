@@ -1,5 +1,5 @@
-// Pushes from the PC (meal picks, the end of a break or a segment): show the notification at once
-// (iOS revokes silent pushes) and keep the picks for the page.
+// Pushes from the PC (a shopping list, the end of a break or a segment): show the notification at
+// once (iOS revokes silent pushes) and leave the list for the page.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
@@ -7,20 +7,32 @@ self.addEventListener('push', (e) => {
   let msg = {};
   try { msg = e.data ? e.data.json() : {}; } catch { msg = { title: 'ClockManage', body: e.data?.text() || '' }; }
   e.waitUntil((async () => {
-    if (msg.picks) {
-      const cache = await caches.open('cm');
-      await cache.put('picks.json', new Response(JSON.stringify(msg.picks), { headers: { 'Content-Type': 'application/json' } }));
-    }
     await self.registration.showNotification(msg.title || 'ClockManage', { body: msg.body || '', icon: 'icon-192.png', tag: msg.tag || 'meals' });
-    for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage('picks');
+    // The end of a break is nothing to Meals.
+    if (msg.tag === 'day') return;
+    // 0.7.0, the version before the shopping list, calls it `picks`.
+    const list = msg.list || msg.picks;
+    try {
+      const cache = await caches.open('cm');
+      const kept = await (await cache.match('picks.json'))?.json();
+      // The same list from the relay is better: it has the pictures and the links.
+      if (list && !(kept?.at >= list.at)) await cache.put('picks.json', new Response(JSON.stringify(list), { headers: { 'Content-Type': 'application/json' } }));
+      // 0.7.0 tells of a run that gave nothing only so: by a push without picks and without a tag.
+      if (!list && !msg.tag) await cache.put('over', new Response());
+    } catch { /* storage may be unavailable */ }
+    for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage('meals');
   })());
 });
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   e.waitUntil((async () => {
-    const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (open.length) return open[0].focus();
-    return self.clients.openWindow('./');
+    const meals = e.notification.tag === 'meals';
+    // iOS opens an installed app where it was, whatever the URL: the page finds this note.
+    if (meals) try { await (await caches.open('cm')).put('open', new Response()); } catch { /* storage may be unavailable */ }
+    const [page] = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (!page) return self.clients.openWindow('./');
+    if (meals) page.postMessage('meals');
+    return page.focus();
   })());
 });

@@ -3,6 +3,8 @@
 //! show through [`Host`]; it calls the functions in [`app`] (and [`meals`], [`iphone`]) for
 //! what the user does.
 
+mod agent;
+mod api_key;
 pub mod app;
 pub mod blocker;
 #[cfg(target_os = "linux")]
@@ -30,7 +32,7 @@ pub use app::{Shared, Snapshot};
 pub enum UiEvent {
     /// The config changed (settings, plan, templates, a paired phone): read it again.
     Config,
-    /// Meals picks or their status changed.
+    /// The shopping list or a run of the agent changed.
     Meals,
     /// The iPhone link changed.
     Iphone,

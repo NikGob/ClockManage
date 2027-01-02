@@ -179,6 +179,7 @@ material_icons! {
     Copy => "copy",
     Cart => "cart",
     Pin => "pin",
+    PushPin => "push_pin",
     Restaurant => "restaurant",
     Bed => "bed",
     Coffee => "coffee",

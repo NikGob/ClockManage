@@ -127,12 +127,14 @@ fn safe_to_restart(shared: &Shared) -> bool {
 }
 
 /// Nobody is in the middle of something: the window and the cards are closed, no end-of-block
-/// line is waiting, and the user has been away from the keyboard for a while.
+/// line is waiting, no shopping list is being made (the user may pay for it), and the user has been
+/// away from the keyboard for a while.
 fn user_away(shared: &Shared) -> bool {
     !shared.host.main_visible()
         && !shared.host.overlay_visible()
         && shared.snapshot().view.pending_note.is_none()
         && clockmanage_backend::system::idle_ms().is_some_and(|ms| ms >= AWAY_MS)
+        && !clockmanage_backend::meals::view(shared).running
 }
 
 fn refresh(u: &Updates, shared: &Shared) {

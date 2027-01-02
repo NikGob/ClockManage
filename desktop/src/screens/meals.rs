@@ -1,67 +1,43 @@
-//! "Еда" (Meals, an optional feature): the agent's picks of restaurants and stores with their
-//! dishes, "Pick now", and the settings: the diet, the delivery service and address, meal
-//! times, the paired iPhone and the agent. The screen shows only while Meals is on.
+//! "Еда" (Meals, an optional feature): the shopping list an agent makes for the diet, by store and
+//! by food (`list`), "New list", and the settings: the list days, the marked foods, the delivery
+//! address, the diet, the paired iPhone and the agent: Claude Code, the app itself with the user's
+//! API key, or a command. The screen shows only while Meals is on.
 //!
 //! Drawn as the web screen: sections with a coloured heading over rounded surfaces of rows
-//! (`.section`, `.surface`, `.setting`), at most 760 wide.
+//! (`.section`, `.surface`, `.setting`), the settings at most 760 wide.
 
+mod list;
 mod money;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use clockmanage_backend::{app, meals, Shared};
-use clockmanage_core::config::fmt_hm;
+use clockmanage_backend::meals::{self, MealsView};
+use clockmanage_backend::{app, Shared};
 use clockmanage_core::i18n::tr;
-use clockmanage_core::meals::{Meals as MealsCfg, PickDish, PickVenue, Picks};
+use clockmanage_core::meals::{Mark, Meals as MealsCfg, Provider, OWN_SERVICE};
 use clockmanage_core::tr;
 use clockmanage_core::Config;
 use egui::text::LayoutJob;
 use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2};
-use nikgob_md3e::components::{anim, tooltip, Button, LoadingIndicator, Size, Style};
+use nikgob_md3e::components::{anim, Button, FilterChip, InputChip, LoadingIndicator, Size, Style};
 use nikgob_md3e::{lerp_color, with_opacity, Icon, Theme, TypeRole, TypeStyle};
 
 use super::log::seg::{lay, segmented, state_layer, text, Text};
-use crate::app::{Ctx, Loader};
+use super::settings::{time_field, week::weekday};
+use crate::app::{Ctx, Loader, Undo};
 use crate::widgets;
-use money::money;
-
-/// What `meals_state` says, kept between frames.
-#[derive(Clone)]
-struct St {
-    /// The brand name of the chosen service.
-    service: String,
-    services: Vec<(&'static str, &'static str)>,
-    claude: Option<String>,
-    picks: Option<Picks>,
-    running: bool,
-    error: Option<String>,
-    paired: bool,
-}
-
-impl From<meals::MealsView> for St {
-    fn from(v: meals::MealsView) -> Self {
-        Self { service: v.service.to_owned(), services: v.services, claude: v.claude, picks: v.picks, running: v.running, error: v.error, paired: v.paired }
-    }
-}
+use list::List;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
-    Picks,
+    Stores,
+    Foods,
     Settings,
 }
 
-/// − value + limits, like the steppers in Settings.
-struct Step {
-    min: f64,
-    max: f64,
-    step: f64,
-}
-
-const STEP_KM: Step = Step { min: 0.5, max: 15.0, step: 0.5 };
-const STEP_LEAD: Step = Step { min: 5.0, max: 180.0, step: 5.0 };
-
-/// The column's width (`.readable`).
+/// The settings' width (`.readable`).
 const READABLE: f32 = 760.0;
 /// A row's padding inside a surface (`.setting { padding: 16px 20px }`) and its gaps.
 const ROW_PAD: Vec2 = Vec2::new(20.0, 16.0);
@@ -80,8 +56,17 @@ static SAVING: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 pub struct Meals {
-    state: Loader<St>,
+    /// What `meals_state` says, kept between frames.
+    state: Loader<Arc<MealsView>>,
+    /// Chosen at the first look: a saved address never switches it.
     tab: Option<Tab>,
+    list: List,
+    /// The next frame starts at the top.
+    to_top: bool,
+    /// Where the next pass scrolls to.
+    offset: Option<f32>,
+    /// What the agent printed before it failed shows.
+    details: bool,
     /// The diet being edited (`None`: the saved one shows).
     draft: Option<String>,
     diet_saved: Arc<AtomicBool>,
@@ -89,10 +74,17 @@ pub struct Meals {
     addr: Option<String>,
     addr_saved: Arc<AtomicBool>,
     finding: Arc<AtomicBool>,
-    picking: Arc<AtomicBool>,
-    new_time: String,
-    /// The custom agent command being typed.
-    agent_cmd: Option<String>,
+    asking: Arc<AtomicBool>,
+    /// The list time being typed (`time_field`).
+    edits: HashMap<String, String>,
+    /// What is typed and picked in the agent's settings (`agent_text`), until the config has it.
+    typed: HashMap<&'static str, String>,
+    /// When an AI service was picked: the page moves then.
+    picked_at: f64,
+    /// The user's own API key being typed: it goes to `meals_set_key` and nowhere else.
+    key: String,
+    key_saved: Arc<AtomicBool>,
+    checking: Arc<AtomicBool>,
 }
 
 /// Ready diets: (id, name, text), built when drawn so the texts are in the current language.
@@ -104,19 +96,9 @@ fn presets() -> [(&'static str, &'static str, &'static str); 3] {
     ]
 }
 
-fn kind_name(kind: &str) -> &'static str {
-    match kind {
-        "breakfast" => tr("meals_breakfast"),
-        "lunch" => tr("meals_lunch"),
-        "dinner" => tr("meals_dinner"),
-        _ => tr("meals_food_picks"),
-    }
-}
-
-/// The address and the diet are set: there is something to pick.
+/// The address is set: there are stores to make a list from.
 fn ready(cfg: &Config) -> bool {
-    let m = &cfg.meals;
-    !m.diet.trim().is_empty() && m.lat.is_some() && m.lon.is_some()
+    cfg.meals.location().is_some()
 }
 
 /// Apply `f` to the newest config's meals and save it (on a backend thread).
@@ -142,25 +124,24 @@ fn save(c: &Ctx<'_>, ok: Option<String>, done: Option<Arc<AtomicBool>>, f: impl 
     }
 }
 
-fn open(c: &Ctx<'_>, url: String) {
-    c.run(move |_| meals::open_url(&url));
-}
-
-fn step(v: f64, d: f64, lim: &Step) -> f64 {
-    (v + d * lim.step).clamp(lim.min, lim.max)
+/// Opens a page in the browser. The second press of a double click opens nothing: the page is
+/// already open, or the first press has moved the list and something else is under the pointer.
+fn open(ui: &Ui, c: &Ctx<'_>, url: &str) {
+    if !ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+        let url = url.to_owned();
+        c.run(move |_| meals::open_url(&url));
+    }
 }
 
 // ---- pieces ----
 
 /// What stands at the start of a row.
-enum Lead<'a> {
+enum Lead {
     None,
     /// `.badge`: a tinted rounded square with an icon.
     Badge(Icon),
     /// The agent at work.
     Busy,
-    /// A venue's photo; the badge stands in until it loads.
-    Photo(&'a str, Icon),
 }
 
 /// `.section`: a heading in the primary colour, a line under it, then its surface.
@@ -231,7 +212,7 @@ fn code(t: &str) -> String {
     format!("{CODE_ON}{t}{CODE_OFF}")
 }
 
-/// `.badge`: 40 × 40, corners 14, the soft tint, an icon.
+/// `.badge`: corners 14, the soft tint, an icon.
 fn paint_badge(ui: &Ui, rect: Rect, icon: Icon) {
     let s = Theme::get(ui.ctx()).scheme;
     ui.painter().rect_filled(rect, CornerRadius::same(14), lerp_color(s.surface_container_high, s.primary, 0.09));
@@ -241,12 +222,16 @@ fn paint_badge(ui: &Ui, rect: Rect, icon: Icon) {
 /// `.setting`: a lead, the title and a line under it, the controls on the right, all in the
 /// middle of the row; on a narrow window the controls go under the text. The controls' size is
 /// known from the frame before (a new row is laid out again before it shows).
-fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead<'_>, title: Option<&str>, desc: Option<&str>, right: Option<&mut dyn FnMut(&mut Ui)>) {
+fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead, title: Option<&str>, desc: Option<&str>, right: Option<&mut dyn FnMut(&mut Ui)>) {
     let s = Theme::get(ui.ctx()).scheme;
     let id = ui.id().with(("cm-meals-row", salt));
     let full = ui.available_width();
     let inner_w = (full - ROW_PAD.x * 2.0).max(1.0);
-    let lead_w = if matches!(lead, Lead::None) { 0.0 } else { 40.0 + ROW_GAP };
+    let side = match lead {
+        Lead::None => 0.0,
+        _ => 40.0,
+    };
+    let lead_w = if side > 0.0 { side + ROW_GAP } else { 0.0 };
     let right_size: Vec2 = if right.is_some() { ui.data(|d| d.get_temp(id)).unwrap_or(Vec2::new(0.0, 40.0)) } else { Vec2::ZERO };
     let stack = right.is_some() && right_size.x > 0.0 && (inner_w - lead_w - right_size.x - ROW_GAP < MIN_TEXT);
     let text_w = if stack || right.is_none() {
@@ -257,25 +242,18 @@ fn row(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, lead: Lead<'_>
     let t = title.map(|t| text(ui, T_STYLE, t, s.on_surface, text_w));
     let d = desc.map(|d| rich(ui, d, D_STYLE, s.on_surface_variant, text_w));
     let text_h = t.as_ref().map_or(0.0, |g| g.size().y) + d.as_ref().map_or(0.0, |g| g.size().y) + if t.is_some() && d.is_some() { 2.0 } else { 0.0 };
-    let lead_h = if matches!(lead, Lead::None) { 0.0 } else { 40.0 };
-    let head_h = text_h.max(lead_h);
+    let head_h = text_h.max(side);
     let h = if stack { head_h + 12.0 + right_size.y } else { head_h.max(right_size.y) };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(full, h + ROW_PAD.y * 2.0), Sense::hover());
     let inner = rect.shrink2(ROW_PAD);
     let head_cy = if stack { inner.top() + head_h / 2.0 } else { inner.center().y };
-    let lead_rect = Rect::from_min_size(Pos2::new(inner.left(), head_cy - 20.0), Vec2::splat(40.0));
+    let lead_rect = Rect::from_min_size(Pos2::new(inner.left(), head_cy - side / 2.0), Vec2::splat(side));
     match lead {
         Lead::None => {}
         Lead::Badge(icon) => paint_badge(ui, lead_rect, icon),
         Lead::Busy => {
             // In a child: `put` would move this row's cursor back up to the indicator.
             ui.new_child(UiBuilder::new().id_salt(("busy", id)).max_rect(lead_rect)).add(LoadingIndicator::new().size(40.0));
-        }
-        Lead::Photo(url, icon) => {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(lead_rect));
-            if !crate::photos::show(&mut child, url, Vec2::splat(40.0), 12) {
-                paint_badge(ui, lead_rect, icon);
-            }
         }
     }
     let mut y = head_cy - text_h / 2.0;
@@ -315,53 +293,27 @@ fn col(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// A round icon button, `(its size, the icon's)`: the stepper's (36, 20), the time chip's (32, 18).
-fn round_icon(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: Icon, (size, icon_size): (f32, f32), enabled: bool, color: Color32, tip: &str) -> Response {
-    let s = Theme::get(ui.ctx()).scheme;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let id = ui.id().with(("cm-meals-ib", salt));
-    let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
-    let fg = if enabled { color } else { with_opacity(s.on_surface, 0.38) };
-    if enabled {
-        state_layer(ui, &resp, rect, CornerRadius::same((size / 2.0) as u8), fg);
+/// The agent's setting `id`, with `provider` picked.
+fn agent_text<'a>(m: &'a mut MealsCfg, provider: &str, id: &str) -> &'a mut String {
+    match id {
+        "provider" => &mut m.provider,
+        "model" => m.models.entry(provider.to_owned()).or_default(),
+        "api-url" => &mut m.api_url,
+        _ => &mut m.agent_cmd,
     }
-    icon.widget(false, fg, icon_size).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(icon_size)));
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    tooltip(resp, tip, None)
 }
 
-/// `.num-step`: − value unit + in a pill; `Some(±1)` after a click.
-fn stepper(ui: &mut Ui, salt: &str, value: f64, lim: &Step, unit: &str) -> Option<f64> {
+/// The title of a setting and a line about it, above its field.
+fn heading(ui: &mut Ui, title: &str, about: &str) {
     let s = Theme::get(ui.ctx()).scheme;
-    // The number and its smaller unit on one baseline.
-    let format = |style: TypeStyle, color| egui::TextFormat { line_height: None, valign: Align::BOTTOM, ..style.text_format(color) };
-    let mut job = LayoutJob::default();
-    job.append(&widgets::dec(value, 1), 0.0, format(T_STYLE, s.on_surface));
-    if !unit.is_empty() {
-        job.append(&format!(" {unit}"), 0.0, format(TypeStyle::new(12.0, 16.0, 400, 0.0), s.on_surface_variant));
-    }
-    let g = ui.painter().layout_job(job);
-    let value_w = g.size().x.max(68.0);
-    let size = Vec2::new(2.0 + 36.0 + 2.0 + value_w + 2.0 + 36.0 + 2.0, 40.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(20), s.surface_container_highest);
-    let mut out = None;
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink(2.0)).layout(Layout::left_to_right(Align::Center)));
-    child.spacing_mut().item_spacing.x = 2.0;
-    let can_less = value - lim.step >= lim.min - 1e-9;
-    if round_icon(&mut child, (salt, "less"), Icon::Remove, (36.0, 20.0), can_less, s.on_surface_variant, tr("settings_less")).clicked() && can_less {
-        out = Some(-1.0);
-    }
-    let (vr, _) = child.allocate_exact_size(Vec2::new(value_w, 36.0), Sense::hover());
-    child.painter().galley(vr.center() - g.size() / 2.0, g, s.on_surface);
-    let can_more = value + lim.step <= lim.max + 1e-9;
-    if round_icon(&mut child, (salt, "more"), Icon::Add, (36.0, 20.0), can_more, s.on_surface_variant, tr("settings_more")).clicked() && can_more {
-        out = Some(1.0);
-    }
-    out
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        para(ui, title, T_STYLE, s.on_surface);
+        para(ui, about, D_STYLE, s.on_surface_variant);
+    });
 }
 
-/// `.chip` of the ready diets: an outlined pill, filled when chosen.
+/// `.chip` of the ready diets and the AI services: an outlined pill, filled when chosen.
 fn pill(ui: &mut Ui, salt: &str, label: &str, on: bool) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let t = text(ui, TypeRole::LabelLarge.style(), label, s.on_surface, f32::INFINITY);
@@ -377,30 +329,30 @@ fn pill(ui: &mut Ui, salt: &str, label: &str, on: bool) -> Response {
     }
     state_layer(ui, &resp, rect, r, fg);
     t.paint(ui.painter(), Pos2::new(rect.left() + 14.0, rect.center().y - t.size().y / 2.0), fg);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// `.time-chip`: "13:00 ×" on the tonal fill; true when × was clicked.
-fn time_chip(ui: &mut Ui, t: u32) -> bool {
-    let s = Theme::get(ui.ctx()).scheme;
-    let label = text(ui, TypeStyle::new(16.0, 24.0, 500, 0.0), fmt_hm(t), s.on_secondary_container, f32::INFINITY);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0 + label.size().x + 2.0 + 32.0 + 2.0, 36.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(18), s.secondary_container);
-    label.paint(ui.painter(), Pos2::new(rect.left() + 14.0, rect.center().y - label.size().y / 2.0), s.on_secondary_container);
-    let x = Rect::from_min_size(Pos2::new(rect.right() - 34.0, rect.top() + 2.0), Vec2::splat(32.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(x));
-    round_icon(&mut child, ("untime", t), Icon::Close, (32.0, 18.0), true, s.on_secondary_container, &tr!("meals_remove_time", time = fmt_hm(t))).clicked()
+/// What a field takes: words, a command, or a secret shown as dots.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    Code,
+    Secret,
 }
 
 /// `.field input`: an outlined box 40 tall, the text 14 px in from its sides.
-fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, mono: bool) -> Response {
+fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, kind: Kind) -> Response {
     let s = Theme::get(ui.ctx()).scheme;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
-    let font = if mono { FontId::new(13.0, FontFamily::Monospace) } else { TypeRole::BodyLarge.font_id() };
+    let font = if kind == Kind::Code { FontId::new(13.0, FontFamily::Monospace) } else { TypeRole::BodyLarge.font_id() };
+    let mut child = ui.new_child(UiBuilder::new().id_salt(("cm-meals-field-box", salt)).max_rect(rect).layout(Layout::left_to_right(Align::Center)));
     // Fainter than typed text, so an example never reads as a value.
-    let hint = egui::RichText::new(hint).font(font.clone()).color(with_opacity(s.on_surface_variant, 0.6));
+    child.visuals_mut().weak_text_color = Some(with_opacity(s.on_surface_variant, 0.6));
+    let hint = egui::RichText::new(hint).font(font.clone());
     let edit = egui::TextEdit::singleline(value)
         .id_salt(("cm-meals-field", salt))
+        .password(kind == Kind::Secret)
         .frame(egui::Frame::new().inner_margin(Margin::symmetric(14, 0)))
         .font(font)
         .text_color(s.on_surface)
@@ -408,7 +360,7 @@ fn field(ui: &mut Ui, salt: &str, value: &mut String, hint: &str, width: f32, mo
         .vertical_align(Align::Center)
         .min_size(rect.size())
         .desired_width(rect.width());
-    let resp = ui.new_child(UiBuilder::new().id_salt(("cm-meals-field-box", salt)).max_rect(rect)).add(edit);
+    let resp = child.add(edit);
     outline(ui, rect, &resp);
     resp
 }
@@ -457,9 +409,10 @@ fn outline(ui: &Ui, rect: Rect, resp: &Response) {
     ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(w, c), egui::StrokeKind::Inside);
 }
 
-/// A tonal button the size of the web's (40 tall).
+/// A tonal button the size of the web's (40 tall). (Without a salt of its own a `Button` loses the
+/// keyboard focus in the next frame.)
 fn tonal(ui: &mut Ui, label: &str, icon: Icon, enabled: bool) -> Response {
-    ui.add(Button::new(label).icon(icon).style(Style::Tonal).size(Size::S).enabled(enabled))
+    ui.add(Button::new(label).icon(icon).style(Style::Tonal).size(Size::S).enabled(enabled).id_salt(label))
 }
 
 impl Meals {
@@ -473,7 +426,10 @@ impl Meals {
         if self.addr_saved.swap(false, Ordering::Relaxed) {
             self.addr = None;
         }
-        let st = self.state.get(c, |s| Ok(St::from(meals::meals_state(s)))).and_then(|g| g.clone());
+        if self.key_saved.swap(false, Ordering::Relaxed) {
+            self.key.clear();
+        }
+        let st = self.state.get(c, |s| Ok(Arc::new(meals::meals_state(s)))).and_then(|g| g.clone());
         let st = match st {
             None => {
                 ui.add(LoadingIndicator::new());
@@ -485,132 +441,319 @@ impl Meals {
             }
             Some(Ok(st)) => st,
         };
-        egui::ScrollArea::vertical().id_salt("cm-meals").auto_shrink([false, false]).show(ui, |ui| {
-            // The scroll bar keeps its own lane (`scrollbar-gutter: stable`).
-            let w = (ui.available_width() - 16.0).min(READABLE);
-            ui.allocate_ui_with_layout(egui::vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(w);
+        let mut scroll = egui::ScrollArea::vertical().id_salt("cm-meals").auto_shrink([false, false]);
+        if std::mem::take(&mut self.to_top) {
+            self.offset = Some(0.0);
+            crate::photos::retry(ui);
+        }
+        if let Some(y) = self.offset.take() {
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        // The scroll bar keeps its own lane (`scrollbar-gutter: stable`), in the margin.
+        let area = ui.available_rect_before_wrap();
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area.with_max_x(area.right() + 16.0)));
+        // Room above the list (below it, under zero) for a store to stay in place where there is
+        // nothing to scroll; it closes, and the list glides to its end.
+        let (theme, glide_id) = (Theme::get(ui.ctx()), egui::Id::new("cm-meals-glide"));
+        let glide = anim::f32(ui.ctx(), glide_id, 0.0, theme.motion.default_spatial.without_bounce());
+        self.list.gliding = glide != 0.0;
+        let out = scroll.show(&mut ui, |ui| {
+            let top = ui.min_rect().top();
+            ui.add_space(glide.max(0.0));
+            ui.allocate_ui_with_layout(egui::vec2(area.width(), 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(area.width());
                 self.body(ui, c, &st);
             });
-            ui.add_space(24.0);
+            ui.add_space((-glide).max(0.0));
+            top
         });
+        if let Some(shift) = self.list.shift.take() {
+            let to = out.inner_rect.top() - out.inner + shift;
+            let end = out.content_size.y - out.inner_rect.height();
+            let past = if to < 0.0 { to } else if to > end.max(0.0) { to - end } else { 0.0 };
+            if past != 0.0 && !theme.reduced_motion {
+                anim::shift_f32(ui.ctx(), glide_id, -past);
+            }
+            self.offset = Some(to.max(0.0));
+        }
     }
 
-    /// Opened, or Meals or the iPhone changed: fetch the state again.
-    pub fn entered(&mut self) {
+    /// Opened: on the list, whatever tab it was left on, with the stores' times of now.
+    pub fn entered(&mut self, shared: &Arc<Shared>) {
+        self.tab = None;
+        self.list = List::default();
+        self.to_top = true;
+        self.changed();
+        meals::meals_refresh(shared);
+    }
+
+    /// Meals or the iPhone changed: fetch the state again.
+    pub fn changed(&mut self) {
         self.state.reload();
     }
 
-    fn body(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &St) {
-        // "Pick now" in the top bar (the web puts it in `ctx.setActions`).
+    fn body(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &MealsView) {
+        // Until the address is set there is nothing to make a list from: open on Settings.
+        let shown = *self.tab.get_or_insert(if ready(c.cfg) { Tab::Stores } else { Tab::Settings });
+        // "New list" in the top bar (the web puts it in `ctx.setActions`).
         c.top_actions(ui, |ui| {
-            let busy = self.picking.load(Ordering::Relaxed) || st.running;
-            if tonal(ui, tr("meals_pick_now"), Icon::Restaurant, !busy).clicked() && !busy {
-                self.picking.store(true, Ordering::Relaxed);
-                let flag = self.picking.clone();
-                c.run(move |s| {
-                    let r = meals::meals_pick_now(s);
-                    flag.store(false, Ordering::Relaxed);
-                    r
+            let busy = self.asking.load(Ordering::Relaxed) || st.running;
+            if tonal(ui, tr("meals_new_list"), Icon::Cart, !busy).clicked() && !busy {
+                self.new_list(c);
+            }
+        });
+        const TABS: [Tab; 3] = [Tab::Stores, Tab::Foods, Tab::Settings];
+        let opts = [(tr("meals_stores"), None), (tr("meals_foods"), None), (tr("main_settings"), None)];
+        let sel = TABS.iter().position(|t| *t == shown).unwrap_or(0);
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(if shown == Tab::Settings { READABLE } else { list::WIDTH }));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let tabs = ui.scope(|ui| segmented(ui, "meals-tab", &opts, sel));
+            if let Some(i) = tabs.inner {
+                self.go(c, TABS[i]);
+            }
+            match &st.list {
+                Some(_) if shown != Tab::Settings => about_list(ui, tabs.response.rect, st),
+                _ => ui.add_space(16.0),
+            }
+            match shown {
+                Tab::Settings => {
+                    self.settings_tab(ui, c, st);
+                    ui.add_space(24.0);
+                }
+                _ => self.list_tab(ui, c, st, shown),
+            }
+        });
+    }
+
+    fn go(&mut self, c: &Ctx<'_>, tab: Tab) {
+        self.commit_agent(c);
+        self.tab = Some(tab);
+        self.list = List::default();
+        self.to_top = true;
+    }
+
+    /// The diet on the screen, while it isn't the saved one.
+    fn unsaved_diet(&self, c: &Ctx<'_>) -> Option<String> {
+        self.draft.clone().filter(|d| *d != c.cfg.meals.diet)
+    }
+
+    /// Has the agent make a new list, and shows that it is at work.
+    fn new_list(&mut self, c: &Ctx<'_>) {
+        // The agent reads the saved diet: a list by another one than on the screen would be a surprise.
+        if let Some(text) = self.unsaved_diet(c) {
+            let saved = self.diet_saved.clone();
+            let run = move |s: &Arc<Shared>| {
+                save_now(s, |m| m.diet = text.trim().to_owned())?;
+                saved.store(true, Ordering::Relaxed);
+                Ok(tr("meals_the_diet_was_updated").to_owned())
+            };
+            c.say_undoable(tr("meals_the_diet_has_changes_that"), 10.0, Undo { label: tr("meals_save_the_diet"), run: Box::new(run) });
+            return;
+        }
+        if ready(c.cfg) {
+            self.go(c, Tab::Stores);
+        }
+        self.details = false;
+        self.asking.store(true, Ordering::Relaxed);
+        let flag = self.asking.clone();
+        c.run(move |s| {
+            let r = meals::meals_new_list(s);
+            flag.store(false, Ordering::Relaxed);
+            r
+        });
+    }
+
+    fn commit_agent(&mut self, c: &Ctx<'_>) {
+        if !self.typed.is_empty() {
+            save(c, None, None, self.typed_agent(c));
+        }
+    }
+
+    /// The AI service on the screen: a picked one shows at once, the config has it a moment later.
+    fn provider(&self, c: &Ctx<'_>) -> String {
+        self.typed.get("provider").unwrap_or(&c.cfg.meals.provider).clone()
+    }
+
+    /// What is typed into the agent's settings, as a change of the config.
+    fn typed_agent(&mut self, c: &Ctx<'_>) -> impl FnOnce(&mut MealsCfg) + Send + 'static {
+        self.typed.values_mut().for_each(|t| *t = t.trim().to_owned());
+        let (typed, provider) = (self.typed.clone(), self.provider(c));
+        move |m| typed.into_iter().for_each(|(id, t)| *agent_text(m, &provider, id) = t)
+    }
+
+    /// The agent is at work, or its last run failed: a card of its own.
+    fn status(&mut self, ui: &mut Ui, c: &Ctx<'_>, st: &MealsView) {
+        let s = Theme::get(ui.ctx()).scheme;
+        if st.running {
+            surface(ui, |ui| row(ui, "status", Lead::Busy, Some(tr("meals_the_agent_is_making_a_new_list")), Some(tr("meals_usually_2_4_minutes_10_at")), None));
+        } else if let Some(f) = &st.failed {
+            let (mut again, mut fold) = (false, false);
+            surface(ui, |ui| {
+                let mut buttons = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    again = tonal(ui, tr("meals_try_again"), Icon::Refresh, true).clicked();
+                    if !f.details.is_empty() {
+                        fold = ui.add(Button::new(tr("meals_details")).style(Style::Text).size(Size::S).id_salt("details")).clicked();
+                    }
+                };
+                row(ui, "status", Lead::Badge(Icon::Warning), Some(&st.lines.failed), Some(&f.text), Some(&mut buttons));
+                if self.details && !f.details.is_empty() {
+                    divider(ui);
+                    col(ui, |ui| para(ui, &code(&f.details), D_STYLE, s.on_surface_variant));
+                }
+            });
+            if fold {
+                self.details = !self.details;
+            }
+            if again {
+                self.new_list(c);
+            }
+        } else {
+            return;
+        }
+        ui.add_space(16.0);
+    }
+
+    fn list_tab(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &MealsView, shown: Tab) {
+        let Some(list) = &st.list else {
+            let ok = ready(c.cfg);
+            let hint = if ok { st.lines.note.as_str() } else { tr("meals_set_the_address_first") };
+            // A run that failed for the very reason the hint gives says it once.
+            if st.running || st.failed.as_ref().is_some_and(|f| f.text != hint) {
+                self.status(ui, c, st);
+            }
+            if st.running {
+                return;
+            }
+            let mut go = false;
+            surface(ui, |ui| {
+                let mut button = |ui: &mut Ui| go = tonal(ui, tr("main_settings"), Icon::Settings, true).clicked();
+                row(ui, "hint", Lead::None, None, Some(hint), if ok { None } else { Some(&mut button) });
+            });
+            if go {
+                self.go(c, Tab::Settings);
+            }
+            return;
+        };
+        if st.running || st.failed.is_some() {
+            ui.add_space(12.0);
+            self.status(ui, c, st);
+        }
+        match shown {
+            Tab::Foods => list::by_food(ui, c, st, list),
+            _ => self.list.by_store(ui, c, st, list),
+        }
+        // At 1080 × 800 the ten stores fill the window to its edge.
+        ui.add_space(6.0);
+    }
+
+    fn settings_tab(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &MealsView) {
+        let s = Theme::get(ui.ctx()).scheme;
+        let mut m = c.cfg.meals.clone();
+        let provider = self.provider(c);
+        // While a save is on its way the config is behind: a text put back must be saved again.
+        if SAVING.try_lock().is_ok() {
+            self.typed.retain(|id, t| t != agent_text(&mut m, &provider, id));
+        }
+
+        // The list: its days, its time and the marked foods.
+        section(ui, tr("meals_shopping_list"), Some(tr("meals_the_agent_picks_what_your_diet")), |ui| {
+            let mut day = None;
+            let mut chip = |ui: &mut Ui, i: usize| {
+                if ui.add(FilterChip::new(weekday(i), m.list_days[i]).id_salt(("cm-list-day", i))).clicked() {
+                    day = Some(i);
+                }
+            };
+            if ui.available_width() >= 660.0 {
+                let mut days = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    (0..7).rev().for_each(|i| chip(ui, i));
+                };
+                row(ui, "days", Lead::None, Some(tr("meals_comes_on")), None, Some(&mut days));
+            } else {
+                col(ui, |ui| {
+                    ui.label(T_STYLE.rich(tr("meals_comes_on"), s.on_surface));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                        (0..7).for_each(|i| chip(ui, i));
+                    });
+                });
+            }
+            if let Some(i) = day {
+                save(c, None, None, move |m| m.list_days[i] = !m.list_days[i]);
+            }
+            divider(ui);
+            let mut time = None;
+            let mut when = |ui: &mut Ui| time = time_field(ui, &mut self.edits, "meals-list", m.list_min, true);
+            row(ui, "when", Lead::None, Some(tr("meals_when")), Some(tr("meals_when_the_study_day_closes_on")), Some(&mut when));
+            if let Some(t) = time {
+                save(c, None, None, move |m| m.list_min = t);
+            }
+            for (title, desc, foods, mark) in [
+                (tr("meals_on_every_list"), tr("meals_they_stay_from_list_to"), &st.pins, Mark::Pin),
+                (tr("meals_not_for_me"), tr("meals_never_offered_again"), &st.never, Mark::Never),
+            ] {
+                divider(ui);
+                col(ui, |ui| {
+                    heading(ui, title, desc);
+                    if foods.is_empty() {
+                        return;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                        for food in foods {
+                            if InputChip::new(food).id_salt((title, food)).show(ui).removed {
+                                let food = food.clone();
+                                c.run(move |s| meals::meals_mark(s, &food, mark, false));
+                            }
+                        }
+                    });
                 });
             }
         });
-        // Until the address and the diet are set there is nothing to pick: open on Settings.
-        let shown = self.tab.unwrap_or(if ready(c.cfg) { Tab::Picks } else { Tab::Settings });
-        let opts = [(tr("meals_picks"), None), (tr("main_settings"), None)];
-        if let Some(i) = segmented(ui, "meals-tab", &opts, usize::from(shown == Tab::Settings)) {
-            let next = if i == 0 { Tab::Picks } else { Tab::Settings };
-            if shown == Tab::Settings && next != Tab::Settings {
-                self.commit_agent_cmd(c);
-            }
-            self.tab = Some(next);
-        }
-        ui.add_space(16.0);
-        match shown {
-            Tab::Picks => self.picks_tab(ui, c, st),
-            Tab::Settings => self.settings_tab(ui, c, st),
-        }
-    }
+        ui.add_space(24.0);
 
-    fn commit_agent_cmd(&mut self, c: &Ctx<'_>) {
-        if let Some(cmd) = self.agent_cmd.take() {
-            let cmd = cmd.trim().to_owned();
-            if cmd != c.cfg.meals.agent_cmd {
-                save(c, None, None, move |m| m.agent_cmd = cmd);
-            }
-        }
-    }
-
-    /// The agent is picking, or its last run failed: a row of its own.
-    fn status(ui: &mut Ui, st: &St) -> bool {
-        if st.running {
-            row(ui, "status", Lead::Busy, None, Some(tr("meals_the_agent_is_picking_food")), None);
-        } else if let Some(e) = &st.error {
-            row(ui, "status", Lead::Badge(Icon::Warning), None, Some(e), None);
-        } else {
-            return false;
-        }
-        true
-    }
-
-    fn picks_tab(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &St) {
-        let s = Theme::get(ui.ctx()).scheme;
-        let Some(p) = st.picks.as_ref().filter(|p| !p.venues.is_empty()) else {
-            let ok = ready(c.cfg);
-            surface(ui, |ui| {
-                let hint = if ok { tr("meals_no_picks_yet_before_each_meal") } else { tr("meals_set_the_address_first") };
-                // A run that failed for the very reason the hint gives says it once.
-                if st.error.as_deref() != Some(hint) && Self::status(ui, st) {
-                    divider(ui);
+        // Delivery: the service (once there are two) and the address.
+        section(ui, tr("meals_delivery"), None, |ui| {
+            if st.services.len() > 1 {
+                let names: Vec<(&str, Option<&str>)> = st.services.iter().map(|(_, n)| (*n, None)).collect();
+                let sel = st.services.iter().position(|(id, _)| *id == m.service).unwrap_or(0);
+                let mut picked = None;
+                let mut services = |ui: &mut Ui| picked = segmented(ui, "meals-service", &names, sel);
+                row(ui, "service", Lead::None, Some(tr("meals_delivery_service")), None, Some(&mut services));
+                if let Some(i) = picked {
+                    let id = st.services[i].0.to_owned();
+                    save(c, None, None, move |m| m.service = id);
                 }
-                let mut go = false;
-                let mut button = |ui: &mut Ui| {
-                    go = tonal(ui, tr("main_settings"), Icon::Settings, true).clicked();
-                };
-                row(ui, "hint", Lead::None, None, Some(hint), if ok { None } else { Some(&mut button) });
-                if go {
-                    self.tab = Some(Tab::Settings);
+                divider(ui);
+            }
+            col(ui, |ui| {
+                ui.label(T_STYLE.rich(tr("meals_address"), s.on_surface));
+                let finding = self.finding.load(Ordering::Relaxed);
+                let mut find = false;
+                // The button first from the right; the field takes the rest.
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let clicked = tonal(ui, tr("meals_find"), Icon::Search, !finding).clicked() && !finding;
+                    let mut addr = self.addr.clone().unwrap_or_else(|| m.address.clone());
+                    let w = ui.available_width().max(1.0);
+                    let r = field(ui, "addr", &mut addr, tr("meals_street_house_city"), w, Kind::Text);
+                    if r.changed() {
+                        self.addr = Some(addr.clone());
+                    }
+                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    find = (clicked || entered) && !finding;
+                });
+                if find {
+                    self.find_address(c, &m);
                 }
+                let place = if m.place.is_empty() { &m.address } else { &m.place };
+                let wh = if m.location().is_some() { tr!("meals_found", place = place) } else { tr("meals_no_address_yet").to_owned() };
+                icon_line(ui, Icon::Pin, &wh, s.on_surface_variant, s.on_surface_variant);
             });
-            return;
-        };
-        let service = if p.service.is_empty() { st.service.clone() } else { p.service.clone() };
-        let title = if p.meal.is_empty() { kind_name(&p.kind).to_owned() } else { tr!("meals_kind_at", kind = kind_name(&p.kind), time = p.meal) };
-        // The section's heading and line, then the picks in groups.
-        ui.add_space(8.0);
-        widgets::text(ui, TypeRole::TitleSmall, &title, s.primary);
-        ui.add_space(8.0);
-        para(ui, &tr!("meals_picked_at_tap_a_dish", time = widgets::hm(p.at, c.snap.meta.tz_offset_min), service = service), D_STYLE, s.on_surface_variant);
-        if st.running || st.error.is_some() {
-            ui.add_space(8.0);
-            surface(ui, |ui| {
-                Self::status(ui, st);
-            });
-        }
-        for (store, label, icon) in [(false, tr("meals_restaurants"), Icon::Restaurant), (true, tr("meals_from_stores"), Icon::Cart)] {
-            let list: Vec<&PickVenue> = p.venues.iter().filter(|v| v.store == store).collect();
-            if list.is_empty() {
-                continue;
-            }
-            // `.meal-sub`: 16 over, 8 under, 4 in.
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add(icon.widget(false, s.primary, 24.0));
-                ui.label(TypeRole::TitleMedium.style().rich(label, s.on_surface));
-            });
-            ui.add_space(8.0);
-            for (i, v) in list.into_iter().enumerate() {
-                ui.push_id((store, i), |ui| venue_card(ui, c, v, &service));
-                ui.add_space(12.0);
-            }
-        }
-    }
-
-    fn settings_tab(&mut self, ui: &mut Ui, c: &mut Ctx<'_>, st: &St) {
-        let s = Theme::get(ui.ctx()).scheme;
-        let m = c.cfg.meals.clone();
+        });
+        ui.add_space(24.0);
 
         // The diet.
         section(ui, tr("meals_diet"), Some(tr("meals_in_your_own_words_rules_banned")), |ui| {
@@ -632,14 +775,14 @@ impl Meals {
                 if out.changed() {
                     self.draft = Some(diet.clone());
                 }
-                if self.draft.as_ref().is_some_and(|d| *d != m.diet) {
+                if self.unsaved_diet(c).is_some() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         if tonal(ui, tr("meals_save_the_diet"), Icon::Check, true).clicked() {
                             let text = diet.trim().to_owned();
                             save(c, Some(tr("meals_the_diet_was_updated").to_owned()), Some(self.diet_saved.clone()), move |m| m.diet = text);
                         }
-                        if ui.add(Button::new(tr("ui_cancel")).style(Style::Text).size(Size::S)).clicked() {
+                        if ui.add(Button::new(tr("ui_cancel")).style(Style::Text).size(Size::S).id_salt("cancel")).clicked() {
                             self.draft = None;
                         }
                     });
@@ -648,146 +791,166 @@ impl Meals {
         });
         ui.add_space(24.0);
 
-        // Delivery: the service, the address, the distance.
-        section(ui, tr("meals_delivery"), None, |ui| {
-            let names: Vec<(&str, Option<&str>)> = st.services.iter().map(|(_, n)| (*n, None)).collect();
-            let sel = st.services.iter().position(|(id, _)| *id == m.service).unwrap_or(0);
-            let mut picked = None;
-            let mut services = |ui: &mut Ui| picked = segmented(ui, "meals-service", &names, sel);
-            row(ui, "service", Lead::None, Some(tr("meals_delivery_service")), None, Some(&mut services));
-            if let Some(i) = picked {
-                let id = st.services[i].0.to_owned();
-                save(c, None, None, move |m| m.service = id);
-            }
-            divider(ui);
-            col(ui, |ui| {
-                ui.label(T_STYLE.rich(tr("meals_address"), s.on_surface));
-                let finding = self.finding.load(Ordering::Relaxed);
-                let mut find = false;
-                // The button first from the right; the field takes the rest.
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let clicked = tonal(ui, tr("meals_find"), Icon::Search, !finding).clicked() && !finding;
-                    let mut addr = self.addr.clone().unwrap_or_else(|| m.address.clone());
-                    let w = ui.available_width().max(1.0);
-                    let r = field(ui, "addr", &mut addr, tr("meals_street_house_city"), w, false);
-                    if r.changed() {
-                        self.addr = Some(addr.clone());
-                    }
-                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    find = (clicked || entered) && !finding;
-                });
-                if find {
-                    self.find_address(c, &m);
-                }
-                let wh = match (m.lat, m.lon) {
-                    (Some(lat), Some(lon)) => tr!("meals_location_lat_lon", lat = coord(lat), lon = coord(lon)),
-                    _ => tr("meals_no_address_yet").to_owned(),
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add(Icon::Pin.widget(false, s.on_surface_variant, 18.0));
-                    ui.label(D_STYLE.rich(wh, s.on_surface_variant));
-                });
-            });
-            divider(ui);
-            let mut km = |ui: &mut Ui| {
-                if let Some(d) = stepper(ui, "max_km", m.max_km, &STEP_KM, tr("meals_km")) {
-                    save(c, None, None, move |m| m.max_km = step(m.max_km, d, &STEP_KM));
-                }
-            };
-            row(ui, "max_km", Lead::None, Some(tr("meals_not_farther_than")), Some(tr("meals_restaurants_farther_away_are_never_offered")), Some(&mut km));
-        });
-        ui.add_space(24.0);
-
-        // Meal times and how early the agent starts.
-        section(ui, tr("meals_meal_times"), None, |ui| {
-            col(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
-                    ui.set_row_height(36.0);
-                    if m.times.is_empty() {
-                        ui.label(D_STYLE.rich(tr("meals_no_meal_times_the_agent_picks"), s.on_surface_variant));
-                    }
-                    for &t in &m.times {
-                        if time_chip(ui, t) {
-                            save(c, None, None, move |m| m.times.retain(|&x| x != t));
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let r = field(ui, "time", &mut self.new_time, "13:00", 130.0, false);
-                    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let add = ui.add(Button::new(tr("meals_add_a_time")).icon(Icon::Add).style(Style::Text).size(Size::S)).clicked();
-                    if add || entered {
-                        match parse_time(&self.new_time) {
-                            Some(t) => {
-                                self.new_time.clear();
-                                save(c, None, None, move |m| {
-                                    if !m.times.contains(&t) {
-                                        m.times.push(t);
-                                    }
-                                    m.times.sort_unstable();
-                                });
-                            }
-                            None => c.say(tr("meals_times_look_like_13_00_19_00")),
-                        }
-                    }
-                });
-            });
-            divider(ui);
-            let mut lead = |ui: &mut Ui| {
-                if let Some(d) = stepper(ui, "lead_min", f64::from(m.lead_min), &STEP_LEAD, tr("overlay_min")) {
-                    save(c, None, None, move |m| m.lead_min = step(f64::from(m.lead_min), d, &STEP_LEAD) as u32);
-                }
-            };
-            row(ui, "lead", Lead::None, Some(tr("meals_pick_ahead")), Some(tr("meals_how_long_before_a_meal_the")), Some(&mut lead));
-        });
-        ui.add_space(24.0);
-
         // The paired iPhone.
         section(ui, tr("meals_iphone"), None, |ui| {
             let title = if st.paired { tr("meals_iphone_connected") } else { tr("meals_no_iphone_yet") };
-            row(ui, "iphone", Lead::Badge(Icon::Phone), Some(title), Some(tr("meals_picks_also_come_as_notifications_to")), None);
+            row(ui, "iphone", Lead::Badge(Icon::Phone), Some(title), Some(tr("meals_new_lists_also_come_as")), None);
         });
         ui.add_space(24.0);
 
-        // The agent that picks.
-        section(ui, tr("meals_agent"), Some(tr("meals_before_each_meal_clockmanage_asks_this")), |ui| {
-            let opts = [(tr("meals_claude_code"), None), (tr("meals_custom_command"), None)];
-            let custom = m.agent == "custom";
+        // The agent that makes the list.
+        section(ui, tr("meals_agent"), Some(tr("meals_the_agent_looks_in_the_stores")), |ui| {
+            const AGENTS: [&str; 3] = ["claude", "api", "custom"];
+            let opts = [(tr("meals_claude_code"), None), (tr("meals_api_key"), None), (tr("meals_custom_command"), None)];
+            let sel = AGENTS.iter().position(|a| *a == m.agent).unwrap_or(0);
             let mut picked = None;
-            let mut who = |ui: &mut Ui| picked = segmented(ui, "meals-agent", &opts, usize::from(custom));
-            row(ui, "agent", Lead::None, Some(tr("meals_who_picks")), None, Some(&mut who));
-            if let Some(i) = picked {
-                if i == 0 {
-                    self.commit_agent_cmd(c);
-                }
-                let agent = if i == 1 { "custom" } else { "claude" }.to_owned();
-                save(c, None, None, move |m| m.agent = agent);
+            let mut who = |ui: &mut Ui| picked = segmented(ui, "meals-agent", &opts, sel);
+            row(ui, "agent", Lead::None, Some(tr("meals_who_makes_the_list")), None, Some(&mut who));
+            // The second press of a double click on a service may land here.
+            if let Some(i) = picked.filter(|_| ui.input(|i| i.time) - self.picked_at > 0.5) {
+                self.commit_agent(c);
+                save(c, None, None, move |m| m.agent = AGENTS[i].to_owned());
             }
             divider(ui);
-            if custom {
-                col(ui, |ui| {
-                    let mut cmd = self.agent_cmd.clone().unwrap_or_else(|| m.agent_cmd.clone());
-                    let w = ui.available_width();
-                    let r = field(ui, "agent-cmd", &mut cmd, "codex exec --skip-git-repo-check -", w, true);
-                    if r.changed() {
-                        self.agent_cmd = Some(cmd.clone());
-                    }
-                    // Saved when the field is left or Enter is pressed, as the web's `change`.
-                    if r.lost_focus() {
-                        self.commit_agent_cmd(c);
-                    }
+            match AGENTS[sel] {
+                "api" => self.own_model(ui, c, st),
+                "custom" => col(ui, |ui| {
+                    self.agent_field(ui, c, "agent-cmd", "codex exec --skip-git-repo-check -");
                     para(ui, &tr!("meals_the_task_comes_on_stdin", url = code("{mcp_url}"), config = code("{mcp_config}")), D_STYLE, s.on_surface_variant);
-                });
+                }),
+                _ => {
+                    let (icon, text) = match &st.claude {
+                        Some(path) => (Icon::Check, tr!("meals_found_it_runs_on_its_own", path = code(path))),
+                        None => (Icon::Warning, tr("meals_claude_code_isnt_found_install_it").to_owned()),
+                    };
+                    row(ui, "claude", Lead::Badge(icon), None, Some(&text), None);
+                }
+            }
+        });
+    }
+
+    /// The language model the app asks by itself: whose it is, which one, and the user's key.
+    fn own_model(&mut self, ui: &mut Ui, c: &Ctx<'_>, st: &MealsView) {
+        let provider = self.provider(c);
+        let Some(&(service, saved)) = st.providers.iter().find(|(p, _)| p.id == provider) else { return };
+        let own = service.id == OWN_SERVICE;
+        let mut picked = None;
+        col(ui, |ui| {
+            heading(ui, tr("meals_ai_service"), tr("meals_clockmanage_makes_the_list_itself"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                for (p, _) in &st.providers {
+                    let name = if p.id == OWN_SERVICE { tr("meals_other") } else { p.name };
+                    if pill(ui, p.id, name, p.id == service.id).clicked() && p.id != service.id {
+                        picked = Some(p.id);
+                    }
+                }
+            });
+        });
+        if own {
+            divider(ui);
+            col(ui, |ui| {
+                heading(ui, tr("meals_api_address"), tr("meals_any_service_that_works_like"));
+                self.agent_field(ui, c, "api-url", "https://api.x.ai/v1");
+            });
+        }
+        divider(ui);
+        col(ui, |ui| {
+            let about = if own { tr("meals_its_name_as_the_service").to_owned() } else { tr!("meals_leave_it_empty_for", model = code(service.model)) };
+            heading(ui, tr("meals_model"), &about);
+            self.agent_field(ui, c, "model", service.model);
+        });
+        divider(ui);
+        self.own_key(ui, c, service, saved);
+        if let Some(id) = picked {
+            // What was typed for the other service was saved when its field was left.
+            self.typed = HashMap::from([("provider", id.to_owned())]);
+            self.picked_at = ui.input(|i| i.time);
+            self.commit_agent(c);
+            self.key.clear();
+            // A key still being checked is for the other service: the field and the button are free.
+            (self.checking, self.key_saved) = Default::default();
+        }
+    }
+
+    /// A field of the agent's settings, saved when it is left or Enter is pressed, as the web's
+    /// `change`.
+    fn agent_field(&mut self, ui: &mut Ui, c: &Ctx<'_>, id: &'static str, hint: &str) {
+        let provider = self.provider(c);
+        let mut text = self.typed.get(id).cloned().unwrap_or_else(|| agent_text(&mut c.cfg.meals.clone(), &provider, id).clone());
+        let w = ui.available_width();
+        // A field of its own for each service: Undo must not bring back the model of another.
+        let r = field(ui, &format!("{id} {provider}"), &mut text, hint, w, Kind::Code);
+        if r.changed() {
+            self.typed.insert(id, text);
+        }
+        if r.lost_focus() {
+            self.commit_agent(c);
+        }
+    }
+
+    /// The user's API key for `service`: typed, checked and saved, or removed.
+    fn own_key(&mut self, ui: &mut Ui, c: &Ctx<'_>, service: &'static Provider, saved: bool) {
+        let title = tr("meals_api_key");
+        let own = service.id == OWN_SERVICE;
+        if saved {
+            let about = tr!("meals_saved_it_stays_on_this", service = if own { &c.cfg.meals.api_url } else { service.name });
+            let mut remove = false;
+            let mut button = |ui: &mut Ui| remove = tonal(ui, tr("meals_remove_the_key"), Icon::Delete, true).clicked();
+            row(ui, "own-key", Lead::None, Some(title), Some(&about), Some(&mut button));
+            if remove {
+                c.run_say(|s| meals::meals_set_key(s, service, ""));
+            }
+            return;
+        }
+        let about = if own { tr("meals_it_goes_only_to_this_address").to_owned() } else { tr!("meals_it_stays_on_this_pc", service = service.name) };
+        let mut create = false;
+        let mut button = |ui: &mut Ui| {
+            create = ui.add(Button::new(tr("meals_create_a_key")).icon(Icon::Open).style(Style::Text).size(Size::S).id_salt("create-key")).clicked();
+        };
+        row(ui, "own-key", Lead::None, Some(title), Some(&about), if own { None } else { Some(&mut button) });
+        if create {
+            open(ui, c, service.key_page);
+        }
+        let under = Margin { left: ROW_PAD.x as i8, right: ROW_PAD.x as i8, top: 0, bottom: ROW_PAD.y as i8 };
+        egui::Frame::new().inner_margin(under).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = ROW_GAP;
+            let checking = self.checking.load(Ordering::Relaxed);
+            let ready = !checking && !self.key.trim().is_empty();
+            let label = if checking { tr("meals_checking_the_key") } else { tr("meals_check_and_save") };
+            let full = ui.available_width();
+            let mut check = false;
+            let mut key = |ui: &mut Ui, w: f32| {
+                let r = field(ui, "own-key", &mut self.key, tr("meals_paste_the_key_here"), w, Kind::Secret);
+                check |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                // Undo must not bring a saved key back.
+                if self.key.is_empty() && !r.has_focus() {
+                    egui::text_edit::TextEditState::default().store(ui.ctx(), r.id);
+                }
+            };
+            let pressed = if full < 480.0 {
+                key(ui, full);
+                tonal(ui, label, Icon::Check, ready).clicked()
             } else {
-                let (icon, text) = match &st.claude {
-                    Some(path) => (Icon::Check, tr!("meals_found_it_runs_on_its_own", path = code(path))),
-                    None => (Icon::Warning, tr("meals_claude_code_isnt_found_install_it").to_owned()),
-                };
-                row(ui, "claude", Lead::Badge(icon), None, Some(&text), None);
+                ui.allocate_ui_with_layout(Vec2::new(full, 40.0), Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let pressed = tonal(ui, label, Icon::Check, ready).clicked();
+                    key(ui, ui.available_width().max(1.0));
+                    pressed
+                })
+                .inner
+            };
+            if ready && (pressed || check) {
+                self.checking.store(true, Ordering::Relaxed);
+                let (key, checking, saved) = (self.key.clone(), self.checking.clone(), self.key_saved.clone());
+                // The key is checked with the model and at the address on the screen.
+                let typed = self.typed_agent(c);
+                c.run_say(move |s| {
+                    let r = save_now(s, typed).and_then(|()| meals::meals_set_key(s, service, &key));
+                    checking.store(false, Ordering::Relaxed);
+                    saved.store(r.is_ok(), Ordering::Relaxed);
+                    r
+                });
             }
         });
     }
@@ -807,8 +970,10 @@ impl Meals {
             let r = r?;
             let (lat, lon) = (r["lat"].as_f64(), r["lon"].as_f64());
             let label = r["label"].as_str().unwrap_or(&address).to_owned();
+            let place = label.clone();
             save_now(s, move |m| {
                 m.address = address;
+                m.place = place;
                 m.lat = lat;
                 m.lon = lon;
             })?;
@@ -818,82 +983,33 @@ impl Meals {
     }
 }
 
-/// A restaurant or a store: its photo or badge, name, distance and delivery time, a link to
-/// it; the picked dishes (each opens on the service) and their total (`.meal-venue`).
-fn venue_card(ui: &mut Ui, c: &Ctx<'_>, v: &PickVenue, service: &str) {
-    surface(ui, |ui| {
-        let icon = if v.store { Icon::Cart } else { Icon::Restaurant };
-        let lead = if v.image.is_empty() { Lead::Badge(icon) } else { Lead::Photo(&v.image, icon) };
-        let label = tr!("meals_open_in_service", service = service);
-        let mut go = false;
-        let mut button = |ui: &mut Ui| go = tonal(ui, &label, Icon::Open, true).clicked();
-        row(ui, "venue", lead, Some(&v.name), Some(&tr!("meals_km_min", km = widgets::dec(v.km, 2), eta = v.eta)), Some(&mut button));
-        if go {
-            open(c, v.url.clone());
-        }
-        let tip = tr!("meals_opens_the_dish_on_service", service = service);
-        let total = v.dishes.len() > 1;
-        for (i, d) in v.dishes.iter().enumerate() {
-            let last = i + 1 == v.dishes.len() && !total;
-            if dish_row(ui, i, d, last, &tip).clicked() {
-                open(c, d.url.clone());
-            }
-        }
-        if total {
-            divider(ui);
-            let s = Theme::get(ui.ctx()).scheme;
-            let sum: i64 = v.dishes.iter().map(|d| d.price).sum();
-            let price = money(sum, &v.dishes[0].currency);
-            let mut right = |ui: &mut Ui| {
-                ui.label(TypeStyle::new(14.0, 20.0, 600, 0.0).rich(price.clone(), s.on_surface));
-            };
-            row(ui, "total", Lead::None, None, Some(tr("meals_total")), Some(&mut right));
-        }
-    });
-}
-
-/// `.setting.dish`: a clickable row — the photo, the name and why it fits, the price.
-fn dish_row(ui: &mut Ui, i: usize, d: &PickDish, last: bool, tip: &str) -> Response {
+/// What the list is for and when it was made: beside the tabs, or under them without the room.
+fn about_list(ui: &mut Ui, tabs: Rect, st: &MealsView) {
     let s = Theme::get(ui.ctx()).scheme;
-    let full = ui.available_width();
-    let inner_w = full - ROW_PAD.x * 2.0;
-    let price = text(ui, TypeStyle::new(14.0, 20.0, 500, 0.0), money(d.price, &d.currency), s.primary, f32::INFINITY);
-    let pic_w = if d.image.is_empty() { 0.0 } else { 48.0 + ROW_GAP };
-    let text_w = (inner_w - pic_w - price.size().x - ROW_GAP).max(40.0);
-    let name = text(ui, T_STYLE, &d.name, s.on_surface, text_w);
-    let why = (!d.why.is_empty()).then(|| text(ui, D_STYLE, &d.why, s.on_surface_variant, text_w));
-    let text_h = name.size().y + why.as_ref().map_or(0.0, |w| 2.0 + w.size().y);
-    let h = text_h.max(if d.image.is_empty() { 0.0 } else { 48.0 }) + ROW_PAD.y * 2.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(full, h), Sense::click());
-    let radius = if last { CornerRadius { nw: 0, ne: 0, sw: 28, se: 28 } } else { CornerRadius::ZERO };
-    state_layer(ui, &resp, rect, radius, s.on_surface);
-    let inner = rect.shrink2(ROW_PAD);
-    if !d.image.is_empty() {
-        let pr = Rect::from_min_size(Pos2::new(inner.left(), inner.center().y - 24.0), Vec2::splat(48.0));
-        let mut child = ui.new_child(UiBuilder::new().id_salt(("dish-pic", i)).max_rect(pr));
-        if !crate::photos::show(&mut child, &d.image, Vec2::splat(48.0), 10) {
-            ui.painter().rect_filled(pr, CornerRadius::same(10), s.surface_container_highest);
-        }
-    }
-    let x = inner.left() + pic_w;
-    let mut y = inner.center().y - text_h / 2.0;
-    name.paint(ui.painter(), Pos2::new(x, y), s.on_surface);
-    y += name.size().y + 2.0;
-    if let Some(w) = why {
-        w.paint(ui.painter(), Pos2::new(x, y), s.on_surface_variant);
-    }
-    price.paint(ui.painter(), Pos2::new(inner.right() - price.size().x, inner.center().y - price.size().y / 2.0), s.primary);
-    tooltip(resp.on_hover_cursor(egui::CursorIcon::PointingHand), tip, None)
+    let texts = |ui: &Ui, width: f32| {
+        [
+            text(ui, TypeStyle::new(14.0, 20.0, 600, 0.0), &st.lines.title, s.primary, width),
+            text(ui, D_STYLE, &st.lines.note, s.on_surface_variant, width),
+        ]
+    };
+    let one_line = texts(ui, f32::INFINITY);
+    let beside = tabs.width() + 24.0 + one_line[0].size().x.max(one_line[1].size().x) <= ui.available_width();
+    let [title, note] = if beside { one_line } else { texts(ui, ui.available_width()) };
+    let at = if beside {
+        Pos2::new(tabs.right() + 24.0, tabs.center().y - 20.0)
+    } else {
+        ui.add_space(10.0);
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), title.size().y + note.size().y), Sense::hover()).0.min
+    };
+    title.paint(ui.painter(), at, s.primary);
+    note.paint(ui.painter(), at + Vec2::new(0.0, title.size().y), s.on_surface_variant);
+    ui.add_space(2.0);
 }
 
-/// A coordinate with four decimals ("55,7512" in Russian), as the web shows it.
-fn coord(x: f64) -> String {
-    let t = format!("{x:.4}");
-    if clockmanage_core::i18n::get() == clockmanage_core::i18n::Lang::Ru { t.replace('.', ",") } else { t }
-}
-
-/// "13:00" or "13" as minutes after midnight.
-fn parse_time(text: &str) -> Option<u32> {
-    let t = text.trim();
-    clockmanage_core::clock::parse_hm(t).or_else(|| t.parse::<u32>().ok().filter(|h| *h < 24).map(|h| h * 60))
+/// The found address, with an icon before it.
+fn icon_line(ui: &mut Ui, icon: Icon, t: &str, color: Color32, icon_color: Color32) {
+    let g = rich(ui, t, D_STYLE, color, ui.available_width() - 26.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), g.size().y), Sense::hover());
+    icon.widget(false, icon_color, 18.0).paint_at(ui, Rect::from_min_size(rect.min + Vec2::new(0.0, 1.0), Vec2::splat(18.0)));
+    g.paint(ui.painter(), rect.min + Vec2::new(26.0, 0.0), color);
 }

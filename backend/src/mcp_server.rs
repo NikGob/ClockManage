@@ -18,8 +18,9 @@ use crate::app::Shared;
 use clockmanage_core::tr;
 
 /// Cap concurrent MCP handler threads so slow tool calls (e.g. delivery search) never stall the
-/// accept loop, while runaway clients cannot spawn unbounded threads.
-const MAX_CONCURRENT: usize = 8;
+/// accept loop, while runaway clients cannot spawn unbounded threads. Claude Code alone sends up
+/// to 10 searches at once.
+const MAX_CONCURRENT: usize = 16;
 const MAX_BODY_BYTES: usize = 1 << 20;
 
 struct SlotGuard(Arc<AtomicUsize>);
@@ -158,7 +159,9 @@ fn handle_request(mut req: Request, shared: &Arc<Shared>, port: u16) {
         return;
     }
     let path = req.url().split('?').next().unwrap_or("").to_string();
-    if path != "/mcp" && path != "/" {
+    // Every run of the meal agent has an address of its own: /mcp/<id>.
+    let run = path.strip_prefix("/mcp/").and_then(|id| id.parse().ok());
+    if path != "/mcp" && path != "/" && run.is_none() {
         let _ = req.respond(Response::from_string("Not found").with_status_code(404));
         return;
     }
@@ -192,7 +195,7 @@ fn handle_request(mut req: Request, shared: &Arc<Shared>, port: u16) {
         let _ = req.respond(Response::from_string("Payload too large").with_status_code(413));
         return;
     }
-    let host = crate::app::McpBridge(shared.clone());
+    let host = crate::app::McpBridge(shared.clone(), run);
     match mcp::handle(&body, &host) {
         Some(json) => {
             let _ = req.respond(Response::from_string(json).with_header(header("Content-Type", "application/json")));

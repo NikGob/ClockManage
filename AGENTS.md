@@ -133,19 +133,29 @@ Copying a locale file is not enough: the list of languages is wired into the cod
 
 Meals is off by default (`Config::meals.enabled`, *Settings → Meals*). While it is off nothing of it may run: its thread isn't started (`meals::wake` starts it when it is turned on), it makes no requests, the menu has no Meals screen and MCP neither lists nor runs its tools (`MEAL_TOOLS` in `core/src/mcp.rs`). Keep it that way for anything you add to Meals, and gate new Meals commands with `check_on`.
 
-The paired iPhone is not part of Meals: its relay thread (`backend/src/iphone.rs`) runs while an iPhone is linked and sends it the day. What the web app sends for Meals goes to `meals::from_phone`, which ignores it while Meals is off; Meals sends its picks and the diet through `iphone::send` and `iphone::push`, only while it is on.
+The paired iPhone is not part of Meals: its relay thread (`backend/src/iphone.rs`) runs while an iPhone is linked and sends it the day. What the web app sends for Meals goes to `meals::from_phone`, which ignores it while Meals is off; Meals sends the shopping list and the diet through `iphone::send` and `iphone::push`, only while it is on.
 
 ### Adding a delivery service
 
-Meals picks food from one delivery service at a time, today only Wolt. A new one (Yandex Eda, Samokat, Kuper, …) needs, in the same PR:
+Meals makes the shopping list from one delivery service at a time, today only Wolt. A new one (Yandex Eda, Samokat, Kuper, …) needs, in the same PR:
 
 - `core/src/meals.rs`: its id and brand name in `SERVICES`.
-- A parser module like `core/src/wolt.rs`, with tests on sample JSON: venues (`Venue`, within `max_km`, nearest first), search results and menus (`Dish`). Prices are in minor units of the currency as ISO 4217 counts them (kopecks for RUB, none for JPY): the UI and the iPhone app format them with `Intl`.
-- `backend/src/meals.rs`: a `Service` implementation and its arm in `service()`. `owns()` decides which links the app opens.
-- `src-tauri/tauri.conf.json`: its picture host in the CSP `img-src`, or the photos don't show.
+- A parser module like `core/src/wolt.rs`, with tests on sample JSON: the grocery stores (`Venue`, within `MAX_KM`, nearest first, closed ones too, marked `closed`; `eta` starts with the soonest minutes, which put the stores of a list in order; `votes` puts the well-known first for the agent) and the products of a search (`Product`: the slug of its `Venue` in `store`, the pack size in `title`, `by_weight` when the price is per kilogram). Prices are in minor units of the currency as ISO 4217 counts them (kopecks for RUB, none for JPY): the app formats them in `desktop/src/screens/meals/money.rs`, the web UI and the iPhone app with `Intl`.
+- `backend/src/meals.rs`: a `Service` implementation (the stores, a search in all of them and in one, a product's page, a picture sized to a width) and its arm in `service()`. `owns()` decides which links the app opens.
+- `src-tauri/tauri.conf.json`: its picture host in the CSP `img-src`, or the web UI shows no photos.
 - The README: Food that fits your diet (which services) and Good to know (the new internet requests).
 
 Texts never name a service: they take the brand name as `{service}`.
+
+### Adding an AI service
+
+With the user's own API key the app is the agent itself (`backend/src/agent.rs`): it asks the service's model and runs the same tools as MCP has, `AGENT_TOOLS` in `core/src/meals.rs`. **Other** in Settings already takes any service with OpenAI's Chat Completions. One with a button of its own needs, in the same PR:
+
+- `core/src/meals.rs`: its line in `PROVIDERS` (id, brand name, API address, default model, the page where keys are created), and the same id, name, model and page in `PROVIDERS` of `ui/js/mock.js`. The id also names its key file and never changes.
+- `backend/src/agent.rs`: nothing if it takes Chat Completions as they are. What it wants otherwise goes into `body`, `send` and `read`, with its answers in the test `a_list_is_made_through_every_api`.
+- The README: Food that fits your diet (which services).
+
+The key goes nowhere but to the address in `PROVIDERS` or the one the user typed: no redirects, no `config.json`, no logs, no error texts with a part of it.
 
 ## README: keep it up to date
 
@@ -157,7 +167,7 @@ Texts never name a service: they take the brand name as `{service}`.
 
 | When you change | Re-check in the README |
 |---|---|
-| MCP tools (`core/src/mcp.rs`) | the "MCP N tools" badge, the tool table and the example prompts. Outside the README, two more tool lists: the `initialize` instructions in `core/src/mcp.rs` and Settings → MCP for Claude (`ui/js/views/settings.js`) |
+| MCP tools (`core/src/mcp.rs`) | the "MCP N tools" badge, the tool table and the example prompts. Outside the README, three more tool lists: the `initialize` instructions in `core/src/mcp.rs` and Settings → MCP for Claude (`desktop/src/screens/settings/about.rs`, `ui/js/views/settings.js`) |
 | settings, defaults, rules (`core/src/config.rs`, `core/src/day.rs`, `core/src/segments.rs`) | Features, Good to know |
 | blocking (`backend/src/blocker.rs`, `guard/`, `src-tauri/linux/`) | Blocking that bites, Good to know, Install → Linux |
 | anything visible in the UI (`ui/`) | the Features section showing it, and its picture |
@@ -165,7 +175,7 @@ Texts never name a service: they take the brand name as `{service}`.
 | build, CI, installer (`.github/workflows/`, `Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/tauri.linux.conf.json`, `scripts/linux-smoke.sh`) | Install, Development |
 | the i18n machinery or a language | the Languages badge, Good to know, the localization paragraph in Development |
 | the phone app (`android/`, `core/src/phone.rs`, `backend/src/phone_server.rs`) | Android companion |
-| meals, delivery services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`) | Food that fits your diet, the MCP tool table, Good to know (internet requests) |
+| meals, delivery and AI services (`core/src/meals.rs`, `core/src/wolt.rs`, `backend/src/meals.rs`, `backend/src/agent.rs`, `backend/src/api_key.rs`) | Food that fits your diet, the MCP tool table and the example prompts, iPhone companion, Good to know (data files, internet requests) |
 | the iPhone web app and its relay (`pwa/`, `core/src/iphone.rs`, `core/src/relay.rs`, `backend/src/iphone.rs`, `scripts/media/iphone-day.mjs`) | iPhone companion, Good to know (internet requests), Development (the preview) |
 | top-level folders | the folder table in Development |
 
@@ -181,7 +191,7 @@ python scripts/media/build.py <stills> <frames> docs/media
 
 - Run the server in a second terminal, and the scripts from the repo root.
 - Recording needs Chrome at its default Windows path, Node 22+, Python with Pillow, and ffmpeg.
-- Use empty scratch folders, and create `<stills>` first. Keep `<chrome-profile>` on a short path (`C:\cmp`): past Windows' 260-character paths Chrome's cache storage fails and the iPhone pictures lose their picks. `capture.mjs` wipes the Chrome profile and each frames subfolder it records.
+- Use empty scratch folders, and create `<stills>` first. Keep `<chrome-profile>` on a short path (`C:\cmp`): past Windows' 260-character paths Chrome's cache storage fails and the iPhone pictures lose the shopping list. `capture.mjs` wipes the Chrome profile and each frames subfolder it records.
 - `build.py` rebuilds every picture from a full capture, so run `capture.mjs` without names.
 - If you can't record, say so in the PR description.
 

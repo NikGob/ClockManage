@@ -209,8 +209,8 @@ export function mountSettings(root, ctx) {
       </section>`;
   }
 
-  // The iPhone web app: the day and, while Meals is on, the picks, through ntfy.sh. It works
-  // with Meals off too.
+  // The iPhone web app: the day and, while Meals is on, the shopping list, through ntfy.sh. It
+  // works with Meals off too.
   function iphoneRows() {
     if (!iphone) return '';
     const pr = iphone.pairing;
@@ -223,7 +223,7 @@ export function mountSettings(root, ctx) {
         <div class="hstack"><code class="code">${esc(pr.url)}</code><button class="icon-btn interactive" data-copy="${esc(pr.url)}" aria-label="${tr('settings_copied')}">${icon('copy')}</button></div>
       </div>` : '';
     return `<div class="setting"><span class="badge">${icon('phone')}</span>
-        <div class="grow"><div class="t">${iphone.paired ? tr('meals_iphone_connected') : tr('meals_no_iphone_yet')}</div><div class="d">${tr('settings_the_day_and_meal_picks_come')}${iphone.error ? ` · ${esc(iphone.error)}` : ''}</div></div>
+        <div class="grow"><div class="t">${iphone.paired ? tr('meals_iphone_connected') : tr('meals_no_iphone_yet')}</div><div class="d">${tr('settings_the_day_and_the_shopping_list')}${iphone.error ? ` · ${esc(iphone.error)}` : ''}</div></div>
         ${iphone.linked ? `<button class="btn text interactive" id="iphone-unpair">${tr('settings_unpair')}</button>` : ''}
         <button class="btn tonal interactive" id="iphone-pair">${icon('add')}${iphone.paired ? tr('meals_pair_again') : tr('meals_pair_an_iphone')}</button></div>
       ${pair}
@@ -236,11 +236,11 @@ export function mountSettings(root, ctx) {
     const on = cfg.meals.enabled;
     return `<section class="section">
         <h2>${tr('main_meals')}</h2>
-        <p class="section-d">${tr('settings_optional_before_each_meal_an')}</p>
+        <p class="section-d">${tr('settings_optional_on_the_days_you')}</p>
         <div class="surface">
           <div class="setting"><span class="badge">${icon('restaurant')}</span>
-            <div class="grow"><div class="t">${tr('settings_food_picks')}</div><div class="d">${on ? tr('settings_on_the_meals_screen_is') : tr('settings_off_nothing_of_it_runs')}</div></div>
-            ${on ? `<button class="btn text interactive" id="meals-open">${tr('app_open')}</button>` : ''}${sw('meals.enabled', on, tr('settings_food_picks'))}</div>
+            <div class="grow"><div class="t">${tr('meals_shopping_list')}</div><div class="d">${on ? tr('settings_on_the_meals_screen_is') : tr('settings_off_nothing_of_it_runs')}</div></div>
+            ${on ? `<button class="btn text interactive" id="meals-open">${tr('app_open')}</button>` : ''}${sw('meals.enabled', on, tr('meals_shopping_list'))}</div>
         </div>
       </section>`;
   }
@@ -397,7 +397,7 @@ export function mountSettings(root, ctx) {
         <p class="section-d">${tr('settings_a_local_server_for_claude_it')}</p>
         <div class="surface">
           <div class="setting"><div class="grow"><div class="t">${tr('settings_local_mcp_server')}</div>
-            <div class="d">${m.mcp.running ? `${tr('settings_running_on')} 127.0.0.1:${m.mcp.port}` : m.mcp.enabled ? `${tr('settings_mcp_not_running')}${m.mcp.error ? ': ' + esc(m.mcp.error) : ''}` : tr('settings_mcp_off')}. ${tr('settings_tools')}: get_session_state, get_today_stats, get_week_stats, get_plan, set_plan, set_template, set_week_schedule, set_day_end, set_night_start, set_autolock, set_time_off, set_block_note, finish_block, get_blocklist, add_to_blocklist, remove_from_blocklist, start_focus_lock, get_settings, set_settings${cfg.meals.enabled ? ', get_diet, set_diet, food_search, food_menu, set_meal_options' : ''}.</div></div>${sw('mcp_enabled', cfg.mcp_enabled, tr('settings_mcp_server'), 'mcp')}</div>
+            <div class="d">${m.mcp.running ? `${tr('settings_running_on')} 127.0.0.1:${m.mcp.port}` : m.mcp.enabled ? `${tr('settings_mcp_not_running')}${m.mcp.error ? ': ' + esc(m.mcp.error) : ''}` : tr('settings_mcp_off')}. ${tr('settings_tools')}: get_session_state, get_today_stats, get_week_stats, get_plan, set_plan, set_template, set_week_schedule, set_day_end, set_night_start, set_autolock, set_time_off, set_block_note, finish_block, get_blocklist, add_to_blocklist, remove_from_blocklist, start_focus_lock, get_settings, set_settings${cfg.meals.enabled ? ', get_diet, set_diet, food_search, get_shopping_list, set_shopping_list' : ''}.</div></div>${sw('mcp_enabled', cfg.mcp_enabled, tr('settings_mcp_server'), 'mcp')}</div>
           <div class="setting col">
             <div class="t">${tr('settings_address')}</div>
             <div class="hstack"><code class="code">${esc(mcpUrl)}</code><button class="icon-btn interactive" data-copy="${esc(mcpUrl)}" aria-label="${tr('settings_copy_the_address')}">${icon('copy')}</button></div>

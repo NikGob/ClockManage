@@ -477,8 +477,9 @@ pub enum AgentSettings {
 }
 
 /// Settings the agent never changes: its own access, its connection, pairings and keys, the
-/// command the app runs for Meals and the page the iPhone opens.
-pub const AGENT_FIXED: [&str; 10] = [
+/// command the app runs for Meals, where its API key goes and what is bought with it, and the page
+/// the iPhone opens.
+pub const AGENT_FIXED: [&str; 13] = [
     "agent_settings",
     "mcp_enabled",
     "mcp_port",
@@ -486,6 +487,9 @@ pub const AGENT_FIXED: [&str; 10] = [
     "phone.devices",
     "meals.agent",
     "meals.agent_cmd",
+    "meals.provider",
+    "meals.models",
+    "meals.api_url",
     "profiles.full.autolock_next",
     "profiles.light.autolock_next",
     "profiles.off.autolock_next",
@@ -979,7 +983,7 @@ impl Config {
 /// `patch` merged into `base` (the settings under `path`): a fixed or unknown setting is refused.
 fn merge_patch(base: &mut serde_json::Value, patch: &serde_json::Value, path: &str) -> Result<(), String> {
     let serde_json::Value::Object(p) = patch else {
-        return Err(tr!("config_changes_must_be_an_object"));
+        return Err(if path.is_empty() { tr!("config_changes_must_be_an_object") } else { tr!("config_a_setting_has_a_wrong_value", e = path) });
     };
     for (k, v) in p {
         let key = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
@@ -989,7 +993,8 @@ fn merge_patch(base: &mut serde_json::Value, patch: &serde_json::Value, path: &s
         let Some(slot) = base.get_mut(k) else {
             return Err(tr!("config_there_is_no_setting", key = key));
         };
-        if v.is_object() && slot.is_object() {
+        // Also when `v` isn't an object: serde reads a section from a list too, past the fixed settings.
+        if slot.is_object() {
             merge_patch(slot, v, &key)?;
         } else {
             *slot = v.clone();
@@ -1442,12 +1447,19 @@ mod tests {
             serde_json::json!({ "mcp_enabled": false }),
             serde_json::json!({ "phone": { "devices": [] } }),
             serde_json::json!({ "meals": { "agent_cmd": "calc" } }),
+            serde_json::json!({ "meals": { "provider": "other" } }),
+            serde_json::json!({ "meals": { "api_url": "https://example.org/v1" } }),
+            serde_json::json!({ "meals": { "models": { "openai": "the-dearest" } } }),
             serde_json::json!({ "iphone": { "pwa_url": "https://example.org/" } }),
+            // The values of a section in a row, without their names.
+            serde_json::json!({ "meals": [true, "wolt", "fish"] }),
+            serde_json::json!({ "phone": [true] }),
         ] {
             assert!(c.agent_patch(&fixed).is_err(), "{fixed}");
         }
         assert!(c.agent_patch(&serde_json::json!({ "no_such": 1 })).is_err());
         assert!(c.agent_patch(&serde_json::json!({ "sound": "loud" })).is_err());
+        assert!(c.agent_patch(&serde_json::json!({ "profiles": { "full": 840 } })).unwrap_err().ends_with(": profiles.full"));
         // Tokens and keys never reach the agent.
         let v = c.agent_view();
         assert!(v["phone"].get("devices").is_none() && v.get("iphone").is_none() && v.get("plan_overrides").is_none());

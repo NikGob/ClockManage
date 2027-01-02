@@ -1,10 +1,10 @@
-//! Photos from the internet (the Meals picks): fetched and decoded off the UI thread once, then
-//! kept as textures for the rest of the run. A photo that fails to load stays out.
+//! Photos from the internet (the shopping list of Meals): fetched and decoded off the UI thread once, then
+//! kept as textures for the rest of the run. A photo that fails to load stays out until `retry`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use egui::{ColorImage, CornerRadius, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{ColorImage, CornerRadius, Rect, Sense, TextureFilter, TextureHandle, TextureOptions, Ui, Vec2};
 
 enum Slot {
     Loading,
@@ -18,6 +18,11 @@ type Cache = Arc<Mutex<HashMap<String, Slot>>>;
 fn cache(ui: &Ui) -> Cache {
     let id = egui::Id::new("cm-photos");
     ui.data_mut(|d| d.get_temp_mut_or_default::<Cache>(id).clone())
+}
+
+/// Photos that failed (no network yet, say) get another try.
+pub fn retry(ui: &Ui) {
+    cache(ui).lock().unwrap_or_else(|e| e.into_inner()).retain(|_, slot| !matches!(slot, Slot::Failed));
 }
 
 /// Draw `url` filling `size` (cropped to it) with rounded corners. False while it loads or when
@@ -38,7 +43,7 @@ pub fn show(ui: &mut Ui, url: &str, size: Vec2, radius: u8) -> bool {
         Slot::Loading
     });
     if let Slot::Decoded(img) = slot {
-        let tex = ui.ctx().load_texture(url, std::mem::take(img), TextureOptions::LINEAR);
+        let tex = ui.ctx().load_texture(url, std::mem::take(img), TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)));
         *slot = Slot::Ready(tex);
     }
     let Slot::Ready(tex) = slot else { return false };
@@ -63,7 +68,14 @@ fn fetch(url: &str) -> Option<ColorImage> {
         return None;
     }
     let bytes = res.bytes().ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let mut img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    // A product cut out for a white page stands on white here too.
+    for image::Rgba([rgb @ .., a]) in img.pixels_mut() {
+        for c in rgb {
+            *c = 255 - (u16::from(255 - *c) * u16::from(*a) / 255) as u8;
+        }
+        *a = 255;
+    }
     let (w, h) = (img.width() as usize, img.height() as usize);
     Some(ColorImage::from_rgba_unmultiplied([w, h], img.as_raw()))
 }
