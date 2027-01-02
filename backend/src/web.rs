@@ -166,7 +166,8 @@ pub fn html(url: &str) -> Result<(Url, String), Read> {
     }
     let html = String::from_utf8_lossy(&bytes);
     // An old encoding: "vyprodáno" wouldn't be found in it.
-    if html.matches('\u{fffd}').count() > 20 {
+    let (lost, kept): (Vec<char>, Vec<char>) = html.chars().filter(|c| !c.is_ascii()).partition(|c| *c == '\u{fffd}');
+    if lost.len() > kept.len() {
         return Err(silent(tr("races_the_page_is_in_an_old_encoding")));
     }
     Ok((at, html.into_owned()))

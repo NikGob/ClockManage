@@ -309,7 +309,7 @@ pub fn training(journal: &Journal, cfg: &Sport, notes: &Notes, tz: TzSpec, now: 
     let now_is = journal.overview(cfg, tz, now);
     // Not the best first: that order would tell how far each is from the address.
     let mut races = notes.shown(&cfg.coach, tz, now);
-    races.sort_by_key(|r| r.date);
+    races.sort_by(|a, b| (a.date, &a.name).cmp(&(b.date, &b.name)));
     let races: Vec<Value> = races.iter().map(|r| json!({ "race": r.page, "name": r.name, "date": r.date, "distances": r.distances(), "days_left": (r.date - today).num_days() })).collect();
     let skip = workouts.len().saturating_sub(40);
     // Of the week in which the records begin nobody knows what came before them.
@@ -348,10 +348,11 @@ pub fn prompt(job: Job, lang: &str) -> String {
              4) Read their pages with read_race_pages, 6 in a call and several calls in one turn. A link of the calendar gives the organiser's page it leads to, or says that the race is sold out or closed. \
              From there read the organiser's page about entries and the page where one enters, on whatever site that is: \
              the last place may be gone there while the organiser's page still says \"open\". When it can't be read, the race is out. \
+             Of a page in several languages take the one of its country: the others are often forgotten. \
              The answer lists `closed_words`: every place on a page that says sold out, full, closed, waiting list, not open yet and the like. Look at each of them and at the text around it. \
              When one is about a distance you want to save, that distance is out. When you can't tell what it is about, the race is out.\n\
              5) Save with add_races as soon as you have a few: what isn't saved when the time is up is lost. Each answer says how many minutes are left (`minutes_left`). For every distance one can enter now give a `quote`: the organiser's own words, \
-             copied letter by letter from what a visitor sees on page or entry_page (never from [hidden: ...] or [data: ...]), that say so. The whole sentence counts, wherever its end stands: \
+             copied letter by letter from what a visitor sees on page or entry_page (never from [hidden: ...], [switched off: ...] or [data: ...]), that say so. The whole sentence counts, wherever its end stands: \
              \"Registration for the half marathon is open\" will do, and it won't when it goes on \"... to members only\", \"... from March\" or \"... until the limit is reached\". \
              The line of this distance in the form will do too, when entry_page is that form (`entry_form`: true): \"Enter now\" on any other page stays when the last place is gone. \
              Look for the last day of entries on both pages and give it as `entries_until`; when it is over, the race is out. A day in the quote has to be that day or the day of the race.\n\
@@ -389,7 +390,7 @@ pub fn wishes(notes: &Notes, cfg: &Coach, tz: TzSpec, now: Ts) -> Result<Value, 
     // No address and no exact kilometres: from several of them one could tell where it is.
     let at = home.at.rough();
     let home = if cfg.home.is_some() { json!({ "country": home.country, "lat": at.lat, "lon": at.lon }) } else { json!(home) };
-    let state = |r: &Race| if r.shown(now, today) { "open" } else if r.shut.is_empty() { "hidden: its pages say something new about entries, gave no answer or named a last day that is over" } else { "found sold out or closed" };
+    let state = |r: &Race| if r.shown(now, today) { "open" } else if r.shut.is_empty() { "hidden: something new stands on its pages, they gave no answer or named a last day that is over" } else { "found sold out or closed" };
     let saved = notes.wanted(cfg, tz);
     let saved: Vec<Value> = saved.into_iter().map(|r| json!({ "name": r.name, "date": r.date, "place": r.place, "page": r.page, "pages": r.read(), "open": r.distances(), "state": state(r) })).collect();
     let (from, to) = days(today);
@@ -467,7 +468,7 @@ mod tests {
     fn race(name: &str, distance: Distance, at: Point, checked: Ts) -> Race {
         Race {
             name: name.into(), date: "2027-05-15".parse().unwrap(), last_day: None, place: "Praha".into(), page: format!("https://{name}.cz"), until: None, photos: vec!["https://a.cz/1.jpg".into()],
-            open: vec![Proof { distance, page: format!("https://{name}.cz"), words: "Registrace otevřena".into() }], pages: Default::default(), ends: None, calendar: None, shut: vec![], said_open: Default::default(), lost: Default::default(), at, found: checked, checked,
+            open: vec![Proof { distance, page: format!("https://{name}.cz"), words: "Registrace otevřena".into() }], pages: Default::default(), ends: None, calendar: None, shut: vec![], said_open: Default::default(), stale: false, lost: Default::default(), at, found: checked, checked,
         }
     }
 
@@ -561,7 +562,11 @@ mod tests {
         // The best first: a near one before one that is as far off in time, and the sooner the better.
         let later = |name: &str, at, date: &str| Race { date: date.parse().unwrap(), ..race(name, Distance::Ten, at, now) };
         let order = Notes { races: vec![race("brno", Distance::Ten, BRNO, now), later("autumn", PRAHA, "2027-11-15"), later("june", PRAHA, "2027-06-15"), race("may", Distance::Ten, PRAHA, now)], ..at_home() };
-        assert_eq!(names(&order, &Coach { km: 500, ..Coach::default() }), ["may", "june", "brno", "autumn"]);
+        let far = Sport { coach: Coach { km: 500, ..Coach::default() }, ..Sport::default() };
+        assert_eq!(names(&order, &far.coach), ["may", "june", "brno", "autumn"]);
+        // Of two on one day the AI doesn't learn which is nearer.
+        let told = training(&Journal::default(), &far, &order, PRAGUE, now);
+        assert_eq!(told["races"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), ["brno", "may", "june", "autumn"]);
         let looked = Notes { looked: Some(Looked { at: 5, city: "Prague".into(), km: 100, distances: vec![Distance::Ten] }), ..at_home() };
         let ten = Coach { distances: vec![Distance::Ten], ..Coach::default() };
         let of = |cfg: Coach| looked.looked(&cfg, PRAGUE);

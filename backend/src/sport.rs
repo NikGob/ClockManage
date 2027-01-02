@@ -97,8 +97,8 @@ pub fn wake(shared: &Arc<Shared>) {
     }
 }
 
-/// Turned on or off in the settings. The days and the time are still to be set: the first reminder
-/// doesn't ring at once.
+/// Turned on or off in the settings, or its days or times changed. The user may still be setting
+/// them: no reminder rings at once.
 pub fn switched(shared: &Arc<Shared>) {
     {
         let mut r = rt(shared);

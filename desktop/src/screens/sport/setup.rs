@@ -142,8 +142,8 @@ impl Setup {
                 ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if let Some(min) = time_field(ui, &mut self.edits, "sport-time", cfg.time_min, true) {
-                        // The end moves along: with the old one "now" could be in between, and it would ring.
-                        save(c, move |s| (s.time_min, s.until_min) = (min, min + s.until_min - s.time_min));
+                        // A start after the end takes the end along.
+                        save(c, move |s| (s.time_min, s.until_min) = (min, if min > s.until_min { min + s.until_min - s.time_min } else { s.until_min }));
                     }
                     ui.add_sized(vec2(12.0, 40.0), egui::Label::new("–"));
                     match time_field(ui, &mut self.edits, "sport-until", cfg.until_min, true) {

@@ -702,7 +702,7 @@ fn check_all(shared: &Shared) {
 /// was last found open.
 fn check_races(shared: &Shared, only: Option<(&str, NaiveDate)>) -> Vec<(Check, Ts)> {
     let today = clock::local_date(clock::now_ts(), settings(shared).1);
-    let list: Vec<Race> = rt(shared).notes.races.iter().filter(|r| r.date > today && r.shut.is_empty() && only.is_none_or(|(page, date)| r.page == page && r.date == date)).cloned().collect();
+    let list: Vec<Race> = rt(shared).notes.races.iter().filter(|r| r.date > today && r.shut.is_empty() && !r.stale && only.is_none_or(|(page, date)| r.page == page && r.date == date)).cloned().collect();
     let read = each(list, |mut race| {
         let was = race.checked;
         // Turned off meanwhile: nothing goes online any more.
@@ -730,7 +730,7 @@ fn check_races(shared: &Shared, only: Option<(&str, NaiveDate)>) -> Vec<(Check, 
                     }
                     saved.open.retain(|o| race.open.contains(o));
                     if found == Check::Closed {
-                        (saved.shut, saved.said_open) = (race.shut, race.said_open);
+                        (saved.shut, saved.said_open, saved.stale) = (race.shut, race.said_open, race.stale);
                     }
                 }
             }

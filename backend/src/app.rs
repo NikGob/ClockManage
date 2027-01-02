@@ -1859,7 +1859,8 @@ pub fn apply_config_as(shared: &Arc<Shared>, mut cfg: Config, by_agent: bool) ->
         let mcp_changed = cfg.mcp_enabled != g.cfg.mcp_enabled || cfg.mcp_port != g.cfg.mcp_port;
         let phone_changed = cfg.phone.enabled != g.cfg.phone.enabled || cfg.phone.port != g.cfg.phone.port;
         let meals_changed = cfg.meals.enabled != g.cfg.meals.enabled;
-        let sport_changed = cfg.sport.enabled != g.cfg.sport.enabled;
+        let times = |s: &clockmanage_core::sport::Sport| (s.enabled, s.days, s.time_min, s.until_min, s.lead_min);
+        let sport_changed = times(&cfg.sport) != times(&g.cfg.sport);
         let coach = |c: &Config| (c.sport.coach_on(), c.sport.coach.near(c.tz_spec()), c.sport.coach.km, c.sport.coach.distances.clone());
         let coach_changed = coach(&cfg) != coach(&g.cfg);
         let lists = |m: &clockmanage_core::meals::Meals| (m.enabled, m.list_days, m.list_min);
