@@ -158,6 +158,13 @@ const CLOSED_TO: [[&str; 2]; 24] = [
     ["мест|слот|билет", "заняты|не осталось|проданы|закончились|разобран|раскуплен"],
 ];
 
+/// Those that say nothing but "sold out", and what makes a condition of them: "until all places are
+/// sold out".
+const SOLD_OUT: &str = "sold out|soldout|fully booked|vyprodán|vypredan|ausverkauft|ausgebucht|agotad|esaurit|esgotad|uitverkocht|volgeboekt|volzet|wyprzedan|wyczerpan|betelt|elkelt|epuizat|slutsål|udsolgt|utsolgt|loppuunmyy|välja müüdud|izpārdot|išparduot|razprodan|rasprodan|tükendi|распродан|розпродан|разпродаден|εξαντλ|完売|售罄|매진";
+const IF: [&str; 29] = [
+    "until", "till", "til", "when", "once", "if", "unless", "bis", "wenn", "sobald", "falls", "do", "az", "pokud", "jestli", "jakmile", "kdyz", "ked", "ak", "hasta", "fino", "ad", "tot", "als", "jesli", "gdy", "до", "если", "когда",
+];
+
 /// Words of a sentence or a button about entering a race.
 const ENTRY: [&str; 9] = [
     "regist|sign up|signup|enter |entry|entries|book |bib|places|spots|slots|on sale",
@@ -353,6 +360,17 @@ pub fn closed(text: &str) -> Vec<Closed> {
         found.push(Closed { id: if *nth == 1 { format!("{id:06x}") } else { format!("{id:06x}-{nth}") }, words: if hidden { format!("[hidden] {words}") } else { words } });
     }
     found
+}
+
+/// The sentences a browser shows that say "sold out".
+fn sold_out(page: &Page) -> Vec<String> {
+    static WORDS: OnceLock<Vec<String>> = OnceLock::new();
+    let shown = page.shown();
+    let says = |line: &String| {
+        let said = fold(line);
+        places(&said, list(&WORDS, &[SOLD_OUT])).iter().any(|(at, _)| !said[..*at].split_whitespace().rev().take(5).any(|w| IF.contains(&w)))
+    };
+    sentences(&shown).into_iter().map(|at| shown[at].trim().to_string()).filter(says).collect()
 }
 
 /// A year of these times.
@@ -887,11 +905,19 @@ impl Draft {
                 no.push(tr!("races_the_page_cant_be_read", page = url));
                 continue;
             };
+            // "Half marathon: sold out" is about nothing else, whatever the agent says.
+            let this = |line: &String| {
+                let said = fold(line);
+                let named: Vec<Distance> = Distance::ALL.into_iter().filter(|d| d.named(&said)).collect();
+                (!named.is_empty() || format!(" {said} ").contains(&format!(" {} ", fold(&name)))) && named.iter().all(|d| self.open.iter().any(|o| o.distance == *d)) && !names_another_year(&said, self.date)
+            };
             let mut against: Vec<String> = closed(&page.text).iter().filter(|c| !self.not_about_it.contains(&c.id)).map(|c| format!("[{}] {}", c.id, c.words)).collect();
             if against.len() > 15 {
                 against.splice(15.., ["…".to_string()]);
             }
-            if !against.is_empty() {
+            if let Some(line) = sold_out(page).into_iter().find(this) {
+                no.push(tr!("races_it_says_sold_out", page = url, words = tidy(&line, 300)));
+            } else if !against.is_empty() {
                 no.push(tr!("races_these_words_stand_against_it", page = url, words = against.join(" | ")));
             }
             kept.insert(url, Kept::of(page, &name, self.date, self.last_day));
@@ -1198,6 +1224,25 @@ mod tests {
     }
 
     #[test]
+    fn what_is_sold_out_cant_be_explained_away() {
+        let all = |line: &str, distances: &[Distance]| {
+            let text = format!("15. května 2027\nPůlmaraton a 10 km: registrace otevřena!\n{line}\n{LONG}");
+            let open = distances.iter().map(|d| DraftOpen { distance: *d, quote: "Půlmaraton a 10 km: registrace otevřena".into() }).collect();
+            check(&Draft { open, not_about_it: closed(&text).into_iter().map(|c| c.id).collect(), ..draft() }, &pages(&[(ORG, Read::Page(Page { text, ..Page::default() })), (FORM, page("Přihláška"))]))
+        };
+        for (line, half, both) in [
+            ("Půlmaraton: VYPRODÁNO", false, false), ("[data: Half sold out]", false, false), ("Běh kolem řeky je vyprodán", false, false),
+            // About the other one, an earlier year, something else; and what a browser doesn't show.
+            ("10 km: vyprodáno", true, false), ("10 km je vyprodáno, půlmaraton má volná místa", true, false), ("Půlmaraton 2026 byl vyprodán", true, true), ("Vyprodáno", true, true), ("Trička: vyprodáno", true, true),
+            ("\u{e000}Půlmaraton: vyprodáno\u{e001}", true, true),
+            // A condition.
+            ("Půlmaraton: registrace běží až do úplného vyprodání", true, true), ("Once the half marathon is sold out, we open a waiting list", true, true),
+        ] {
+            assert_eq!((all(line, &[Distance::Half]).is_ok(), all(line, &[Distance::Ten, Distance::Half]).is_ok()), (half, both), "{line}");
+        }
+    }
+
+    #[test]
     fn a_quote_must_stand_on_the_page_and_say_it() {
         let open = |quote: &str| Draft { open: vec![DraftOpen { distance: Distance::Half, quote: quote.into() }], ..draft() };
         // Made up, about nothing, too short.
@@ -1431,7 +1476,7 @@ mod tests {
     fn a_sold_out_race_comes_back_only_by_new_words() {
         let org = |more: &str| pages(&[(ORG, page(&format!("15. května 2027\nPůlmaraton 21,1 km: Registrace otevřena!\n{more}"))), (FORM, page("Přihláška"))]);
         let mut old = check(&draft(), &org("")).unwrap();
-        assert_eq!(old.check(&org("Novinky: půlmaraton je vyprodán"), 2000), Check::Closed);
+        assert_eq!(old.check(&org("Novinky: je vyprodáno"), 2000), Check::Closed);
         assert_eq!(old.shut.len(), 1);
         // The news moved on, the old words stay.
         assert!(!check(&draft(), &org("")).unwrap().back(&old));
@@ -1440,7 +1485,7 @@ mod tests {
         assert!(quote("Uvolnili jsme 50 volných míst pro půlmaraton").back(&old) && quote("Registrace je znovu otevřena").back(&old));
         // They were about something else, as the agent says now.
         let about = Draft { not_about_it: old.shut.clone(), ..draft() };
-        assert!(check(&about, &org("Novinky: půlmaraton je vyprodán")).unwrap().back(&old));
+        assert!(check(&about, &org("Novinky: je vyprodáno")).unwrap().back(&old));
         // New words on a page that wasn't read then: nobody knows how old they are.
         let other = Draft { entry_page: "https://www.beh.cz/en".into(), open: vec![DraftOpen { distance: Distance::Half, quote: "Registration is open".into() }], name: "Run around the river".into(), ..draft() };
         let other = check(&other, &pages(&[(ORG, page("15. května 2027")), ("https://www.beh.cz/en", page("2027: Registration is open"))])).unwrap();

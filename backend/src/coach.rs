@@ -266,8 +266,10 @@ fn find_home(shared: &Shared) -> Result<(), String> {
         return Ok(());
     }
     let town = towns(&asked)?.into_iter().next();
+    // Only other languages know "Wien", so it would come as "Wien, Østerrike".
+    let own = town.as_ref().and_then(|t| web::json(&geo::one(t.id, &lang)).ok()).and_then(|answer| geo::towns(&json!({ "results": [answer] })).pop());
     change(shared, |n| {
-        n.home = Some(Home { asked, lang, town });
+        n.home = Some(Home { asked, lang, town: own.or(town) });
         Ok(())
     })
 }
@@ -929,6 +931,8 @@ mod tests {
         assert_eq!(search(), tr("coach_say_which_city_you_are"));
         live_in(&shared, "Praha");
         assert_eq!(coach_state(&shared).around, tr!("coach_city_up_to_km", city = "Praha, Czechia", km = 50));
+        live_in(&shared, "Wien");
+        assert_eq!(coach_state(&shared).around, tr!("coach_city_up_to_km", city = "Vienna, Austria", km = 50));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1019,6 +1019,7 @@
   "races_half_marathon": "Half marathon",
   "races_it_cant_be_read": "It can’t be read.",
   "races_it_is_too_far": "It is {km} km from the user's city, and the user wants at most {max} km: leave it out.",
+  "races_it_says_sold_out": "{page} says that this race or this distance is sold out: “{words}”. Leave it out.",
   "races_it_was_found_closed": "An earlier check found this race sold out or closed. Those words are gone, but that may only mean that the news has moved on: quote a new sentence of the organiser that entries are open again, or leave the race out.",
   "races_marathon": "Marathon",
   "races_no_page_names_the_day": "No page names the day {date}: it may be an earlier year's.",

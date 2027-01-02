@@ -631,7 +631,7 @@ fn coach_tools() -> Value {
         {
             "name": "add_races",
             "title": "Save races",
-            "description": "Saves races one can enter now to the Running tab; one that is there already is brought up to date. Never a race that is sold out, closed, not open yet, or open only by ballot, waiting list, charity, code, resale or a tour operator. The app reads the pages itself and refuses a race, with the reasons, when it is too far from the user's city, when a quote isn't on its page or its whole sentence doesn't say it, when no page names the day, when one enters on another page than entry_page, or when a closed word of any of its pages isn't in not_about_it. Later it reads the pages again twice a day and hides the race as soon as a quote is gone or anything new about entries stands there, until it is saved again.",
+            "description": "Saves races one can enter now to the Running tab; one that is there already is brought up to date. Never a race that is sold out, closed, not open yet, or open only by ballot, waiting list, charity, code, resale or a tour operator. The app reads the pages itself and refuses a race, with the reasons, when it is too far from the user's city, when a quote isn't on its page or its whole sentence doesn't say it, when no page names the day, when one enters on another page than entry_page, when a closed word of any of its pages isn't in not_about_it, or when a sentence there says that this race or this distance is sold out. Later it reads the pages again twice a day and hides the race as soon as a quote is gone or anything new about entries stands there, until it is saved again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

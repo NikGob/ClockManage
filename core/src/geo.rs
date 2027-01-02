@@ -62,6 +62,11 @@ pub fn question(name: &str, lang: &str) -> String {
     format!("https://geocoding-api.open-meteo.com/v1/search?count=20&format=json&language={lang}&name={name}")
 }
 
+/// The address to ask for one town by its `id`, with its names in `lang`.
+pub fn one(id: u64, lang: &str) -> String {
+    format!("https://geocoding-api.open-meteo.com/v1/get?id={id}&language={lang}")
+}
+
 /// The towns of an answer, with the names they have in its language: "Prague" for "Praha".
 pub fn towns(answer: &Value) -> Vec<Town> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();

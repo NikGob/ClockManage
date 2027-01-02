@@ -243,7 +243,10 @@ pub(crate) mod tests {
 
     /// What the map knows in tests: two towns near each other, two far away, two of one name and a country. About "Offline" it gives no answer.
     pub fn map(url: &str) -> Result<serde_json::Value, String> {
-        let name = url.split("&name=").nth(1).unwrap();
+        if url.contains("/get?id=4&") {
+            return Ok(serde_json::json!({ "id": 4, "name": "Vienna", "country": "Austria", "country_code": "AT", "latitude": 48.2085, "longitude": 16.3721, "feature_code": "PPLC" }));
+        }
+        let name = url.split("&name=").nth(1).ok_or("timed out")?;
         let (lat, lon, country, code, kind) = match name {
             "Praha" => (50.088, 14.4208, "Czechia", "CZ", "PPLC"),
             "Nymburk" => (50.1861, 15.0417, "Czechia", "CZ", "PPL"),
